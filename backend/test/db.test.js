@@ -1,0 +1,66 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  openDb, getSetting, setSetting, addTask, pendingTasks, finishTask,
+  touchOperator, lastAssignedMap, logResult, recentResults, handledRecently,
+  queuePush, queueList, queueRemove, queueInc, inQueue, logError, recentErrors,
+} from "../src/db.js";
+
+test("settings: дефолт и запись", () => {
+  const db = openDb(":memory:");
+  assert.equal(getSetting(db, "algorithm", "round_robin"), "round_robin");
+  setSetting(db, "algorithm", "least_loaded");
+  assert.equal(getSetting(db, "algorithm", "round_robin"), "least_loaded");
+});
+
+test("tasks: persist-first жизненный цикл", () => {
+  const db = openDb(":memory:");
+  const id = addTask(db, "42", 100);
+  assert.equal(pendingTasks(db).length, 1);
+  finishTask(db, id);
+  assert.equal(pendingTasks(db).length, 0);
+});
+
+test("operators: touch и карта последних назначений", () => {
+  const db = openDb(":memory:");
+  touchOperator(db, "7", "Иван", 100);
+  touchOperator(db, "7", "Иван", 200);
+  assert.deepEqual(lastAssignedMap(db), { "7": 200 });
+});
+
+test("журнал: запись, чтение DESC, дедуп-окно", () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "1", result: "queued" }, 100);
+  logResult(db, { ticketId: "1", userId: "7", userName: "Иван", algorithm: "round_robin", result: "assigned" }, 200);
+  const rows = recentResults(db, 10);
+  assert.equal(rows[0].result, "assigned");
+  assert.equal(rows[0].reason, "");
+  assert.ok(handledRecently(db, "1", 150));
+  assert.ok(!handledRecently(db, "1", 250));
+  assert.ok(!handledRecently(db, "2", 0));
+});
+
+test("журнал: skipped_* не считается обработкой для дедупа", () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "3", result: "skipped_disabled" }, 100);
+  assert.ok(!handledRecently(db, "3", 0));
+});
+
+test("очередь: FIFO, уникальность, attempts", () => {
+  const db = openDb(":memory:");
+  queuePush(db, "1", 100);
+  queuePush(db, "2", 200);
+  queuePush(db, "1", 300); // дубль игнорируется
+  assert.deepEqual(queueList(db).map((r) => r.ticket_id), ["1", "2"]);
+  assert.ok(inQueue(db, "1"));
+  queueInc(db, "1");
+  assert.equal(queueList(db)[0].attempts, 1);
+  queueRemove(db, "1");
+  assert.ok(!inQueue(db, "1"));
+});
+
+test("errors: журнал последних ошибок", () => {
+  const db = openDb(":memory:");
+  logError(db, "hde", "HTTP 500", 100);
+  assert.equal(recentErrors(db, 5)[0].message, "HTTP 500");
+});

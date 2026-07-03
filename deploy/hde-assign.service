@@ -1,0 +1,16 @@
+[Unit]
+Description=HDE assign plugin backend
+After=network.target
+
+[Service]
+Type=simple
+User=hde-assign
+Environment=NODE_ENV=production
+WorkingDirectory=/opt/hde-assign/backend
+ExecStart=/usr/bin/node --experimental-sqlite src/server.js
+Restart=always
+RestartSec=3
+EnvironmentFile=/opt/hde-assign/backend/.env
+
+[Install]
+WantedBy=multi-user.target

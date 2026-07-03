@@ -1,0 +1,164 @@
+import {
+  getSetting, addTask, pendingTasks, finishTask, touchOperator, lastAssignedMap,
+  logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, logError,
+} from "./db.js";
+import { pickRoundRobin, pickLeastLoaded } from "./picker.js";
+
+// Вся обработка — последовательная цепочка promise'ов: одновременные вебхуки не
+// гоняются за одним кандидатом. Persist-first: submit пишет задачу в SQLite синхронно
+// и только потом ставит её в цепочку — падение процесса не теряет тикет (recover()).
+export function createEngine({
+  db, hde, now = () => Math.floor(Date.now() / 1000),
+  dedupSec = 600, maxAttempts = 5, retries = 3,
+  baseIntervalMs = 120000, maxIntervalMs = 900000,
+  setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout,
+}) {
+  let chain = Promise.resolve();
+  let queueTimer = null;
+  let intervalMs = baseIntervalMs;
+
+  function submit(ticketId) {
+    const taskId = addTask(db, ticketId, now());
+    chain = chain.then(() => processTask(taskId, ticketId)).catch(() => {});
+    return taskId;
+  }
+
+  async function processTask(taskId, ticketId) {
+    try {
+      if (inQueue(db, ticketId) || handledRecently(db, ticketId, now() - dedupSec)) {
+        logResult(db, { ticketId, result: "skipped_duplicate", reason: "уже в очереди или обработан недавно" }, now());
+      } else if (getSetting(db, "enabled", "1") !== "1") {
+        logResult(db, { ticketId, result: "skipped_disabled", reason: "распределение выключено" }, now());
+      } else {
+        await tryAssign(ticketId, { fromQueue: false });
+      }
+    } catch (e) {
+      // Любой сбой (HDE недоступен, бюджет, cooldown) → тикет в очередь, не теряем.
+      logError(db, "task", `#${ticketId}: ${e.message}`, now());
+      queuePush(db, ticketId, now());
+      logResult(db, { ticketId, result: "queued", reason: "ошибка HDE: " + e.message }, now());
+      scheduleQueue();
+    } finally {
+      finishTask(db, taskId);
+    }
+  }
+
+  // Общий путь вебхука и очереди. ctx.staff/ctx.counts переиспользуются в батче очереди.
+  // Возвращает {status: 'assigned'|'skipped_has_owner'|'no_candidates', picked?}.
+  async function tryAssign(ticketId, ctx) {
+    const ticket = await hde.getTicket(ticketId);
+    if (ticket.ownerId) {
+      logResult(db, { ticketId, result: "skipped_has_owner", reason: `исполнитель уже назначен (id ${ticket.ownerId})` }, now());
+      queueRemove(db, ticketId);
+      return { status: "skipped_has_owner" };
+    }
+    const staff = ctx.staff || (await hde.listSupportStaff());
+    const online = staff.filter((s) => s.online);
+    if (!online.length) {
+      if (!ctx.fromQueue) {
+        queuePush(db, ticketId, now());
+        logResult(db, { ticketId, result: "queued", reason: "никого «В сети» в отделе поддержки" }, now());
+        scheduleQueue();
+      }
+      return { status: "no_candidates" };
+    }
+    const algorithm = getSetting(db, "algorithm", "round_robin");
+    const lastMap = lastAssignedMap(db);
+    let picked;
+    if (algorithm === "least_loaded") {
+      const counts = ctx.counts || (await hde.countInWork());
+      picked = pickLeastLoaded(online, counts, lastMap);
+    } else {
+      picked = pickRoundRobin(online, lastMap);
+    }
+    await assignWithRetry(ticketId, picked.id);
+    touchOperator(db, picked.id, picked.name, now());
+    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned" }, now());
+    queueRemove(db, ticketId);
+    return { status: "assigned", picked };
+  }
+
+  async function assignWithRetry(ticketId, userId) {
+    let lastErr;
+    for (let i = 0; i < retries; i++) {
+      try {
+        await hde.assignTicket(ticketId, userId);
+        return;
+      } catch (e) {
+        lastErr = e;
+        if (e.code === "budget" || e.code === "cooldown") throw e; // ретраить бессмысленно — бюджет не откроется мгновенно
+        if (i < retries - 1) await new Promise((r) => setTimeoutImpl(r, 1000 * (i + 1)));
+      }
+    }
+    throw lastErr;
+  }
+
+  // Проход очереди запускаем через тот же chain, что и вебхуки: иначе таймер
+  // очереди и submit() могли бы выполнять await hde.* параллельно и выбрать
+  // одного кандидата для двух разных тикетов — защита от гонки за кандидата.
+  function scheduleQueue() {
+    if (queueTimer !== null || !queueList(db).length) return;
+    queueTimer = setTimeoutImpl(() => {
+      queueTimer = null;
+      chain = chain.then(() => runQueue()).catch(() => {});
+    }, intervalMs);
+  }
+
+  // Один проход очереди: один запрос сотрудников (+один запрос нагрузки для
+  // least_loaded) — назначаем все возможные тикеты FIFO за этот набор данных.
+  async function runQueue() {
+    let assignedAny = false;
+    try {
+      const items = queueList(db);
+      if (!items.length) { intervalMs = baseIntervalMs; return; } // пустая очередь = следующая эскалация не должна ждать старый backoff
+      if (getSetting(db, "enabled", "1") !== "1") { scheduleQueue(); return; } // выключатель распределения гасит и разбор очереди — аварийный тормоз
+      const staff = await hde.listSupportStaff();
+      const online = staff.filter((s) => s.online);
+      if (online.length) {
+        const algorithm = getSetting(db, "algorithm", "round_robin");
+        const counts = algorithm === "least_loaded" ? await hde.countInWork() : null;
+        for (const item of items) {
+          try {
+            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts });
+            if (r.status === "assigned") {
+              assignedAny = true;
+              if (counts) counts[r.picked.id] = (counts[r.picked.id] || 0) + 1; // батч остаётся честным
+            }
+            if (r.status === "no_candidates") break;
+          } catch (e) {
+            queueInc(db, item.ticket_id);
+            logError(db, "queue", `#${item.ticket_id}: ${e.message}`, now());
+            if (item.attempts + 1 > maxAttempts) {
+              queueRemove(db, item.ticket_id);
+              logResult(db, { ticketId: item.ticket_id, result: "failed", reason: `ошибка HDE: ${e.message} (попыток: ${item.attempts + 1})` }, now());
+            }
+            if (e.code === "budget" || e.code === "cooldown") break; // бюджета нет — дальше в проходе делать нечего
+          }
+        }
+      }
+    } catch (e) {
+      logError(db, "queue", e.message, now());
+    }
+    intervalMs = assignedAny ? baseIntervalMs : Math.min(intervalMs * 2, maxIntervalMs);
+    scheduleQueue();
+  }
+
+  function recover() {
+    for (const t of pendingTasks(db)) {
+      chain = chain.then(() => processTask(t.id, t.ticket_id)).catch(() => {});
+    }
+    scheduleQueue();
+  }
+
+  return {
+    submit,
+    recover,
+    runQueueNow: () => {
+      if (queueTimer !== null) { clearTimeoutImpl(queueTimer); queueTimer = null; }
+      chain = chain.then(() => runQueue()).catch(() => {});
+      return chain;
+    },
+    idle: () => chain,
+    queueIntervalMs: () => intervalMs,
+  };
+}

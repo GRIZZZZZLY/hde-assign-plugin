@@ -1,0 +1,103 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import request from "supertest";
+import { openDb, queuePush, logResult, pendingTasks } from "../src/db.js";
+import { createApp } from "../src/app.js";
+
+const SECRET = "s3cret";
+
+function stubEngine() {
+  const submitted = [];
+  return { submitted, submit: (t) => { submitted.push(t); return 1; }, queueIntervalMs: () => 120000 };
+}
+function stubHde(over = {}) {
+  return { snapshot: () => ({ counters: { ticket: 0, staff: 0, load: 0, assign: 0, denied: 0 }, minuteWindow: 0, dayCount: 0, cooldownUntil: 0, lastOkTs: 0, lastError: null, budget: { perMin: 30, perDay: 1000 }, ...over }) };
+}
+function makeApp(db, engine = stubEngine(), hde = stubHde()) {
+  return createApp({ db, engine, hde, secret: SECRET, hdeOrigin: "https://acc.example", now: () => 1000 });
+}
+
+test("webhook: без секрета 401, engine не тронут", async () => {
+  const db = openDb(":memory:");
+  const engine = stubEngine();
+  await request(makeApp(db, engine)).post("/webhook").send({ ticket_id: "42" }).expect(401);
+  assert.equal(engine.submitted.length, 0);
+});
+
+test("webhook: секрет в query, ticket_id в теле → submit", async () => {
+  const db = openDb(":memory:");
+  const engine = stubEngine();
+  await request(makeApp(db, engine)).post(`/webhook?key=${SECRET}`).send({ ticket_id: "42" }).expect(200);
+  assert.deepEqual(engine.submitted, ["42"]);
+});
+
+test("webhook: form-urlencoded с key и id в теле", async () => {
+  const db = openDb(":memory:");
+  const engine = stubEngine();
+  await request(makeApp(db, engine)).post("/webhook").type("form").send(`key=${SECRET}&ticket_id=77`).expect(200);
+  assert.deepEqual(engine.submitted, ["77"]);
+});
+
+test("webhook: без ticket_id → 400", async () => {
+  const db = openDb(":memory:");
+  await request(makeApp(db)).post(`/webhook?key=${SECRET}`).send({}).expect(400);
+});
+
+test("webhook: невалидный формат ticket_id (не число) → 400, engine не тронут", async () => {
+  const db = openDb(":memory:");
+  const engine = stubEngine();
+  const res = await request(makeApp(db, engine)).post(`/webhook?key=${SECRET}`).send({ ticket_id: "abc<script>" }).expect(400);
+  assert.equal(res.body.error, "invalid ticket_id");
+  assert.equal(engine.submitted.length, 0);
+});
+
+test("health: без авторизации, ok:true", async () => {
+  const db = openDb(":memory:");
+  const res = await request(makeApp(db)).get("/health").expect(200);
+  assert.equal(res.body.ok, true);
+});
+
+test("panel/state: 401 без секрета; с секретом отдаёт состояние и бейдж ok", async () => {
+  const db = openDb(":memory:");
+  await request(makeApp(db)).get("/panel/state").expect(401);
+  const res = await request(makeApp(db)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(res.body.badge, "ok");
+  assert.equal(res.body.settings.algorithm, "round_robin");
+  assert.equal(res.body.settings.enabled, true);
+  assert.deepEqual(res.body.queue, []);
+});
+
+test("panel/state: очередь непуста → badge warn", async () => {
+  const db = openDb(":memory:");
+  queuePush(db, "42", 900);
+  const res = await request(makeApp(db)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(res.body.badge, "warn");
+  assert.equal(res.body.queue.length, 1);
+});
+
+test("panel/state: failed в журнале → badge error, попадает в problems", async () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "42", result: "failed", reason: "HTTP 500 (попыток: 6)" }, 990);
+  const res = await request(makeApp(db)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(res.body.badge, "error");
+  assert.equal(res.body.problems.failed[0].ticket_id, "42");
+});
+
+test("panel/settings: смена алгоритма и enabled, мусор отклоняется", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ algorithm: "least_loaded", enabled: false }).expect(200);
+  assert.equal(res.body.settings.algorithm, "least_loaded");
+  assert.equal(res.body.settings.enabled, false);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ algorithm: "bogus" }).expect(400);
+});
+
+test("stats: авторизация ключом, json-формат содержит hde-бюджет", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  await request(app).get("/stats").expect(401);
+  const res = await request(app).get(`/stats?key=${SECRET}&format=json`).expect(200);
+  assert.equal(res.body.hde.budget.perMin, 30);
+});
