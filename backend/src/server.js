@@ -1,0 +1,33 @@
+import "dotenv/config";
+import { openDb } from "./db.js";
+import { createHde } from "./hde.js";
+import { createEngine } from "./engine.js";
+import { createApp } from "./app.js";
+import { createStats } from "./stats.js";
+
+const REQUIRED = ["PLUGIN_SECRET", "HDE_ORIGIN", "HDE_BASE_URL", "HDE_AUTH_USER", "HDE_AUTH_TOKEN", "HDE_DEPARTMENT_ID", "HDE_IN_WORK_STATUSES"];
+const missing = REQUIRED.filter((k) => !process.env[k]);
+if (missing.length) {
+  console.error(`FATAL: не заданы ${missing.join(", ")} (см. .env.example)`);
+  process.exit(1);
+}
+
+const db = openDb(process.env.DB_PATH || "./assign.db");
+const stats = createStats();
+const hde = createHde({
+  baseUrl: process.env.HDE_BASE_URL,
+  authUser: process.env.HDE_AUTH_USER,
+  authToken: process.env.HDE_AUTH_TOKEN,
+  departmentId: process.env.HDE_DEPARTMENT_ID,
+  inWorkStatuses: process.env.HDE_IN_WORK_STATUSES,
+  staffGroups: process.env.HDE_STAFF_GROUPS || "2",
+  excludeUsers: process.env.HDE_EXCLUDE_USERS || "",
+});
+const engine = createEngine({ db, hde });
+const app = createApp({ db, engine, hde, secret: process.env.PLUGIN_SECRET, hdeOrigin: process.env.HDE_ORIGIN, stats });
+
+// Отказоустойчивость: подхватываем задачи и очередь, пережившие рестарт.
+engine.recover();
+
+const port = Number(process.env.PORT || 3001);
+app.listen(port, () => console.log(`HDE assign backend on :${port}`));
