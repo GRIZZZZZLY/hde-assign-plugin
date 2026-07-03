@@ -78,13 +78,13 @@ HDE.on("ready", function () {
     if (p.failed.length) parts.push("<b>Отказы:</b> " + p.failed.map(function (f) { return "#" + esc(f.ticket_id) + " — " + esc(f.reason); }).join("; "));
     if (p.lastError) parts.push("<b>Последняя ошибка HDE:</b> " + esc(p.lastError.message) + " (" + fmt(p.lastError.ts) + ")");
     if (p.cooldownUntil * 1000 > Date.now()) parts.push("<b>Cooldown после 429 до:</b> " + fmt(p.cooldownUntil));
-    parts.push("Бюджет: " + p.budget.minuteWindow + "/" + p.budget.perMin + " в мин, " + p.budget.dayCount + "/" + p.budget.perDay + " в сутки. Последний успешный вызов HDE: " + fmt(p.lastOkTs));
+    parts.push("Бюджет: " + esc(p.budget.minuteWindow) + "/" + esc(p.budget.perMin) + " в мин, " + esc(p.budget.dayCount) + "/" + esc(p.budget.perDay) + " в сутки. Последний успешный вызов HDE: " + fmt(p.lastOkTs));
     var probBox = $("asg-problems");
     probBox.innerHTML = parts.join("<br>");
-    probBox.style.display = (p.failed.length || p.lastError) ? "block" : "none";
+    probBox.style.display = (p.failed.length || p.lastError || p.cooldownUntil * 1000 > Date.now()) ? "block" : "none";
 
     $("asg-queue").innerHTML = st.queue.length
-      ? "<b>Очередь ожидания (" + st.queue.length + "):</b> " + st.queue.map(function (q) { return "#" + esc(q.ticket_id) + " (с " + fmt(q.enqueued_ts) + ", попыток " + q.attempts + ")"; }).join(", ")
+      ? "<b>Очередь ожидания (" + esc(st.queue.length) + "):</b> " + st.queue.map(function (q) { return "#" + esc(q.ticket_id) + " (с " + fmt(q.enqueued_ts) + ", попыток " + esc(q.attempts) + ")"; }).join(", ")
       : "Очередь пуста.";
 
     var tb = $("asg-journal").querySelector("tbody");
@@ -111,10 +111,10 @@ HDE.on("ready", function () {
   // Только ручное обновление и явные действия — никакого фонового опроса (урок таймера).
   $("asg-refresh").addEventListener("click", load);
   document.querySelectorAll('input[name="asg-alg"]').forEach(function (el) {
-    el.addEventListener("change", function () { req("PATCH", "/panel/settings", { algorithm: el.value }).then(render).catch(load); });
+    el.addEventListener("change", function () { req("PATCH", "/panel/settings", { algorithm: el.value }).then(load).catch(load); });
   });
   $("asg-enabled").addEventListener("change", function () {
-    req("PATCH", "/panel/settings", { enabled: $("asg-enabled").checked }).then(render).catch(load);
+    req("PATCH", "/panel/settings", { enabled: $("asg-enabled").checked }).then(load).catch(load);
   });
 
   load(); // одна загрузка при открытии страницы плагина
