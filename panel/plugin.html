@@ -3,32 +3,90 @@
        server  PLUGIN_SECRET = секрет бекенда
        client  API_BASE      = https://hde-bot.duckdns.org:8443/assign
        (опц.)  client AUTH_ID = id записи "Доступы для авторизации" -->
-<div id="asg-root" style="font:13px/1.5 system-ui;max-width:860px">
-  <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
-    <span id="asg-badge" style="font-size:18px">⚪</span>
-    <b>Распределение тикетов</b>
-    <button id="asg-refresh" title="Обновить">⟳</button>
-    <span id="asg-updated" style="color:#888"></span>
+<style>
+  #asg-root { font: 13px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; max-width: 980px; color: #2c3338; }
+  #asg-root * { box-sizing: border-box; }
+  .asg-card { background: #fff; border: 1px solid #e4e9ec; border-radius: 10px; padding: 14px 18px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(16, 40, 48, .04); }
+  .asg-head-row { display: flex; align-items: center; gap: 12px; }
+  .asg-title { font-size: 16px; font-weight: 600; }
+  .asg-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 12px; background: #eef1f2; color: #667; }
+  .asg-dot { width: 9px; height: 9px; border-radius: 50%; background: #b6bfc4; }
+  .asg-badge.asg-ok   { background: #e7f6ec; color: #1e7e3e; } .asg-badge.asg-ok .asg-dot { background: #2eae4e; }
+  .asg-badge.asg-warn { background: #fff6e0; color: #9a6b00; } .asg-badge.asg-warn .asg-dot { background: #e6a23c; }
+  .asg-badge.asg-err  { background: #fdecec; color: #c0392b; } .asg-badge.asg-err .asg-dot { background: #f56c6c; }
+  #asg-refresh { margin-left: auto; width: 32px; height: 32px; border: 1px solid #d5dce0; border-radius: 8px; background: #fff; font-size: 16px; color: #3a4a52; cursor: pointer; }
+  #asg-refresh:hover { border-color: #00a5b5; color: #00a5b5; }
+  #asg-updated { color: #94a0a6; font-size: 12px; }
+  .asg-summary { margin-top: 8px; color: #5a6a72; font-size: 12.5px; }
+  .asg-summary b { color: #2c3338; font-weight: 600; }
+  .asg-sep { color: #c6ced2; margin: 0 7px; }
+  .asg-settings { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .asg-label { color: #5a6a72; }
+  .asg-seg { display: inline-flex; border: 1px solid #d5dce0; border-radius: 8px; overflow: hidden; }
+  .asg-seg button { border: 0; background: #fff; padding: 7px 14px; font: inherit; color: #3a4a52; cursor: pointer; }
+  .asg-seg button + button { border-left: 1px solid #d5dce0; }
+  .asg-seg button.active { background: #00a5b5; color: #fff; cursor: default; }
+  .asg-seg button:not(.active):hover { background: #f0f7f8; }
+  .asg-switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; margin-left: auto; }
+  .asg-switch input { display: none; }
+  .asg-slider { width: 36px; height: 20px; border-radius: 10px; background: #ccd4d8; position: relative; transition: background .15s; }
+  .asg-slider:after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
+  .asg-switch input:checked + .asg-slider { background: #00a5b5; }
+  .asg-switch input:checked + .asg-slider:after { left: 18px; }
+  .asg-problems { border-left: 4px solid #f56c6c; background: #fff8f8; }
+  .asg-card-title { font-weight: 600; margin-bottom: 8px; }
+  .asg-chip { display: inline-block; background: #eef1f2; border-radius: 8px; padding: 3px 10px; margin: 2px 6px 2px 0; font-size: 12.5px; color: #3a4a52; }
+  #asg-journal { border-collapse: collapse; width: 100%; }
+  #asg-journal th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: #8a9499; font-weight: 600; padding: 6px 10px; border-bottom: 2px solid #e4e9ec; }
+  #asg-journal td { padding: 8px 10px; border-bottom: 1px solid #eef1f2; vertical-align: top; }
+  #asg-journal tbody tr:hover { background: #f7fafa; }
+  .asg-pill { display: inline-block; padding: 2px 9px; border-radius: 10px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .asg-r-assigned { background: #e7f6ec; color: #1e7e3e; }
+  .asg-r-queued   { background: #fff6e0; color: #9a6b00; }
+  .asg-r-failed   { background: #fdecec; color: #c0392b; }
+  .asg-r-skip     { background: #eef1f2; color: #667; }
+  .asg-empty { color: #94a0a6; text-align: center; padding: 22px 0 10px; }
+  .asg-dim { color: #94a0a6; }
+</style>
+<div id="asg-root">
+  <div class="asg-card">
+    <div class="asg-head-row">
+      <span class="asg-title">Распределение тикетов</span>
+      <span id="asg-badge" class="asg-badge"><span class="asg-dot"></span><span id="asg-badge-text">загрузка…</span></span>
+      <button id="asg-refresh" type="button" title="Обновить">⟳</button>
+      <span id="asg-updated"></span>
+    </div>
+    <div id="asg-summary" class="asg-summary"></div>
   </div>
-  <div style="margin-bottom:10px">
-    Режим:
-    <label><input type="radio" name="asg-alg" value="round_robin"> Вариант 1 — очередь</label>
-    <label style="margin-left:10px"><input type="radio" name="asg-alg" value="least_loaded"> Вариант 2 — справедливость</label>
-    <label style="margin-left:20px"><input type="checkbox" id="asg-enabled"> Распределение включено</label>
+
+  <div class="asg-card">
+    <div class="asg-settings">
+      <span class="asg-label">Режим:</span>
+      <div class="asg-seg" id="asg-seg">
+        <button type="button" data-alg="round_robin">Вариант 1 — очередь</button>
+        <button type="button" data-alg="least_loaded">Вариант 2 — справедливость</button>
+      </div>
+      <label class="asg-switch"><input type="checkbox" id="asg-enabled"><span class="asg-slider"></span><span>Распределение включено</span></label>
+    </div>
   </div>
-  <div id="asg-problems" style="display:none;border:1px solid #e0a0a0;background:#fff5f5;padding:8px;margin-bottom:10px"></div>
-  <div id="asg-queue" style="margin-bottom:10px"></div>
-  <table id="asg-journal" style="border-collapse:collapse;width:100%">
-    <thead><tr>
-      <th style="border:1px solid #ddd;padding:3px 8px">Время</th>
-      <th style="border:1px solid #ddd;padding:3px 8px">Тикет</th>
-      <th style="border:1px solid #ddd;padding:3px 8px">Кому</th>
-      <th style="border:1px solid #ddd;padding:3px 8px">Алгоритм</th>
-      <th style="border:1px solid #ddd;padding:3px 8px">Результат</th>
-      <th style="border:1px solid #ddd;padding:3px 8px">Причина</th>
-    </tr></thead>
-    <tbody></tbody>
-  </table>
+
+  <div id="asg-problems" class="asg-card asg-problems" style="display:none"></div>
+
+  <div id="asg-queue-card" class="asg-card" style="display:none">
+    <div class="asg-card-title">Очередь ожидания (<span id="asg-queue-n"></span>)</div>
+    <div id="asg-queue"></div>
+  </div>
+
+  <div class="asg-card">
+    <div class="asg-card-title">Журнал назначений</div>
+    <table id="asg-journal">
+      <thead><tr>
+        <th>Время</th><th>Тикет</th><th>Кому</th><th>Алгоритм</th><th>Результат</th><th>Причина</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+    <div id="asg-empty" class="asg-empty" style="display:none">Журнал пуст — записи появятся после первой эскалации.</div>
+  </div>
 </div>
 <script>
 HDE.on("ready", function () {
@@ -59,6 +117,7 @@ HDE.on("ready", function () {
   var $ = function (id) { return document.getElementById(id); };
   function esc(s) { var d = document.createElement("div"); d.textContent = String(s == null ? "" : s); return d.innerHTML; }
   function fmt(ts) { return ts ? new Date(ts * 1000).toLocaleString() : "—"; }
+  function fmtT(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString() : "—"; }
 
   var RESULT_RU = {
     assigned: "назначен", queued: "в очереди", failed: "ОТКАЗ",
@@ -66,53 +125,83 @@ HDE.on("ready", function () {
     skipped_disabled: "скип: выключено",
     skipped_duplicate: "скип: дубль",
   };
+  var RESULT_CLASS = {
+    assigned: "asg-r-assigned", queued: "asg-r-queued", failed: "asg-r-failed",
+    skipped_has_owner: "asg-r-skip", skipped_disabled: "asg-r-skip", skipped_duplicate: "asg-r-skip",
+  };
+  var ALG_RU = { round_robin: "Вариант 1", least_loaded: "Вариант 2" };
+
+  function setBadge(cls, text) {
+    $("asg-badge").className = "asg-badge" + (cls ? " " + cls : "");
+    $("asg-badge-text").textContent = text;
+  }
 
   function render(st) {
-    $("asg-badge").textContent = st.badge === "ok" ? "🟢" : st.badge === "warn" ? "🟡" : "🔴";
+    setBadge(st.badge === "ok" ? "asg-ok" : st.badge === "warn" ? "asg-warn" : "asg-err",
+             st.badge === "ok" ? "в норме" : st.badge === "warn" ? "деградация" : "ошибка");
     $("asg-updated").textContent = "обновлено " + new Date().toLocaleTimeString();
-    var alg = document.querySelector('input[name="asg-alg"][value="' + st.settings.algorithm + '"]');
-    if (alg) alg.checked = true;
+
+    var p = st.problems;
+    var sep = '<span class="asg-sep">·</span>';
+    $("asg-summary").innerHTML =
+      "Очередь: <b>" + esc(st.queue.length) + "</b>" + sep +
+      "Бюджет: <b>" + esc(p.budget.minuteWindow) + "/" + esc(p.budget.perMin) + "</b> в мин, <b>" +
+      esc(p.budget.dayCount) + "/" + esc(p.budget.perDay) + "</b> в сутки" + sep +
+      "Последний вызов HDE: <b>" + esc(fmtT(p.lastOkTs)) + "</b>";
+
+    var segBtns = $("asg-seg").querySelectorAll("button");
+    for (var i = 0; i < segBtns.length; i++) {
+      segBtns[i].className = segBtns[i].getAttribute("data-alg") === st.settings.algorithm ? "active" : "";
+    }
     $("asg-enabled").checked = st.settings.enabled;
 
-    var p = st.problems, parts = [];
+    var parts = [];
     if (p.failed.length) parts.push("<b>Отказы:</b> " + p.failed.map(function (f) { return "#" + esc(f.ticket_id) + " — " + esc(f.reason); }).join("; "));
     if (p.lastError) parts.push("<b>Последняя ошибка HDE:</b> " + esc(p.lastError.message) + " (" + fmt(p.lastError.ts) + ")");
     if (p.cooldownUntil * 1000 > Date.now()) parts.push("<b>Cooldown после 429 до:</b> " + fmt(p.cooldownUntil));
-    parts.push("Бюджет: " + esc(p.budget.minuteWindow) + "/" + esc(p.budget.perMin) + " в мин, " + esc(p.budget.dayCount) + "/" + esc(p.budget.perDay) + " в сутки. Последний успешный вызов HDE: " + fmt(p.lastOkTs));
     var probBox = $("asg-problems");
     probBox.innerHTML = parts.join("<br>");
-    probBox.style.display = (p.failed.length || p.lastError || p.cooldownUntil * 1000 > Date.now()) ? "block" : "none";
+    probBox.style.display = parts.length ? "block" : "none";
 
-    $("asg-queue").innerHTML = st.queue.length
-      ? "<b>Очередь ожидания (" + esc(st.queue.length) + "):</b> " + st.queue.map(function (q) { return "#" + esc(q.ticket_id) + " (с " + fmt(q.enqueued_ts) + ", попыток " + esc(q.attempts) + ")"; }).join(", ")
-      : "Очередь пуста.";
+    $("asg-queue-card").style.display = st.queue.length ? "block" : "none";
+    $("asg-queue-n").textContent = st.queue.length;
+    $("asg-queue").innerHTML = st.queue.map(function (q) {
+      return '<span class="asg-chip">#' + esc(q.ticket_id) + ' <span class="asg-dim">с ' + esc(fmtT(q.enqueued_ts)) + ", попыток " + esc(q.attempts) + "</span></span>";
+    }).join("");
 
     var tb = $("asg-journal").querySelector("tbody");
     tb.innerHTML = st.journal.map(function (r) {
-      var color = r.result === "failed" ? "#c00" : r.result === "assigned" ? "#080" : "#555";
+      var cls = RESULT_CLASS[r.result] || "asg-r-skip";
       return "<tr>" +
-        "<td style='border:1px solid #ddd;padding:3px 8px'>" + fmt(r.ts) + "</td>" +
-        "<td style='border:1px solid #ddd;padding:3px 8px'>#" + esc(r.ticket_id) + "</td>" +
-        "<td style='border:1px solid #ddd;padding:3px 8px'>" + esc(r.user_name || "—") + "</td>" +
-        "<td style='border:1px solid #ddd;padding:3px 8px'>" + esc(r.algorithm || "—") + "</td>" +
-        "<td style='border:1px solid #ddd;padding:3px 8px;color:" + color + "'>" + esc(RESULT_RU[r.result] || r.result) + "</td>" +
-        "<td style='border:1px solid #ddd;padding:3px 8px'>" + esc(r.reason || "") + "</td>" +
+        "<td>" + fmt(r.ts) + "</td>" +
+        "<td>#" + esc(r.ticket_id) + "</td>" +
+        "<td>" + esc(r.user_name || "—") + "</td>" +
+        "<td>" + esc(ALG_RU[r.algorithm] || r.algorithm || "—") + "</td>" +
+        '<td><span class="asg-pill ' + cls + '">' + esc(RESULT_RU[r.result] || r.result) + "</span></td>" +
+        '<td class="asg-dim">' + esc(r.reason || "") + "</td>" +
         "</tr>";
     }).join("");
+    $("asg-empty").style.display = st.journal.length ? "none" : "block";
   }
 
   function load() {
     req("GET", "/panel/state").then(render).catch(function (e) {
-      $("asg-badge").textContent = "🔴";
-      $("asg-updated").textContent = "бекенд недоступен: " + (e && e.message || e);
+      setBadge("asg-err", "бекенд недоступен");
+      $("asg-updated").textContent = String(e && e.message || e);
     });
   }
 
   // Только ручное обновление и явные действия — никакого фонового опроса (урок таймера).
   $("asg-refresh").addEventListener("click", load);
-  document.querySelectorAll('input[name="asg-alg"]').forEach(function (el) {
-    el.addEventListener("change", function () { req("PATCH", "/panel/settings", { algorithm: el.value }).then(load).catch(load); });
-  });
+  var segBtns = $("asg-seg").querySelectorAll("button");
+  for (var i = 0; i < segBtns.length; i++) {
+    (function (btn) {
+      btn.addEventListener("click", function () {
+        if (btn.className === "active") return; // уже выбран — не дёргаем бекенд
+        req("PATCH", "/panel/settings", { algorithm: btn.getAttribute("data-alg") }).then(load).catch(load);
+      });
+    })(segBtns[i]);
+  }
   $("asg-enabled").addEventListener("change", function () {
     req("PATCH", "/panel/settings", { enabled: $("asg-enabled").checked }).then(load).catch(load);
   });
