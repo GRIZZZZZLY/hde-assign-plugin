@@ -185,3 +185,7 @@ errors       id INTEGER PK, ts INTEGER, kind TEXT, message TEXT  -- послед
 - Переназначение тикета при уходе исполнителя в офлайн.
 - Активные уведомления об отказах (Telegram/email, приватная заметка в тикет).
 - Распределение для второй линии.
+
+---
+
+**Аддендум (2026-07-03, реализация):** внутренний роут вебхука — `POST /webhook`; nginx (`location /assign/`) срезает префикс, внешний URL для диспетчера HDE остаётся `POST /assign/webhook?key=...`. Детали и прочие факты живого HDE API — в `docs/spike-results.md`.
