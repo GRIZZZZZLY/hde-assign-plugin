@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openDb, setSetting, queueList, queuePush, recentResults, pendingTasks, addTask, lastAssignedMap, inQueue } from "../src/db.js";
+import { openDb, setSetting, queueList, queuePush, queueRemove, recentResults, pendingTasks, addTask, lastAssignedMap, inQueue } from "../src/db.js";
 import { createEngine } from "../src/engine.js";
 
 // Мок hde: программируемые ответы, счётчик вызовов.
@@ -162,6 +162,31 @@ test("backoff: интервал удваивается до потолка, сб
   hde.listSupportStaff = async () => { hde.calls.listSupportStaff++; return ONLINE; };
   await e.runQueueNow();
   assert.equal(e.queueIntervalMs(), 120000); // сброс после успеха
+});
+
+test("backoff: очередь опустела — интервал сразу сбрасывается на базовый", async () => {
+  const db = openDb(":memory:");
+  queuePush(db, "10", 900);
+  const offline = [{ id: "1", name: "Анна", online: false }];
+  const hde = mockHde({ staff: offline });
+  const e = makeEngine(db, hde, { baseIntervalMs: 120000, maxIntervalMs: 900000 });
+  await e.runQueueNow();
+  assert.equal(e.queueIntervalMs(), 240000);
+  queueRemove(db, "10"); // тикет разобрали руками, очередь опустела
+  await e.runQueueNow();
+  assert.equal(e.queueIntervalMs(), 120000); // не ждём старый backoff для следующей эскалации
+});
+
+test("kill-switch: enabled=0 гасит разбор очереди — HDE не дёргаем, очередь не трогаем", async () => {
+  const db = openDb(":memory:");
+  queuePush(db, "10", 900);
+  queuePush(db, "11", 901);
+  setSetting(db, "enabled", "0");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  await e.runQueueNow();
+  assert.equal(hde.calls.listSupportStaff, 0);
+  assert.equal(queueList(db).length, 2);
 });
 
 test("recover: pending-задачи обрабатываются после «рестарта»", async () => {

@@ -110,7 +110,8 @@ export function createEngine({
     let assignedAny = false;
     try {
       const items = queueList(db);
-      if (!items.length) return;
+      if (!items.length) { intervalMs = baseIntervalMs; return; } // пустая очередь = следующая эскалация не должна ждать старый backoff
+      if (getSetting(db, "enabled", "1") !== "1") { scheduleQueue(); return; } // выключатель распределения гасит и разбор очереди — аварийный тормоз
       const staff = await hde.listSupportStaff();
       const online = staff.filter((s) => s.online);
       if (online.length) {
