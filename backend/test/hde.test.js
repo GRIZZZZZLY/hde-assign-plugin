@@ -1,0 +1,179 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHde } from "../src/hde.js";
+
+// Фейковый fetch: программируемые ответы + фейковые заголовки (X-Rate-Limit-Remaining,
+// content-type) — hde.js читает их через r.headers.get(name), как настоящий Headers.
+// Если body — строка (а не объект), .json() пытается её распарсить и падает на HTML —
+// так симулируется ловушка спайка: HDE отдаёт 200 + HTML-страницу логина на несуществующий путь.
+function fakeFetch(responses) {
+  const calls = [];
+  const fn = async (url, opts = {}) => {
+    calls.push({ url, opts });
+    const r = responses.shift() || { status: 200, body: {} };
+    const headerMap = {};
+    for (const [k, v] of Object.entries(r.headers || {})) headerMap[k.toLowerCase()] = v;
+    return {
+      ok: r.status < 400,
+      status: r.status,
+      headers: { get: (name) => (headerMap[String(name).toLowerCase()] ?? null) },
+      json: async () => {
+        if (typeof r.body === "string") return JSON.parse(r.body);
+        return r.body;
+      },
+    };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+const base = {
+  baseUrl: "https://acc.example/api/v2",
+  authUser: "a@b.c", authToken: "tok",
+  departmentId: "1", inWorkStatuses: "open,6,v-processe",
+  staffGroups: "2", excludeUsers: "999",
+};
+
+test("getTicket: парсит владельца (owner_id плоско)", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: { id: 42, owner_id: 7 } } }]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.getTicket("42"), { id: "42", ownerId: "7" });
+  assert.ok(f.calls[0].url.includes("/tickets/42"));
+  assert.ok(f.calls[0].opts.headers.Authorization.startsWith("Basic "));
+  assert.equal(f.calls[0].opts.headers.Accept, "application/json");
+  assert.equal(f.calls[0].opts.headers["Content-Type"], undefined); // GET без Content-Type
+});
+
+test("getTicket: owner_id=0 → ownerId=null (нет исполнителя)", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: { id: 42, owner_id: 0 } } }]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  assert.equal((await hde.getTicket("42")).ownerId, null);
+});
+
+test("listSupportStaff: маппинг онлайн-статуса и имени", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: [
+    { id: 1, name: "Анна", lastname: "Иванова", status: "active", user_status: "online", group: { type: "staff" }, department: [1, 2] },
+    { id: 2, name: "Борис", lastname: "Петров", status: "active", user_status: "offline", group: { type: "staff" }, department: [1] },
+  ] } }]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.listSupportStaff(), [
+    { id: "1", name: "Анна Иванова", online: true },
+    { id: "2", name: "Борис Петров", online: false },
+  ]);
+  assert.ok(f.calls[0].url.includes("/users/?group_list=2"));
+});
+
+test("listSupportStaff: фильтрует не-staff и неактивных учёток", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: [
+    { id: 1, name: "Клиент", lastname: "", status: "active", user_status: "online", group: { type: "user" }, department: [1] }, // не staff
+    { id: 2, name: "Уволен", lastname: "", status: "fired", user_status: "online", group: { type: "staff" }, department: [1] }, // status != active
+    { id: 3, name: "Другой", lastname: "Отдел", status: "active", user_status: "online", group: { type: "staff" }, department: [3] }, // не тот department
+    { id: 4, name: "Живой", lastname: "Сотрудник", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+  ] } }]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.listSupportStaff(), [{ id: "4", name: "Живой Сотрудник", online: true }]);
+});
+
+test("listSupportStaff: исключает служебные учётки из exclude-списка", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: [
+    { id: 999, name: "Bot", lastname: "Notify", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+    { id: 5, name: "Настоящий", lastname: "Сотрудник", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+  ] } }]);
+  const hde = createHde({ ...base, excludeUsers: "49447,999,36389", fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.listSupportStaff(), [{ id: "5", name: "Настоящий Сотрудник", online: true }]);
+});
+
+test("countInWork: группирует по owner_id (плоско, data — объект), ходит по страницам", async () => {
+  const f = fakeFetch([
+    { status: 200, body: { data: { 10: { owner_id: 1 }, 11: { owner_id: 1 }, 12: { owner_id: 2 } }, pagination: { current_page: 1, total_pages: 2 } } },
+    { status: 200, body: { data: { 13: { owner_id: 2 }, 14: { owner_id: 0 }, 15: { owner_id: null } }, pagination: { current_page: 2, total_pages: 2 } } },
+  ]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.countInWork(), { 1: 2, 2: 2 });
+  assert.equal(f.calls.length, 2);
+  assert.ok(f.calls[0].url.includes("/tickets/?department_list=1"));
+  assert.ok(f.calls[0].url.includes("page=1"));
+  assert.ok(f.calls[1].url.includes("page=2"));
+});
+
+test("бюджет минуты: сверх perMin вызов не уходит, e.code=budget", async () => {
+  const f = fakeFetch(Array.from({ length: 10 }, () => ({ status: 200, body: { data: {} } })));
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000, perMin: 2 });
+  await hde.getTicket("1");
+  await hde.getTicket("2");
+  await assert.rejects(() => hde.getTicket("3"), (e) => e.code === "budget");
+  assert.equal(f.calls.length, 2);
+  assert.equal(hde.snapshot().counters.denied, 1);
+});
+
+test("бюджет минуты: окно скользит — через 60 сек можно снова", async () => {
+  let t = 1000;
+  const f = fakeFetch(Array.from({ length: 5 }, () => ({ status: 200, body: { data: {} } })));
+  const hde = createHde({ ...base, fetchImpl: f, now: () => t, perMin: 1 });
+  await hde.getTicket("1");
+  t += 61;
+  await hde.getTicket("2"); // не бросает
+  assert.equal(f.calls.length, 2);
+});
+
+test("суточный бюджет: e.code=budget", async () => {
+  const f = fakeFetch(Array.from({ length: 5 }, () => ({ status: 200, body: { data: {} } })));
+  let t = 1000;
+  const hde = createHde({ ...base, fetchImpl: f, now: () => { t += 100; return t; }, perDay: 2 });
+  await hde.getTicket("1");
+  await hde.getTicket("2");
+  await assert.rejects(() => hde.getTicket("3"), (e) => e.code === "budget");
+});
+
+test("429 → cooldown 300 сек, потом отпускает", async () => {
+  let t = 1000;
+  const f = fakeFetch([
+    { status: 429, body: {} },
+    { status: 200, body: { data: {} } },
+  ]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => t });
+  await assert.rejects(() => hde.getTicket("1"), (e) => e.code === "cooldown");
+  await assert.rejects(() => hde.getTicket("1"), (e) => e.code === "budget"); // ещё в cooldown, fetch не вызван
+  assert.equal(f.calls.length, 1);
+  t += 301;
+  await hde.getTicket("1");
+  assert.equal(f.calls.length, 2);
+});
+
+test("HTTP 500 → e.code=http, lastError заполнен", async () => {
+  const f = fakeFetch([{ status: 500, body: {} }]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  await assert.rejects(() => hde.getTicket("1"), (e) => e.code === "http" && e.status === 500);
+  assert.equal(hde.snapshot().lastError.message, "HTTP 500");
+});
+
+test("assignTicket: PUT с owner_id и Content-Type", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: {} } }]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  await hde.assignTicket("42", "7");
+  assert.equal(f.calls[0].opts.method, "PUT");
+  assert.ok(f.calls[0].url.includes("/tickets/42"));
+  assert.equal(f.calls[0].opts.headers["Content-Type"], "application/json");
+  assert.deepEqual(JSON.parse(f.calls[0].opts.body), { owner_id: 7 });
+});
+
+test("не-JSON тело (HTML страница логина) → e.code=http, lastError отмечен", async () => {
+  const f = fakeFetch([{ status: 200, body: "<html>Войти в систему</html>" }]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  await assert.rejects(() => hde.getTicket("1"), (e) => e.code === "http" && /non-JSON/.test(e.message));
+  assert.ok(hde.snapshot().lastError.message.includes("non-JSON"));
+});
+
+test("content-type не JSON → e.code=http (страховка от «тихой» страницы логина)", async () => {
+  const f = fakeFetch([{ status: 200, body: {}, headers: { "content-type": "text/html; charset=utf-8" } }]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  await assert.rejects(() => hde.getTicket("1"), (e) => e.code === "http" && /non-JSON/.test(e.message));
+});
+
+test("snapshot: rateRemaining из X-Rate-Limit-Remaining, null пока запросов не было", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: {} }, headers: { "X-Rate-Limit-Remaining": "284" } }]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  assert.equal(hde.snapshot().rateRemaining, null);
+  await hde.getTicket("1");
+  assert.equal(hde.snapshot().rateRemaining, 284);
+});

@@ -1,0 +1,158 @@
+// Единственная точка исходящих вызовов HDE API. HDE уже блокировал систему за
+// избыточные запросы — бюджеты здесь жёсткие: превышение = вызов НЕ уходит
+// (e.code='budget'), вызывающий обязан положить тикет в очередь.
+//
+// Пути endpoint'ов и parse*-маппинги сверены с docs/spike-results.md (Task 0,
+// LIVE-проверка инсталляции) — это единственное место, которое правится по
+// факту. Сигнатуры методов не меняются (engine.js зависит от них).
+
+const MAX_PAGES = 10; // страховка от бесконечной пагинации countInWork
+
+export function createHde({
+  fetchImpl = fetch, baseUrl, authUser, authToken, departmentId, inWorkStatuses,
+  staffGroups = "2", excludeUsers = "",
+  now = () => Math.floor(Date.now() / 1000),
+  perMin = 30, perDay = 1000, cooldownSec = 300,
+}) {
+  // excludeUsers приходит csv-строкой (env) — сервисные учётки HDE (боты,
+  // миграционные), которых нельзя показывать как кандидатов на назначение.
+  const excludeSet = new Set(
+    String(excludeUsers || "").split(",").map((s) => s.trim()).filter(Boolean)
+  );
+
+  const minuteCalls = []; // ts вызовов за последние 60 сек
+  let dayStart = now(), dayCount = 0, cooldownUntil = 0, lastOkTs = 0, lastError = null;
+  let rateRemaining = null; // последний увиденный X-Rate-Limit-Remaining (спайк: 279–284 при лимите 300/мин)
+  const counters = { ticket: 0, staff: 0, load: 0, assign: 0, denied: 0 };
+
+  function budgetCheck() {
+    const n = now();
+    if (n < cooldownUntil) return `cooldown после 429 ещё ${cooldownUntil - n} сек`;
+    if (n - dayStart >= 86400) { dayStart = n; dayCount = 0; }
+    while (minuteCalls.length && minuteCalls[0] <= n - 60) minuteCalls.shift();
+    if (minuteCalls.length >= perMin) return `превышен лимит ${perMin}/мин`;
+    if (dayCount >= perDay) return `превышен лимит ${perDay}/сутки`;
+    return null;
+  }
+
+  async function call(kind, path, opts = {}) {
+    const denied = budgetCheck();
+    if (denied) {
+      counters.denied++;
+      const e = new Error(denied); e.code = "budget"; throw e;
+    }
+    minuteCalls.push(now()); dayCount++; counters[kind]++;
+    const res = await fetchImpl(baseUrl + path, {
+      ...opts,
+      headers: {
+        Authorization: "Basic " + Buffer.from(`${authUser}:${authToken}`).toString("base64"),
+        Accept: "application/json", // обязателен для GET по спайку; вреда PUT не наносит
+        ...(opts.headers || {}),
+      },
+    });
+
+    const rl = res.headers && res.headers.get ? res.headers.get("X-Rate-Limit-Remaining") : null;
+    if (rl != null) rateRemaining = Number(rl);
+
+    if (res.status === 429) {
+      cooldownUntil = now() + cooldownSec;
+      lastError = { ts: now(), kind, message: "429 Too Many Requests" };
+      const e = new Error("429: пауза исходящих на cooldown"); e.code = "cooldown"; throw e;
+    }
+    if (!res.ok) {
+      lastError = { ts: now(), kind, message: `HTTP ${res.status}` };
+      const e = new Error(`HTTP ${res.status}`); e.code = "http"; e.status = res.status; throw e;
+    }
+
+    // Ловушка спайка: на несуществующий путь HDE отвечает HTTP 200 + HTML
+    // страницей логина (SPA), а не 404/JSON. Без этой проверки движок принял
+    // бы HTML за пустой успешный ответ и молча ничего не назначил бы.
+    const contentType = res.headers && res.headers.get ? res.headers.get("content-type") : null;
+    let body; let parseFailed = false;
+    try { body = await res.json(); } catch { parseFailed = true; }
+    if (parseFailed || (contentType && !String(contentType).toLowerCase().includes("json"))) {
+      lastError = { ts: now(), kind, message: "non-JSON response (страница логина?)" };
+      const e = new Error("non-JSON response (страница логина?)"); e.code = "http"; e.status = res.status; throw e;
+    }
+
+    lastOkTs = now();
+    return body;
+  }
+
+  return {
+    async getTicket(id) {
+      return parseTicket(await call("ticket", `/tickets/${encodeURIComponent(id)}`));
+    },
+    async listSupportStaff() {
+      const json = await call("staff", `/users/?group_list=${encodeURIComponent(staffGroups)}`);
+      return parseStaff(json, { departmentId, excludeSet });
+    },
+    async countInWork() {
+      const counts = {};
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const json = await call(
+          "load",
+          `/tickets/?department_list=${encodeURIComponent(departmentId)}&status_list=${encodeURIComponent(inWorkStatuses)}&page=${page}`
+        );
+        mergeLoad(counts, json);
+        const p = json.pagination || {};
+        if (!p.total_pages || p.current_page >= p.total_pages) break;
+      }
+      return counts;
+    },
+    async assignTicket(ticketId, userId) {
+      await call("assign", `/tickets/${encodeURIComponent(ticketId)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ owner_id: Number(userId) }),
+      });
+    },
+    snapshot() {
+      return {
+        counters: { ...counters },
+        minuteWindow: minuteCalls.length, dayCount, cooldownUntil, lastOkTs, lastError,
+        budget: { perMin, perDay },
+        rateRemaining,
+      };
+    },
+  };
+}
+
+// --- parse*: маппинги ответов HDE, правятся по спайку в одном месте ---
+
+// GET /tickets/{id} → {data: {id, owner_id, ...}}; owner_id плоский, 0 = нет исполнителя.
+export function parseTicket(json) {
+  const d = json.data || json;
+  return { id: String(d.id), ownerId: d.owner_id ? String(d.owner_id) : null };
+}
+
+// GET /users/?group_list=N → {data: [...]}; фильтр по спайку: только активные
+// сотрудники (group.type=staff, status=active) нужного департамента, не из exclude-списка.
+export function parseStaff(json, { departmentId, excludeSet }) {
+  const list = Array.isArray(json.data) ? json.data : [];
+  const deptNum = Number(departmentId);
+  const exclude = excludeSet || new Set();
+  return list
+    .filter((u) => u.group && u.group.type === "staff")
+    .filter((u) => u.status === "active")
+    .filter((u) => Array.isArray(u.department) && u.department.includes(deptNum))
+    .filter((u) => !exclude.has(String(u.id)))
+    .map((u) => ({
+      id: String(u.id),
+      name: `${u.name || ""} ${u.lastname || ""}`.trim(),
+      online: u.user_status === "online",
+    }));
+}
+
+// GET /tickets/?department_list=...&status_list=...&page=N → {data: {<id>: {...}}}
+// data — ОБЪЕКТ (ключи — id тикетов), не массив (спайк). Считаем по owner_id, пропуская 0/null/undefined.
+function mergeLoad(counts, json) {
+  const list = Object.values(json.data || {});
+  for (const t of list) {
+    const ownerId = t.owner_id;
+    if (ownerId) {
+      const id = String(ownerId);
+      counts[id] = (counts[id] || 0) + 1;
+    }
+  }
+}
