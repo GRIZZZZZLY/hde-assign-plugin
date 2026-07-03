@@ -36,7 +36,7 @@ export function createEngine({
       // Любой сбой (HDE недоступен, бюджет, cooldown) → тикет в очередь, не теряем.
       logError(db, "task", `#${ticketId}: ${e.message}`, now());
       queuePush(db, ticketId, now());
-      logResult(db, { ticketId, result: "queued", reason: e.message }, now());
+      logResult(db, { ticketId, result: "queued", reason: "ошибка HDE: " + e.message }, now());
       scheduleQueue();
     } finally {
       finishTask(db, taskId);
@@ -93,9 +93,15 @@ export function createEngine({
     throw lastErr;
   }
 
+  // Проход очереди запускаем через тот же chain, что и вебхуки: иначе таймер
+  // очереди и submit() могли бы выполнять await hde.* параллельно и выбрать
+  // одного кандидата для двух разных тикетов — защита от гонки за кандидата.
   function scheduleQueue() {
     if (queueTimer !== null || !queueList(db).length) return;
-    queueTimer = setTimeoutImpl(() => { queueTimer = null; runQueue().catch(() => {}); }, intervalMs);
+    queueTimer = setTimeoutImpl(() => {
+      queueTimer = null;
+      chain = chain.then(() => runQueue()).catch(() => {});
+    }, intervalMs);
   }
 
   // Один проход очереди: один запрос сотрудников (+один запрос нагрузки для
@@ -123,7 +129,7 @@ export function createEngine({
             logError(db, "queue", `#${item.ticket_id}: ${e.message}`, now());
             if (item.attempts + 1 > maxAttempts) {
               queueRemove(db, item.ticket_id);
-              logResult(db, { ticketId: item.ticket_id, result: "failed", reason: `${e.message} (попыток: ${item.attempts + 1})` }, now());
+              logResult(db, { ticketId: item.ticket_id, result: "failed", reason: `ошибка HDE: ${e.message} (попыток: ${item.attempts + 1})` }, now());
             }
             if (e.code === "budget" || e.code === "cooldown") break; // бюджета нет — дальше в проходе делать нечего
           }
@@ -146,7 +152,11 @@ export function createEngine({
   return {
     submit,
     recover,
-    runQueueNow: () => { if (queueTimer !== null) { clearTimeoutImpl(queueTimer); queueTimer = null; } return runQueue(); },
+    runQueueNow: () => {
+      if (queueTimer !== null) { clearTimeoutImpl(queueTimer); queueTimer = null; }
+      chain = chain.then(() => runQueue()).catch(() => {});
+      return chain;
+    },
     idle: () => chain,
     queueIntervalMs: () => intervalMs,
   };

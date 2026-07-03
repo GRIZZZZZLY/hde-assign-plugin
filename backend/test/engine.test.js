@@ -174,3 +174,24 @@ test("recover: pending-задачи обрабатываются после «р
   assert.equal(pendingTasks(db).length, 0);
   assert.equal(recentResults(db, 1)[0].result, "assigned");
 });
+
+test("сериализация: вебхук ждёт конца прохода очереди — нет гонки за кандидата", async () => {
+  const db = openDb(":memory:");
+  queuePush(db, "10", 900);
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const order = [];
+  const hde = mockHde({ staff: ONLINE });
+  const origAssign = hde.assignTicket.bind(hde);
+  hde.assignTicket = async (tid, uid) => { order.push("assign:" + tid); await gate; return origAssign(tid, uid); };
+  const e = makeEngine(db, hde);
+  const queueRun = e.runQueueNow(); // проход очереди повисает внутри assignTicket("10")
+  while (!order.length) await Promise.resolve(); // дождаться входа в assignTicket по микротаскам
+  e.submit("42"); // вебхук приходит посреди прохода
+  for (let i = 0; i < 25; i++) await Promise.resolve();
+  assert.deepEqual(order, ["assign:10"]); // 42 не начал обрабатываться до конца прохода
+  release();
+  await queueRun;
+  await e.idle();
+  assert.deepEqual(order, ["assign:10", "assign:42"]);
+});
