@@ -64,3 +64,5 @@ HDE_IN_WORK_STATUSES=open,6,v-processe
 HDE_STAFF_GROUPS=2
 HDE_EXCLUDE_USERS=49447,45681,49487,36389
 ```
+
+**Дополнение:** одиночный `GET /tickets/{id}` живьём проверен (оба варианта — со слэшем и без — отдают JSON; owner_id плоский, подтверждено).
