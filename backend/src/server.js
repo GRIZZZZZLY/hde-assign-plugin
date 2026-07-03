@@ -30,4 +30,5 @@ const app = createApp({ db, engine, hde, secret: process.env.PLUGIN_SECRET, hdeO
 engine.recover();
 
 const port = Number(process.env.PORT || 3001);
-app.listen(port, () => console.log(`HDE assign backend on :${port}`));
+const host = process.env.HOST || "127.0.0.1"; // наружу смотрит только nginx; секретные endpoint'ы не торчат на 0.0.0.0
+app.listen(port, host, () => console.log(`HDE assign backend on ${host}:${port}`));

@@ -4,6 +4,8 @@ After=network.target
 
 [Service]
 Type=simple
+User=hde-assign
+Environment=NODE_ENV=production
 WorkingDirectory=/opt/hde-assign/backend
 ExecStart=/usr/bin/node --experimental-sqlite src/server.js
 Restart=always
