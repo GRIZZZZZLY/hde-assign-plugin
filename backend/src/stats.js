@@ -31,12 +31,17 @@ export function classifyRequest(method, path) {
   return "other";
 }
 
+// Экранируем только свободный текст (ошибки HDE) — категории и числа безопасны по построению.
+function escHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
 export function renderStatsHtml(snap, hdeSnap) {
   const cats = [...new Set([...Object.keys(snap.totals), "webhook", "panel", "health"])].sort();
   const row = (c) => `<tr><td>${c}</td><td>${snap.hour[c] || 0}</td><td>${snap.day[c] || 0}</td><td>${snap.totals[c] || 0}</td></tr>`;
   const h = hdeSnap || {};
   const hc = h.counters || {};
-  const err = h.lastError ? `${new Date(h.lastError.ts * 1000).toISOString()} [${h.lastError.kind}] ${h.lastError.message}` : "—";
+  const err = h.lastError ? `${new Date(h.lastError.ts * 1000).toISOString()} [${escHtml(h.lastError.kind)}] ${escHtml(h.lastError.message)}` : "—";
   return `<!doctype html><html><head><meta charset="utf-8"><title>hde-assign stats</title>
 <style>body{font:14px/1.5 system-ui;margin:2em}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 10px}</style></head><body>
 <h2>Входящие (наш бекенд)</h2>
