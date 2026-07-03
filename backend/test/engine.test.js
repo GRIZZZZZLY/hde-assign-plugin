@@ -1,0 +1,176 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { openDb, setSetting, queueList, queuePush, recentResults, pendingTasks, addTask, lastAssignedMap, inQueue } from "../src/db.js";
+import { createEngine } from "../src/engine.js";
+
+// Мок hde: программируемые ответы, счётчик вызовов.
+function mockHde({ ticketOwner = null, staff = [], counts = {}, assignError = null } = {}) {
+  const calls = { getTicket: 0, listSupportStaff: 0, countInWork: 0, assignTicket: [] };
+  return {
+    calls,
+    async getTicket(id) { calls.getTicket++; return { id: String(id), ownerId: typeof ticketOwner === "function" ? ticketOwner(id) : ticketOwner }; },
+    async listSupportStaff() { calls.listSupportStaff++; return staff; },
+    async countInWork() { calls.countInWork++; return counts; },
+    async assignTicket(tid, uid) {
+      if (assignError) { const e = new Error(assignError.msg); e.code = assignError.code; throw e; }
+      calls.assignTicket.push([String(tid), String(uid)]);
+    },
+    snapshot() { return { counters: {}, minuteWindow: 0, dayCount: 0, cooldownUntil: 0, lastOkTs: 0, lastError: null, budget: { perMin: 30, perDay: 1000 } }; },
+  };
+}
+
+const ONLINE = [{ id: "1", name: "Анна", online: true }, { id: "2", name: "Борис", online: true }];
+function makeEngine(db, hde, extra = {}) {
+  return createEngine({ db, hde, now: () => 1000, setTimeoutImpl: () => 0, clearTimeoutImpl: () => {}, ...extra });
+}
+
+test("submit: persist-first — задача в БД синхронно, до начала обработки", async () => {
+  const db = openDb(":memory:");
+  const e = makeEngine(db, mockHde({ staff: ONLINE }));
+  e.submit("42");
+  assert.equal(pendingTasks(db).length, 1); // записана до асинхронной обработки
+  await e.idle();
+  assert.equal(pendingTasks(db).length, 0); // после обработки закрыта
+});
+
+test("назначение: round_robin выбирает самого давнего и зовёт assignTicket", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "1"]]);
+  const r = recentResults(db, 1)[0];
+  assert.equal(r.result, "assigned");
+  assert.equal(r.user_id, "1");
+  assert.equal(lastAssignedMap(db)["1"], 1000);
+});
+
+test("least_loaded: берёт наименее нагруженного", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "least_loaded");
+  const hde = mockHde({ staff: ONLINE, counts: { 1: 5, 2: 1 } });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]);
+  assert.equal(hde.calls.countInWork, 1);
+});
+
+test("skipped_has_owner: исполнитель уже стоит", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ ticketOwner: "9", staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.assignTicket.length, 0);
+  assert.equal(recentResults(db, 1)[0].result, "skipped_has_owner");
+});
+
+test("skipped_disabled: распределение выключено, HDE не дёргаем", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "enabled", "0");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.getTicket, 0);
+  assert.equal(recentResults(db, 1)[0].result, "skipped_disabled");
+});
+
+test("skipped_duplicate: повтор в дедуп-окне", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.assignTicket.length, 1);
+  assert.equal(recentResults(db, 1)[0].result, "skipped_duplicate");
+});
+
+test("никого в сети → queued", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: [{ id: "1", name: "Анна", online: false }] });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(recentResults(db, 1)[0].result, "queued");
+  assert.ok(inQueue(db, "42"));
+});
+
+test("ошибка HDE при обработке → тикет в очередь, ошибка в журнале", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE, assignError: { code: "http", msg: "HTTP 500" } });
+  const e = makeEngine(db, hde, { retries: 1 });
+  e.submit("42");
+  await e.idle();
+  assert.ok(inQueue(db, "42"));
+  assert.equal(recentResults(db, 1)[0].result, "queued");
+});
+
+test("очередь: батчинг — один listSupportStaff на проход, все тикеты назначаются", async () => {
+  const db = openDb(":memory:");
+  queuePush(db, "10", 900);
+  queuePush(db, "11", 901);
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  await e.runQueueNow();
+  assert.equal(hde.calls.listSupportStaff, 1);
+  assert.equal(hde.calls.assignTicket.length, 2);
+  // ротация внутри прохода: второй тикет — другому сотруднику
+  assert.notEqual(hde.calls.assignTicket[0][1], hde.calls.assignTicket[1][1]);
+  assert.equal(queueList(db).length, 0);
+});
+
+test("очередь: тикет взяли вручную за время ожидания → skipped_has_owner, из очереди убран", async () => {
+  const db = openDb(":memory:");
+  queuePush(db, "10", 900);
+  const hde = mockHde({ ticketOwner: "9", staff: ONLINE });
+  const e = makeEngine(db, hde);
+  await e.runQueueNow();
+  assert.equal(queueList(db).length, 0);
+  assert.equal(hde.calls.assignTicket.length, 0);
+});
+
+test("очередь: attempts > 5 → failed, из очереди убран", async () => {
+  const db = openDb(":memory:");
+  queuePush(db, "10", 900);
+  db.prepare("UPDATE queue SET attempts = 5 WHERE ticket_id = '10'").run();
+  const hde = mockHde({ staff: ONLINE, assignError: { code: "http", msg: "HTTP 500" } });
+  const e = makeEngine(db, hde, { retries: 1 });
+  await e.runQueueNow();
+  assert.equal(queueList(db).length, 0);
+  const r = recentResults(db, 1)[0];
+  assert.equal(r.result, "failed");
+  assert.ok(r.reason.includes("HTTP 500"));
+});
+
+test("backoff: интервал удваивается до потолка, сбрасывается при назначении", async () => {
+  const db = openDb(":memory:");
+  queuePush(db, "10", 900);
+  const offline = [{ id: "1", name: "Анна", online: false }];
+  const hde = mockHde({ staff: offline });
+  const e = makeEngine(db, hde, { baseIntervalMs: 120000, maxIntervalMs: 900000 });
+  await e.runQueueNow();
+  assert.equal(e.queueIntervalMs(), 240000);
+  await e.runQueueNow();
+  await e.runQueueNow();
+  await e.runQueueNow();
+  assert.equal(e.queueIntervalMs(), 900000); // потолок
+  hde.listSupportStaff = async () => { hde.calls.listSupportStaff++; return ONLINE; };
+  await e.runQueueNow();
+  assert.equal(e.queueIntervalMs(), 120000); // сброс после успеха
+});
+
+test("recover: pending-задачи обрабатываются после «рестарта»", async () => {
+  const db = openDb(":memory:");
+  addTask(db, "42", 900); // осталась с прошлой жизни процесса
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.recover();
+  await e.idle();
+  assert.equal(pendingTasks(db).length, 0);
+  assert.equal(recentResults(db, 1)[0].result, "assigned");
+});
