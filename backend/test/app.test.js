@@ -43,6 +43,14 @@ test("webhook: без ticket_id → 400", async () => {
   await request(makeApp(db)).post(`/webhook?key=${SECRET}`).send({}).expect(400);
 });
 
+test("webhook: невалидный формат ticket_id (не число) → 400, engine не тронут", async () => {
+  const db = openDb(":memory:");
+  const engine = stubEngine();
+  const res = await request(makeApp(db, engine)).post(`/webhook?key=${SECRET}`).send({ ticket_id: "abc<script>" }).expect(400);
+  assert.equal(res.body.error, "invalid ticket_id");
+  assert.equal(engine.submitted.length, 0);
+});
+
 test("health: без авторизации, ok:true", async () => {
   const db = openDb(":memory:");
   const res = await request(makeApp(db)).get("/health").expect(200);

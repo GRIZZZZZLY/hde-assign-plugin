@@ -49,6 +49,7 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     if ((req.query.key || b.key) !== secret) return res.status(401).json({ error: "unauthorized" });
     const ticketId = String(b.ticket_id || b.ticketId || b.id || req.query.ticket_id || "").trim();
     if (!ticketId) return res.status(400).json({ error: "ticket_id required" });
+    if (!/^\d{1,20}$/.test(ticketId)) return res.status(400).json({ error: "invalid ticket_id" }); // id тикета HDE — число; шальные строки не пускаем в БД/URL
     engine.submit(ticketId);
     res.json({ now: now(), ok: true });
   });

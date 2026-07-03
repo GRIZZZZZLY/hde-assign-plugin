@@ -25,17 +25,23 @@ export function createHde({
   let rateRemaining = null; // последний увиденный X-Rate-Limit-Remaining (спайк: 279–284 при лимите 300/мин)
   const counters = { ticket: 0, staff: 0, load: 0, assign: 0, denied: 0 };
 
+  // Общий пруннинг скользящего окна: нужен и budgetCheck (перед решением «пускать ли
+  // вызов»), и snapshot() (иначе на панели «зависает» 30/30, если вызовов давно не было).
+  function pruneMinuteCalls(n) {
+    while (minuteCalls.length && minuteCalls[0] <= n - 60) minuteCalls.shift();
+  }
+
   function budgetCheck() {
     const n = now();
     if (n < cooldownUntil) return `cooldown после 429 ещё ${cooldownUntil - n} сек`;
     if (n - dayStart >= 86400) { dayStart = n; dayCount = 0; }
-    while (minuteCalls.length && minuteCalls[0] <= n - 60) minuteCalls.shift();
+    pruneMinuteCalls(n);
     if (minuteCalls.length >= perMin) return `превышен лимит ${perMin}/мин`;
     if (dayCount >= perDay) return `превышен лимит ${perDay}/сутки`;
     return null;
   }
 
-  async function call(kind, path, opts = {}) {
+  async function call(kind, path, opts = {}, { lenientBody = false } = {}) {
     const denied = budgetCheck();
     if (denied) {
       counters.denied++;
@@ -67,10 +73,14 @@ export function createHde({
     // Ловушка спайка: на несуществующий путь HDE отвечает HTTP 200 + HTML
     // страницей логина (SPA), а не 404/JSON. Без этой проверки движок принял
     // бы HTML за пустой успешный ответ и молча ничего не назначил бы.
+    // Для lenientBody (PUT назначения) это правило не действует: сам PUT живьём
+    // не верифицирован, но 2xx уже означает, что мутация ушла — считать это
+    // отказом означало бы ретраить успешный PUT и писать в журнал ложный failed.
     const contentType = res.headers && res.headers.get ? res.headers.get("content-type") : null;
     let body; let parseFailed = false;
     try { body = await res.json(); } catch { parseFailed = true; }
     if (parseFailed || (contentType && !String(contentType).toLowerCase().includes("json"))) {
+      if (lenientBody) { lastOkTs = now(); return null; }
       lastError = { ts: now(), kind, message: "non-JSON response (страница логина?)" };
       const e = new Error("non-JSON response (страница логина?)"); e.code = "http"; e.status = res.status; throw e;
     }
@@ -84,8 +94,14 @@ export function createHde({
       return parseTicket(await call("ticket", `/tickets/${encodeURIComponent(id)}`));
     },
     async listSupportStaff() {
-      const json = await call("staff", `/users/?group_list=${encodeURIComponent(staffGroups)}`);
-      return parseStaff(json, { departmentId, excludeSet });
+      const staff = [];
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const json = await call("staff", `/users/?group_list=${encodeURIComponent(staffGroups)}&page=${page}`);
+        staff.push(...parseStaff(json, { departmentId, excludeSet }));
+        const p = json.pagination || {};
+        if (!p.total_pages || p.current_page >= p.total_pages) break;
+      }
+      return staff;
     },
     async countInWork() {
       const counts = {};
@@ -105,9 +121,10 @@ export function createHde({
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ owner_id: Number(userId) }),
-      });
+      }, { lenientBody: true });
     },
     snapshot() {
+      pruneMinuteCalls(now()); // без этого «зависает» 30/30 на панели, если вызовов давно не было
       return {
         counters: { ...counters },
         minuteWindow: minuteCalls.length, dayCount, cooldownUntil, lastOkTs, lastError,
