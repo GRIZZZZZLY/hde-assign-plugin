@@ -1,0 +1,122 @@
+<!-- Плагин «Распределение тикетов» для админки HDE.
+     Переменные плагина:
+       server  PLUGIN_SECRET = секрет бекенда
+       client  API_BASE      = https://hde-bot.duckdns.org:8443/assign
+       (опц.)  client AUTH_ID = id записи "Доступы для авторизации" -->
+<div id="asg-root" style="font:13px/1.5 system-ui;max-width:860px">
+  <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+    <span id="asg-badge" style="font-size:18px">⚪</span>
+    <b>Распределение тикетов</b>
+    <button id="asg-refresh" title="Обновить">⟳</button>
+    <span id="asg-updated" style="color:#888"></span>
+  </div>
+  <div style="margin-bottom:10px">
+    Режим:
+    <label><input type="radio" name="asg-alg" value="round_robin"> Вариант 1 — очередь</label>
+    <label style="margin-left:10px"><input type="radio" name="asg-alg" value="least_loaded"> Вариант 2 — справедливость</label>
+    <label style="margin-left:20px"><input type="checkbox" id="asg-enabled"> Распределение включено</label>
+  </div>
+  <div id="asg-problems" style="display:none;border:1px solid #e0a0a0;background:#fff5f5;padding:8px;margin-bottom:10px"></div>
+  <div id="asg-queue" style="margin-bottom:10px"></div>
+  <table id="asg-journal" style="border-collapse:collapse;width:100%">
+    <thead><tr>
+      <th style="border:1px solid #ddd;padding:3px 8px">Время</th>
+      <th style="border:1px solid #ddd;padding:3px 8px">Тикет</th>
+      <th style="border:1px solid #ddd;padding:3px 8px">Кому</th>
+      <th style="border:1px solid #ddd;padding:3px 8px">Алгоритм</th>
+      <th style="border:1px solid #ddd;padding:3px 8px">Результат</th>
+      <th style="border:1px solid #ddd;padding:3px 8px">Причина</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+<script>
+HDE.on("ready", function () {
+  var API = HDE.vars.API_BASE;
+  var AUTH = HDE.vars.AUTH_ID || null;
+
+  function req(method, url, data) {
+    var opts = { url: API + url, method: method, contentType: "application/json",
+                 headers: { "X-Plugin-Secret": "{{PLUGIN_SECRET}}" } };
+    if (AUTH) opts.auth = AUTH;
+    if (data !== undefined) opts.data = data;
+    return HDE.request(opts).then(unwrap);
+  }
+  // HDE.request оборачивает тело по-разному — разворачиваем до объекта с полем now.
+  function unwrap(res) {
+    var b = res;
+    for (var i = 0; i < 5 && b && typeof b === "object"; i++) {
+      if (typeof b.now === "number") return b;
+      var next = b.data !== undefined ? b.data : (b.body !== undefined ? b.body : b.response);
+      if (next === undefined) break;
+      if (typeof next === "string") { try { next = JSON.parse(next); } catch (e) {} }
+      b = next;
+    }
+    if (typeof b === "string") { try { b = JSON.parse(b); } catch (e) {} }
+    return b;
+  }
+
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(s) { var d = document.createElement("div"); d.textContent = String(s == null ? "" : s); return d.innerHTML; }
+  function fmt(ts) { return ts ? new Date(ts * 1000).toLocaleString() : "—"; }
+
+  var RESULT_RU = {
+    assigned: "назначен", queued: "в очереди", failed: "ОТКАЗ",
+    skipped_has_owner: "скип: уже есть исполнитель",
+    skipped_disabled: "скип: выключено",
+    skipped_duplicate: "скип: дубль",
+  };
+
+  function render(st) {
+    $("asg-badge").textContent = st.badge === "ok" ? "🟢" : st.badge === "warn" ? "🟡" : "🔴";
+    $("asg-updated").textContent = "обновлено " + new Date().toLocaleTimeString();
+    var alg = document.querySelector('input[name="asg-alg"][value="' + st.settings.algorithm + '"]');
+    if (alg) alg.checked = true;
+    $("asg-enabled").checked = st.settings.enabled;
+
+    var p = st.problems, parts = [];
+    if (p.failed.length) parts.push("<b>Отказы:</b> " + p.failed.map(function (f) { return "#" + esc(f.ticket_id) + " — " + esc(f.reason); }).join("; "));
+    if (p.lastError) parts.push("<b>Последняя ошибка HDE:</b> " + esc(p.lastError.message) + " (" + fmt(p.lastError.ts) + ")");
+    if (p.cooldownUntil * 1000 > Date.now()) parts.push("<b>Cooldown после 429 до:</b> " + fmt(p.cooldownUntil));
+    parts.push("Бюджет: " + p.budget.minuteWindow + "/" + p.budget.perMin + " в мин, " + p.budget.dayCount + "/" + p.budget.perDay + " в сутки. Последний успешный вызов HDE: " + fmt(p.lastOkTs));
+    var probBox = $("asg-problems");
+    probBox.innerHTML = parts.join("<br>");
+    probBox.style.display = (p.failed.length || p.lastError) ? "block" : "none";
+
+    $("asg-queue").innerHTML = st.queue.length
+      ? "<b>Очередь ожидания (" + st.queue.length + "):</b> " + st.queue.map(function (q) { return "#" + esc(q.ticket_id) + " (с " + fmt(q.enqueued_ts) + ", попыток " + q.attempts + ")"; }).join(", ")
+      : "Очередь пуста.";
+
+    var tb = $("asg-journal").querySelector("tbody");
+    tb.innerHTML = st.journal.map(function (r) {
+      var color = r.result === "failed" ? "#c00" : r.result === "assigned" ? "#080" : "#555";
+      return "<tr>" +
+        "<td style='border:1px solid #ddd;padding:3px 8px'>" + fmt(r.ts) + "</td>" +
+        "<td style='border:1px solid #ddd;padding:3px 8px'>#" + esc(r.ticket_id) + "</td>" +
+        "<td style='border:1px solid #ddd;padding:3px 8px'>" + esc(r.user_name || "—") + "</td>" +
+        "<td style='border:1px solid #ddd;padding:3px 8px'>" + esc(r.algorithm || "—") + "</td>" +
+        "<td style='border:1px solid #ddd;padding:3px 8px;color:" + color + "'>" + esc(RESULT_RU[r.result] || r.result) + "</td>" +
+        "<td style='border:1px solid #ddd;padding:3px 8px'>" + esc(r.reason || "") + "</td>" +
+        "</tr>";
+    }).join("");
+  }
+
+  function load() {
+    req("GET", "/panel/state").then(render).catch(function (e) {
+      $("asg-badge").textContent = "🔴";
+      $("asg-updated").textContent = "бекенд недоступен: " + (e && e.message || e);
+    });
+  }
+
+  // Только ручное обновление и явные действия — никакого фонового опроса (урок таймера).
+  $("asg-refresh").addEventListener("click", load);
+  document.querySelectorAll('input[name="asg-alg"]').forEach(function (el) {
+    el.addEventListener("change", function () { req("PATCH", "/panel/settings", { algorithm: el.value }).then(render).catch(load); });
+  });
+  $("asg-enabled").addEventListener("change", function () {
+    req("PATCH", "/panel/settings", { enabled: $("asg-enabled").checked }).then(render).catch(load);
+  });
+
+  load(); // одна загрузка при открытии страницы плагина
+});
+</script>
