@@ -20,27 +20,27 @@ function makeApp(db, engine = stubEngine(), hde = stubHde()) {
 test("webhook: без секрета 401, engine не тронут", async () => {
   const db = openDb(":memory:");
   const engine = stubEngine();
-  await request(makeApp(db, engine)).post("/assign/webhook").send({ ticket_id: "42" }).expect(401);
+  await request(makeApp(db, engine)).post("/webhook").send({ ticket_id: "42" }).expect(401);
   assert.equal(engine.submitted.length, 0);
 });
 
 test("webhook: секрет в query, ticket_id в теле → submit", async () => {
   const db = openDb(":memory:");
   const engine = stubEngine();
-  await request(makeApp(db, engine)).post(`/assign/webhook?key=${SECRET}`).send({ ticket_id: "42" }).expect(200);
+  await request(makeApp(db, engine)).post(`/webhook?key=${SECRET}`).send({ ticket_id: "42" }).expect(200);
   assert.deepEqual(engine.submitted, ["42"]);
 });
 
 test("webhook: form-urlencoded с key и id в теле", async () => {
   const db = openDb(":memory:");
   const engine = stubEngine();
-  await request(makeApp(db, engine)).post("/assign/webhook").type("form").send(`key=${SECRET}&ticket_id=77`).expect(200);
+  await request(makeApp(db, engine)).post("/webhook").type("form").send(`key=${SECRET}&ticket_id=77`).expect(200);
   assert.deepEqual(engine.submitted, ["77"]);
 });
 
 test("webhook: без ticket_id → 400", async () => {
   const db = openDb(":memory:");
-  await request(makeApp(db)).post(`/assign/webhook?key=${SECRET}`).send({}).expect(400);
+  await request(makeApp(db)).post(`/webhook?key=${SECRET}`).send({}).expect(400);
 });
 
 test("health: без авторизации, ok:true", async () => {

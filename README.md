@@ -12,13 +12,15 @@
 
 ## Endpoints
 
-| Метод | Путь | Описание | Авторизация |
-|-------|------|---------|-------------|
-| POST | `/webhook` | Получить вебхук от диспетчера HDE | query param `key` |
-| GET | `/health` | Проверка состояния бекенда | нет |
-| GET | `/queue` | Текущая очередь на обработку | query param `key` |
-| GET | `/stats` | Статистика за час и за сутки (HTML) | query param `key` |
-| PATCH | `/enable` / `/disable` | Включить/отключить обработку | query param `key` |
+nginx на порту 8443 проксирует `/assign/` → `http://127.0.0.1:3001/` с срезкой префикса (trailing slash в `proxy_pass`), поэтому внутренние пути в Express идут без `/assign`.
+
+| Внутренний путь | Внешний URL (через nginx) | Метод | Назначение | Авторизация |
+|---|---|---|---|---|
+| `/webhook` | `https://hde-bot.duckdns.org:8443/assign/webhook` | POST | вебхук эскалации от диспетчера HDE | `?key=` или `key` в теле |
+| `/health` | `.../assign/health` | GET | health-check | нет |
+| `/stats` | `.../assign/stats` | GET | мониторинг запросов (html; `?format=json`) | `?key=` или `X-Plugin-Secret` |
+| `/panel/state` | `.../assign/panel/state` | GET | состояние для мини-панели | `X-Plugin-Secret` |
+| `/panel/settings` | `.../assign/panel/settings` | PATCH | смена алгоритма / вкл-выкл | `X-Plugin-Secret` |
 
 ## Переменные .env
 

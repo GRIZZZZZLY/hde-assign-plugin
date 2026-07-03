@@ -43,7 +43,8 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
 
   // Вебхук эскалации. До auth-middleware: HDE-вебхук свой заголовок не шлёт → секрет в key.
   // Persist-first: engine.submit пишет задачу в SQLite синхронно, 200 уходит после записи.
-  app.post("/assign/webhook", (req, res) => {
+  // Внешний URL остаётся /assign/webhook — nginx срезает префикс /assign/, внутренний путь /webhook.
+  app.post("/webhook", (req, res) => {
     const b = req.body || {};
     if ((req.query.key || b.key) !== secret) return res.status(401).json({ error: "unauthorized" });
     const ticketId = String(b.ticket_id || b.ticketId || b.id || req.query.ticket_id || "").trim();

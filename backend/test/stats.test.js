@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { createStats, classifyRequest, renderStatsHtml } from "../src/stats.js";
 
 test("classifyRequest: категории", () => {
-  assert.equal(classifyRequest("POST", "/assign/webhook"), "webhook");
+  assert.equal(classifyRequest("POST", "/webhook"), "webhook");
   assert.equal(classifyRequest("GET", "/panel/state"), "panel");
   assert.equal(classifyRequest("PATCH", "/panel/settings"), "panel");
   assert.equal(classifyRequest("GET", "/health"), "health");
   assert.equal(classifyRequest("GET", "/nope"), "other");
+  // Guard against regression to the old nginx-stripped-prefix path.
+  assert.equal(classifyRequest("POST", "/assign/webhook"), "other");
 });
 
 test("stats: totals и скользящие окна час/сутки", () => {

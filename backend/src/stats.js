@@ -25,7 +25,7 @@ export function createStats(now = () => Math.floor(Date.now() / 1000)) {
 }
 
 export function classifyRequest(method, path) {
-  if (path.startsWith("/assign/webhook")) return "webhook";
+  if (path.startsWith("/webhook")) return "webhook";
   if (path.startsWith("/panel")) return "panel";
   if (path === "/health") return "health";
   return "other";
