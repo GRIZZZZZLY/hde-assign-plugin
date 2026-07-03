@@ -83,6 +83,40 @@ test("listSupportStaff: исключает служебные учётки из 
   assert.deepEqual(await hde.listSupportStaff(), [{ id: "5", name: "Настоящий Сотрудник", online: true }]);
 });
 
+test("listSupportStaff: пилотный режим — только перечисленные сотрудники (тихая обкатка в проде)", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: [
+    { id: 1, name: "Анна", lastname: "Иванова", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+    { id: 2, name: "Борис", lastname: "Петров", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+    { id: 3, name: "Валерий", lastname: "Сидоров", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+  ] } }]);
+  const hde = createHde({ ...base, pilotUsers: "2", fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.listSupportStaff(), [{ id: "2", name: "Борис Петров", online: true }]);
+});
+
+test("listSupportStaff: пилотный режим пустой — все сотрудники (регрессия)", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: [
+    { id: 1, name: "Анна", lastname: "Иванова", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+    { id: 2, name: "Борис", lastname: "Петров", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+    { id: 3, name: "Валерий", lastname: "Сидоров", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+  ] } }]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.listSupportStaff(), [
+    { id: "1", name: "Анна Иванова", online: true },
+    { id: "2", name: "Борис Петров", online: true },
+    { id: "3", name: "Валерий Сидоров", online: true },
+  ]);
+});
+
+test("listSupportStaff: пилотный режим комбинируется с exclude (pilot 2,3 + exclude 3 = только 2)", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: [
+    { id: 1, name: "Анна", lastname: "Иванова", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+    { id: 2, name: "Борис", lastname: "Петров", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+    { id: 3, name: "Валерий", lastname: "Сидоров", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+  ] } }]);
+  const hde = createHde({ ...base, pilotUsers: "2,3", excludeUsers: "3", fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.listSupportStaff(), [{ id: "2", name: "Борис Петров", online: true }]);
+});
+
 test("listSupportStaff: ходит по страницам, собирает сотрудников со всех страниц", async () => {
   const f = fakeFetch([
     { status: 200, body: { data: [

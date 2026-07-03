@@ -22,6 +22,7 @@ const hde = createHde({
   inWorkStatuses: process.env.HDE_IN_WORK_STATUSES,
   staffGroups: process.env.HDE_STAFF_GROUPS || "2",
   excludeUsers: process.env.HDE_EXCLUDE_USERS || "",
+  pilotUsers: process.env.HDE_PILOT_USERS || "",
 });
 const engine = createEngine({ db, hde });
 const app = createApp({ db, engine, hde, secret: process.env.PLUGIN_SECRET, hdeOrigin: process.env.HDE_ORIGIN, stats });

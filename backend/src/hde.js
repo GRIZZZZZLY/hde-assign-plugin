@@ -10,7 +10,7 @@ const MAX_PAGES = 10; // страховка от бесконечной паги
 
 export function createHde({
   fetchImpl = fetch, baseUrl, authUser, authToken, departmentId, inWorkStatuses,
-  staffGroups = "2", excludeUsers = "",
+  staffGroups = "2", excludeUsers = "", pilotUsers = "",
   now = () => Math.floor(Date.now() / 1000),
   perMin = 30, perDay = 1000, cooldownSec = 300,
 }) {
@@ -18,6 +18,12 @@ export function createHde({
   // миграционные), которых нельзя показывать как кандидатов на назначение.
   const excludeSet = new Set(
     String(excludeUsers || "").split(",").map((s) => s.trim()).filter(Boolean)
+  );
+
+  // pilotUsers приходит csv-строкой (env) — пилотный режим для тихой обкатки в проде.
+  // Когда задан, назначения получают ТОЛЬКО эти сотрудники; остальные не видят плагина.
+  const pilotSet = new Set(
+    String(pilotUsers || "").split(",").map((s) => s.trim()).filter(Boolean)
   );
 
   const minuteCalls = []; // ts вызовов за последние 60 сек
@@ -94,13 +100,15 @@ export function createHde({
       return parseTicket(await call("ticket", `/tickets/${encodeURIComponent(id)}`));
     },
     async listSupportStaff() {
-      const staff = [];
+      let staff = [];
       for (let page = 1; page <= MAX_PAGES; page++) {
         const json = await call("staff", `/users/?group_list=${encodeURIComponent(staffGroups)}&page=${page}`);
         staff.push(...parseStaff(json, { departmentId, excludeSet }));
         const p = json.pagination || {};
         if (!p.total_pages || p.current_page >= p.total_pages) break;
       }
+      // Пилотный режим: если задан allowlist — назначаем только перечисленным (тихая обкатка в проде).
+      if (pilotSet.size) staff = staff.filter(function (u) { return pilotSet.has(u.id); });
       return staff;
     },
     async countInWork() {
