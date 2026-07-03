@@ -152,15 +152,18 @@ export function parseTicket(json) {
 }
 
 // GET /users/?group_list=N → {data: [...]}; фильтр по спайку: только активные
-// сотрудники (group.type=staff, status=active) нужного департамента, не из exclude-списка.
+// сотрудники (group.type=staff, status=active) из перечисленных департаментов
+// (departmentId — csv, у сотрудника department — массив id), не из exclude-списка.
 export function parseStaff(json, { departmentId, excludeSet }) {
   const list = Array.isArray(json.data) ? json.data : [];
-  const deptNum = Number(departmentId);
+  const deptSet = new Set(
+    String(departmentId || "").split(",").map((s) => s.trim()).filter(Boolean).map(Number).filter(Number.isFinite)
+  );
   const exclude = excludeSet || new Set();
   return list
     .filter((u) => u.group && u.group.type === "staff")
     .filter((u) => u.status === "active")
-    .filter((u) => Array.isArray(u.department) && u.department.includes(deptNum))
+    .filter((u) => Array.isArray(u.department) && u.department.some((d) => deptSet.has(Number(d))))
     .filter((u) => !exclude.has(String(u.id)))
     .map((u) => ({
       id: String(u.id),

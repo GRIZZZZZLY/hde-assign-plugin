@@ -74,6 +74,19 @@ test("listSupportStaff: фильтрует не-staff и неактивных у
   assert.deepEqual(await hde.listSupportStaff(), [{ id: "4", name: "Живой Сотрудник", online: true }]);
 });
 
+test("listSupportStaff: несколько департаментов через запятую (HDE_DEPARTMENT_ID csv)", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: [
+    { id: 1, name: "Первая", lastname: "Линия", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+    { id: 2, name: "Только", lastname: "Оборудование", status: "active", user_status: "online", group: { type: "staff" }, department: [3] },
+    { id: 3, name: "Чужой", lastname: "Отдел", status: "active", user_status: "online", group: { type: "staff" }, department: [4] },
+  ] } }]);
+  const hde = createHde({ ...base, departmentId: "1, 3", fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.listSupportStaff(), [
+    { id: "1", name: "Первая Линия", online: true },
+    { id: "2", name: "Только Оборудование", online: true },
+  ]);
+});
+
 test("listSupportStaff: исключает служебные учётки из exclude-списка", async () => {
   const f = fakeFetch([{ status: 200, body: { data: [
     { id: 999, name: "Bot", lastname: "Notify", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
