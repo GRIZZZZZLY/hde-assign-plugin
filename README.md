@@ -60,17 +60,18 @@ npm start
 
 ```bash
 # 0. Сервисный пользователь (сервис не должен исполняться под root/личным юзером)
-sudo useradd -r -s /usr/sbin/nologin hde-assign && sudo chown -R hde-assign /opt/hde-assign
+sudo useradd -r -s /usr/sbin/nologin hde-assign
 # либо замените User= в deploy/hde-assign.service на уже существующего сервисного пользователя
 
-# 1. Подготовка директории
+# 1. Подготовка директории (владелец пока $USER — для rsync/npm ниже)
 sudo mkdir -p /opt/hde-assign && sudo chown $USER /opt/hde-assign
 
 # 2. Копирование кода
 rsync -a --exclude node_modules --exclude .env backend/ <vps>:/opt/hde-assign/backend/
 
-# 3. Установка зависимостей
+# 3. Установка зависимостей и передача владения сервисному пользователю
 ssh <vps> "cd /opt/hde-assign/backend && npm install --omit=dev"
+ssh <vps> "sudo chown -R hde-assign /opt/hde-assign"  # после rsync/npm — иначе сервис не создаст assign.db
 
 # 4. Копирование и активация systemd юнита
 scp deploy/hde-assign.service <vps>:/tmp/
