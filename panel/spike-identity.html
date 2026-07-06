@@ -1,89 +1,46 @@
-<!-- СПАЙК Identity: что HDE отдаёт плагину о текущем пользователе.
+<!-- СПАЙК Identity v2: раскодировка HDE.JWT — есть ли внутри личность пользователя.
      Как использовать:
-       1. Админка HDE → Управление → Плагины → создать ВРЕМЕННЫЙ плагин
-          типа «Раздел» (как основная панель), вставить это содержимое.
-       2. Переменные плагина — те же, что у основной панели:
-            server  PLUGIN_SECRET = секрет бекенда
-            client  API_BASE      = https://hde-bot.duckdns.org:8443/assign
-       3. Открыть плагин, скопировать ВЕСЬ текст с экрана и вернуть в чат.
-       4. После спайка плагин удалить.
-     Секреты на экран не попадают: cookie показываются только именами,
-     бекенд /panel/echo замазывает x-plugin-secret/cookie/authorization. -->
+       1. Заменить содержимое временного спайк-плагина на этот файл (или создать
+          заново: плагин типа «Раздел», переменные server PLUGIN_SECRET, client API_BASE).
+       2. Открыть плагин, скопировать ВЕСЬ текст с экрана и вернуть в чат.
+       3. После спайка плагин удалить.
+     Безопасность: на экран идут только header и payload токена (они не секретны),
+     подпись показывается длиной. Сам токен целиком НЕ выводится. -->
 <div style="font:12px/1.5 monospace; white-space:pre-wrap" id="sp-out">запуск…</div>
 <script>
 (function () {
   var out = [];
   function p(t) { out.push(t); document.getElementById("sp-out").textContent = out.join("\n"); }
   function safe(v) {
-    try {
-      return JSON.stringify(v, function (k, val) { return typeof val === "function" ? "[fn]" : val; }, 2);
-    } catch (e) { return "[не сериализуется: " + e.message + "]"; }
+    try { return JSON.stringify(v, null, 2); } catch (e) { return "[не сериализуется]"; }
+  }
+  // base64url → строка (atob не понимает -_ и паддинг)
+  function b64u(s) {
+    s = s.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    return decodeURIComponent(atob(s).split("").map(function (c) {
+      return "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2);
+    }).join(""));
   }
 
-  p("=== СПАЙК Identity " + new Date().toISOString() + " ===");
-
-  // [1] Всё, что есть в глобальном HDE
+  p("=== СПАЙК Identity v2 (JWT) " + new Date().toISOString() + " ===");
   try {
-    p("\n[1] typeof HDE: " + typeof HDE);
-    if (typeof HDE !== "undefined") {
-      var keys = [];
-      for (var k in HDE) keys.push(k + ":" + typeof HDE[k]);
-      p("HDE keys: " + keys.join(", "));
-      p("HDE.vars: " + safe(HDE.vars));
+    if (typeof HDE === "undefined" || typeof HDE.JWT !== "string") {
+      p("HDE.JWT отсутствует: " + (typeof HDE === "undefined" ? "нет HDE" : typeof HDE.JWT));
+      return;
     }
-  } catch (e) { p("[1] err: " + e.message); }
-
-  // [2] HDE.getState() — по доке ticketData/ticketValues; вдруг есть и user
-  try {
-    if (typeof HDE !== "undefined" && typeof HDE.getState === "function") {
-      p("\n[2] HDE.getState(): " + safe(HDE.getState()));
-    } else p("\n[2] HDE.getState отсутствует");
-  } catch (e) { p("[2] err: " + e.message); }
-
-  // [3] Кандидаты «текущий пользователь» в window + доступность DOM родителя
-  try {
-    var cand = ["user", "currentUser", "APP_USER", "current_user", "hdeUser", "APP", "config"];
-    var found = [];
-    cand.forEach(function (n) { if (window[n]) found.push(n + "=" + String(safe(window[n])).slice(0, 300)); });
-    p("\n[3] window candidates: " + (found.length ? found.join("; ") : "ничего"));
-    p("in iframe: " + (window.parent !== window));
-    try {
-      var d = window.parent.document; // если same-origin — админка читается
-      p("parent DOM доступен (same-origin): title=" + d.title);
-      var el = d.querySelector("[class*=user-name], [class*=username], [class*=profile], [class*=avatar]");
-      p("parent user element: " + (el ? el.textContent.trim().slice(0, 80) : "не найден (селекторы наугад)"));
-    } catch (e2) { p("parent DOM НЕдоступен (cross-origin): " + e2.message); }
-  } catch (e) { p("[3] err: " + e.message); }
-
-  // [4] Cookie в контексте плагина — только ИМЕНА, значения не показываем
-  try {
-    var names = document.cookie ? document.cookie.split(";").map(function (c) { return c.split("=")[0].trim(); }) : [];
-    p("\n[4] cookie names: " + (names.join(", ") || "пусто"));
-  } catch (e) { p("[4] err: " + e.message); }
-
-  // [5] Что прокси HDE.request реально доставляет бекенду: заголовки могут
-  // содержать пользователя (X-User-*, Referer и т.п.). Бекенд отражает запрос.
-  var echoed = false;
-  function echo() {
-    if (echoed) return;
-    echoed = true;
-    var API = (typeof HDE !== "undefined" && HDE.vars ? HDE.vars.API_BASE : null);
-    if (!API) { p("\n[5] нет API_BASE — переменная плагина не задана"); return; }
-    HDE.request({ url: API + "/panel/echo", method: "POST", contentType: "application/json",
-      headers: { "X-Plugin-Secret": "{{PLUGIN_SECRET}}" }, data: { probe: "identity-spike" } })
-      .then(function (r) { p("\n[5] echo ответ: " + safe(r)); })
-      .catch(function (e) { p("\n[5] echo err: " + safe(e && e.message ? e.message : e)); });
-  }
-  if (typeof HDE !== "undefined" && HDE && typeof HDE.on === "function") {
-    try { HDE.on("ready", echo); } catch (e) {}
-  }
-  var waited = 0;
-  setTimeout(function poll() {
-    if (echoed) return;
-    if (typeof HDE !== "undefined" && HDE && typeof HDE.request === "function") { echo(); return; }
-    waited += 200;
-    if (waited >= 10000) { p("\n[5] HDE.request так и не появился"); return; }
-    setTimeout(poll, 200);
-  }, 500);
+    var parts = HDE.JWT.split(".");
+    p("частей: " + parts.length + " (JWT = 3)");
+    if (parts.length !== 3) { p("не похоже на JWT, длина строки: " + HDE.JWT.length); return; }
+    p("\n[header] " + safe(JSON.parse(b64u(parts[0]))));
+    var payload = JSON.parse(b64u(parts[1]));
+    p("\n[payload] " + safe(payload));
+    p("\n[signature] длина " + parts[2].length + " симв. (не показываем)");
+    if (payload.exp) {
+      var left = payload.exp - Math.floor(Date.now() / 1000);
+      p("\nexp: " + new Date(payload.exp * 1000).toISOString() + " (через " + Math.round(left / 60) + " мин)");
+    } else p("\nexp отсутствует — токен без срока?");
+    p("iat: " + (payload.iat ? new Date(payload.iat * 1000).toISOString() : "нет"));
+  } catch (e) { p("err: " + e.message); }
 })();
 </script>

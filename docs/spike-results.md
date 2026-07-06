@@ -66,3 +66,14 @@ HDE_EXCLUDE_USERS=49447,45681,49487,36389
 ```
 
 **Дополнение:** одиночный `GET /tickets/{id}` живьём проверен (оба варианта — со слэшем и без — отдают JSON; owner_id плоский, подтверждено).
+
+## Спайк Identity: контекст плагина (LIVE, 2026-07-06)
+
+- Глобальный `HDE` в плагине типа «Раздел»: `on, broadcast, listenPostMessages, watch, broadcastWatch, getState, setState, emit, request, ajax, webhook, saveVar, loadLibrary, vars (object), pluginId (number), JWT (string)`.
+- **`HDE.JWT`** — подписанный токен в контексте плагина; кандидат на источник личности текущего пользователя (payload — спайк v2).
+- **Ловушка `HDE.request`:** это axios POST на `/ru/plugin/request/{pluginId}` с телом form-urlencoded (`data[ключ]=значение`) — все значения становятся СТРОКАМИ по пути в HDE. Прокси HDE затем пересобирает JSON к нашему бекенду (content-type уважается), но типы уже потеряны: `{enabled: false}` доезжает как `{"enabled":"false"}`. Причина бага «галочка не выключается»; бекенд обязан нормализовать строковые booleans.
+- Прокси HDE НЕ добавляет заголовков о пользователе: до бекенда доходят только наши собственные заголовки + x-real-ip/x-forwarded-* от nginx.
+- У прокси плагинов свой rate limit: `x-plugin-rate-limit: 500`, `x-plugin-rate-limit-remaining` в ответах.
+- Плагин «Раздел» живёт НЕ в iframe: DOM админки доступен (same-origin). `HDE.getState()` в «Разделе» — `{}` (данные заявки только в контексте заявки).
+- `{{SERVER_VAR}}` подставляются на сервере HDE (в браузер уезжает литерал `%7B%7BPLUGIN_SECRET%7D%7D`, подстановка происходит в прокси).
+- Cookie в контексте плагина: `document.cookie` пуст.
