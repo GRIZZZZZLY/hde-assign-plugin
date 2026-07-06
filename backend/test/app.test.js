@@ -11,7 +11,10 @@ function stubEngine() {
   return { submitted, submit: (t) => { submitted.push(t); return 1; }, queueIntervalMs: () => 120000 };
 }
 function stubHde(over = {}) {
-  return { snapshot: () => ({ counters: { ticket: 0, staff: 0, load: 0, assign: 0, denied: 0 }, minuteWindow: 0, dayCount: 0, cooldownUntil: 0, lastOkTs: 0, lastError: null, budget: { perMin: 30, perDay: 1000 }, ...over }) };
+  return {
+    listAllStaff: async () => [{ id: "1", name: "Анна И", online: true }],
+    snapshot: () => ({ counters: { ticket: 0, staff: 0, load: 0, assign: 0, denied: 0 }, minuteWindow: 0, dayCount: 0, cooldownUntil: 0, lastOkTs: 0, lastError: null, budget: { perMin: 30, perDay: 1000 }, ...over }),
+  };
 }
 function makeApp(db, engine = stubEngine(), hde = stubHde()) {
   return createApp({ db, engine, hde, secret: SECRET, hdeOrigin: "https://acc.example", now: () => 1000 });
@@ -147,4 +150,20 @@ test("panel/settings: name обрезается до 100 символов, id н
     .send({ pilot_users: [{ id: 7, name: "x".repeat(150) }] }).expect(200);
   assert.equal(res.body.settings.pilot_users[0].id, "7");
   assert.equal(res.body.settings.pilot_users[0].name.length, 100);
+});
+
+test("panel/staff: отдаёт полный список сотрудников", async () => {
+  const db = openDb(":memory:");
+  const res = await request(makeApp(db)).get("/panel/staff").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(res.body.staff, [{ id: "1", name: "Анна И", online: true }]);
+  await request(makeApp(db)).get("/panel/staff").expect(401); // без секрета
+});
+
+test("panel/staff: budget → 503, прочая ошибка HDE → 502", async () => {
+  const db = openDb(":memory:");
+  const budgetHde = { ...stubHde(), listAllStaff: async () => { const e = new Error("лимит"); e.code = "budget"; throw e; } };
+  const res1 = await request(makeApp(db, stubEngine(), budgetHde)).get("/panel/staff").set("X-Plugin-Secret", SECRET).expect(503);
+  assert.equal(res1.body.error, "budget");
+  const brokenHde = { ...stubHde(), listAllStaff: async () => { const e = new Error("HTTP 500"); e.code = "http"; throw e; } };
+  await request(makeApp(db, stubEngine(), brokenHde)).get("/panel/staff").set("X-Plugin-Secret", SECRET).expect(502);
 });

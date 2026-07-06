@@ -110,6 +110,18 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     });
   });
 
+  // Полный список сотрудников для выбора в панели. Вызов HDE происходит ТОЛЬКО
+  // здесь, по явному клику в панели — фонового опроса нет (инвариант проекта).
+  app.get("/panel/staff", async (req, res) => {
+    try {
+      const staff = await hde.listAllStaff();
+      res.json({ now: now(), staff });
+    } catch (e) {
+      if (e.code === "budget" || e.code === "cooldown") return res.status(503).json({ error: "budget" });
+      res.status(502).json({ error: String((e && e.message) || e) });
+    }
+  });
+
   app.patch("/panel/settings", (req, res) => {
     const { algorithm, enabled } = req.body || {};
     if (algorithm !== undefined && algorithm !== "round_robin" && algorithm !== "least_loaded") {
