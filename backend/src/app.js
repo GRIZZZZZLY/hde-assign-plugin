@@ -96,7 +96,12 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
       if (algorithm !== "round_robin" && algorithm !== "least_loaded") return res.status(400).json({ error: "invalid algorithm" });
       setSetting(db, "algorithm", algorithm);
     }
-    if (enabled !== undefined) setSetting(db, "enabled", enabled ? "1" : "0");
+    // Прокси HDE.request может доставить тело form-urlencoded → enabled приходит строкой,
+    // а "false"/"0" в JS truthy — без нормализации выключение молча включало бы обратно.
+    if (enabled !== undefined) {
+      const on = enabled === true || enabled === "1" || enabled === "true";
+      setSetting(db, "enabled", on ? "1" : "0");
+    }
     res.json({
       now: now(),
       ok: true,

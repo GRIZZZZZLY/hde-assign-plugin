@@ -94,6 +94,20 @@ test("panel/settings: смена алгоритма и enabled, мусор от�
     .send({ algorithm: "bogus" }).expect(400);
 });
 
+test("panel/settings: строковый enabled (form-urlencoded от прокси HDE) — 'false'/'0' выключают", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  async function patchEnabled(value) {
+    const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+      .type("form").send(`enabled=${value}`).expect(200);
+    return res.body.settings.enabled;
+  }
+  assert.equal(await patchEnabled("false"), false);
+  assert.equal(await patchEnabled("true"), true);
+  assert.equal(await patchEnabled("0"), false);
+  assert.equal(await patchEnabled("1"), true);
+});
+
 test("stats: авторизация ключом, json-формат содержит hde-бюджет", async () => {
   const db = openDb(":memory:");
   const app = makeApp(db);
