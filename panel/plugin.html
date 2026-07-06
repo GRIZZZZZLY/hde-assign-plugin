@@ -2,9 +2,11 @@
      Переменные плагина:
        server  PLUGIN_SECRET = секрет бекенда
        client  API_BASE      = https://hde-bot.duckdns.org:8443/assign
-       (опц.)  client AUTH_ID = id записи "Доступы для авторизации" -->
+       (опц.)  client AUTH_ID = id записи "Доступы для авторизации"
+       (опц.)  client TICKET_URL = шаблон ссылки на тикет, {id} заменяется на номер
+               (по умолчанию /ru/ticket/list/filter/id/1/ticket/{id}) -->
 <style>
-  #asg-root { font: 13px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; max-width: 980px; color: #2c3338; }
+  #asg-root { font: 13px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; max-width: 980px; color: #2c3338; font-variant-numeric: tabular-nums; }
   #asg-root * { box-sizing: border-box; }
   .asg-card { background: #fff; border: 1px solid #e4e9ec; border-radius: 10px; padding: 14px 18px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(16, 40, 48, .04); }
   .asg-head-row { display: flex; align-items: center; gap: 12px; }
@@ -16,7 +18,7 @@
   .asg-badge.asg-err  { background: #fdecec; color: #c0392b; } .asg-badge.asg-err .asg-dot { background: #f56c6c; }
   #asg-refresh { margin-left: auto; width: 32px; height: 32px; border: 1px solid #d5dce0; border-radius: 8px; background: #fff; font-size: 16px; color: #3a4a52; cursor: pointer; }
   #asg-refresh:hover { border-color: #00a5b5; color: #00a5b5; }
-  #asg-updated { color: #94a0a6; font-size: 12px; }
+  #asg-updated { color: #6a757b; font-size: 12px; }
   .asg-summary { margin-top: 8px; color: #5a6a72; font-size: 12.5px; }
   .asg-summary b { color: #2c3338; font-weight: 600; }
   .asg-sep { color: #c6ced2; margin: 0 7px; }
@@ -45,10 +47,10 @@
   .asg-r-queued   { background: #fff6e0; color: #9a6b00; }
   .asg-r-failed   { background: #fdecec; color: #c0392b; }
   .asg-r-skip     { background: #eef1f2; color: #667; }
-  .asg-empty { color: #94a0a6; text-align: center; padding: 22px 0 10px; }
-  .asg-dim { color: #94a0a6; }
+  .asg-empty { color: #6a757b; text-align: center; padding: 22px 0 10px; }
+  .asg-dim { color: #6a757b; }
   .asg-cand-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
-  .asg-chip-x { cursor: pointer; color: #94a0a6; margin-left: 5px; font-weight: 600; }
+  .asg-chip-x { cursor: pointer; color: #6a757b; margin-left: 5px; font-weight: 600; }
   .asg-chip-x:hover { color: #c0392b; }
   .asg-add { width: 26px; height: 26px; border: 1px solid #d5dce0; border-radius: 8px; background: #fff; color: #3a4a52; cursor: pointer; }
   .asg-add:hover { border-color: #00a5b5; color: #00a5b5; }
@@ -59,13 +61,58 @@
   .asg-offline { width: 8px; height: 8px; border-radius: 50%; background: #ccd4d8; display: inline-block; }
   .asg-btn { border: 1px solid #d5dce0; border-radius: 8px; background: #fff; padding: 6px 14px; font: inherit; cursor: pointer; }
   .asg-btn-primary { background: #00a5b5; border-color: #00a5b5; color: #fff; }
+  /* — отклик после нажатия: press-state, pending, спиннер, тосты — */
+  #asg-root button { transition: transform .12s ease-out; }
+  #asg-root button:active:not(:disabled) { transform: scale(.96); }
+  #asg-root button:disabled { opacity: .5; cursor: not-allowed; }
+  #asg-root button:focus-visible, #asg-root input:focus-visible { outline: 2px solid #00a5b5; outline-offset: 2px; }
+  .asg-pending { opacity: .6; pointer-events: none; cursor: progress; }
+  .asg-spin { animation: asg-rotate .8s linear infinite; }
+  @keyframes asg-rotate { to { transform: rotate(360deg); } }
+  .asg-flash-ok { animation: asg-flash .7s ease-out; }
+  @keyframes asg-flash { 0% { border-color: #2eae4e; box-shadow: 0 0 0 3px rgba(46, 174, 78, .25); } 100% { border-color: #d5dce0; box-shadow: none; } }
+  #asg-toasts { position: fixed; right: 20px; bottom: 20px; z-index: 9999; display: flex; flex-direction: column; gap: 8px; }
+  .asg-toast { padding: 10px 16px; border-radius: 8px; font: 600 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; box-shadow: 0 4px 12px rgba(16, 40, 48, .18); opacity: 0; transform: translateY(8px); transition: opacity .2s ease-out, transform .2s ease-out; }
+  .asg-toast.asg-show { opacity: 1; transform: none; }
+  .asg-toast-ok  { background: #e7f6ec; color: #1e7e3e; border: 1px solid #bfe6cb; }
+  .asg-toast-err { background: #fdecec; color: #c0392b; border: 1px solid #f5c6c6; }
+  /* бюджет — мини-прогрессбары */
+  .asg-bar { display: inline-block; width: 64px; height: 6px; border-radius: 3px; background: #eef1f2; vertical-align: middle; margin: 0 6px; overflow: hidden; }
+  .asg-bar i { display: block; height: 100%; border-radius: 3px; background: #2eae4e; }
+  .asg-bar.asg-bar-warn i { background: #e6a23c; }
+  .asg-bar.asg-bar-crit i { background: #f56c6c; }
+  /* индикатор устаревших данных (локальный таймер UI, без запросов) */
+  #asg-updated.asg-stale { color: #9a6b00; font-weight: 600; }
+  /* возраст тикета в очереди */
+  .asg-chip.asg-q-warn { background: #fff6e0; color: #9a6b00; }
+  .asg-chip.asg-q-old  { background: #fdecec; color: #c0392b; }
+  /* skeleton-строки пикеров */
+  .asg-skel { height: 14px; border-radius: 4px; margin: 10px 0; background: linear-gradient(90deg, #eef1f2 25%, #f7fafa 50%, #eef1f2 75%); background-size: 200% 100%; animation: asg-shimmer 1.2s linear infinite; }
+  @keyframes asg-shimmer { to { background-position: -200% 0; } }
+  /* фильтры журнала */
+  .asg-filter { display: inline-block; border: 1px solid #d5dce0; border-radius: 12px; background: #fff; padding: 2px 10px; margin: 0 6px 8px 0; font: inherit; font-size: 12px; color: #3a4a52; cursor: pointer; }
+  .asg-filter.active { background: #00a5b5; border-color: #00a5b5; color: #fff; }
+  /* ссылки на тикеты */
+  .asg-link { color: #00a5b5; text-decoration: none; }
+  .asg-link:hover { text-decoration: underline; }
+  /* подтверждение аварийного тормоза */
+  #asg-stop-confirm { margin-top: 10px; padding: 10px 12px; border: 1px solid #f5c6c6; border-radius: 8px; background: #fff8f8; color: #c0392b; display: none; }
+  #asg-stop-confirm .asg-btn { margin-left: 8px; }
+  .asg-btn-danger { background: #c0392b; border-color: #c0392b; color: #fff; }
+  .asg-hint { margin-top: 8px; font-size: 12px; }
+  /* пагинация журнала (>10 записей) */
+  #asg-pager { margin-top: 10px; align-items: center; gap: 10px; }
+  @media (prefers-reduced-motion: reduce) {
+    #asg-root button, .asg-slider, .asg-slider:after, .asg-toast { transition: none; }
+    .asg-spin, .asg-flash-ok, .asg-skel { animation: none; }
+  }
 </style>
 <div id="asg-root">
   <div class="asg-card">
     <div class="asg-head-row">
       <span class="asg-title">Распределение тикетов</span>
-      <span id="asg-badge" class="asg-badge"><span class="asg-dot"></span><span id="asg-badge-text">загрузка…</span></span>
-      <button id="asg-refresh" type="button" title="Обновить">⟳</button>
+      <span id="asg-badge" class="asg-badge" role="status" aria-live="polite"><span class="asg-dot"></span><span id="asg-badge-text">загрузка…</span></span>
+      <button id="asg-refresh" type="button" title="Обновить" aria-label="Обновить">⟳</button>
       <span id="asg-updated"></span>
     </div>
     <div id="asg-summary" class="asg-summary"></div>
@@ -74,31 +121,30 @@
   <div class="asg-card">
     <div class="asg-settings">
       <span class="asg-label">Режим:</span>
-      <div class="asg-seg" id="asg-seg">
-        <button type="button" data-alg="round_robin">Вариант 1 — очередь</button>
-        <button type="button" data-alg="least_loaded">Вариант 2 — справедливость</button>
+      <div class="asg-seg" id="asg-seg" role="radiogroup" aria-label="Режим распределения">
+        <button type="button" role="radio" data-alg="round_robin">Вариант 1 — очередь</button>
+        <button type="button" role="radio" data-alg="least_loaded">Вариант 2 — справедливость</button>
       </div>
       <span class="asg-label">Лимит «в работе»:</span>
       <input type="number" id="asg-limit" min="0" max="999" style="width:64px; padding:6px 8px; border:1px solid #d5dce0; border-radius:8px; font:inherit;">
       <span class="asg-dim">0 — без лимита</span>
       <label class="asg-switch"><input type="checkbox" id="asg-enabled"><span class="asg-slider"></span><span>Распределение включено</span></label>
     </div>
+    <div class="asg-hint asg-dim">Вариант 1 — новые тикеты раздаются по кругу, каждому по очереди · Вариант 2 — самому свободному (у кого меньше всего «в работе»)</div>
+    <div id="asg-stop-confirm">Остановить распределение и разбор очереди?
+      <button type="button" class="asg-btn asg-btn-danger" id="asg-stop-yes">Остановить</button>
+      <button type="button" class="asg-btn" id="asg-stop-no">Отмена</button>
+    </div>
   </div>
 
   <div class="asg-card">
-    <div class="asg-card-title">Департаменты</div>
-    <div class="asg-cand-row"><span class="asg-label">Пул:</span><span id="asg-dept-chips"></span><button type="button" class="asg-add" id="asg-dept-edit" title="Изменить">✎</button></div>
-    <div id="asg-dept-picker" style="display:none"></div>
-  </div>
-
-  <div class="asg-card">
-    <div class="asg-card-title">Кандидаты</div>
+    <div class="asg-card-title">Сотрудники</div>
     <div class="asg-cand-row"><span class="asg-label">Не назначать:</span><span id="asg-exclude-chips"></span><button type="button" class="asg-add" id="asg-add-exclude" title="Добавить">+</button></div>
-    <div class="asg-cand-row"><span class="asg-label">Пилот:</span><span id="asg-pilot-chips"></span><button type="button" class="asg-add" id="asg-add-pilot" title="Добавить">+</button><span id="asg-pilot-hint" class="asg-dim"></span></div>
+    <div class="asg-cand-row"><span class="asg-label">Назначать только:</span><span id="asg-pilot-chips"></span><button type="button" class="asg-add" id="asg-add-pilot" title="Добавить">+</button><span id="asg-pilot-hint" class="asg-dim"></span></div>
     <div id="asg-picker" style="display:none"></div>
   </div>
 
-  <div id="asg-problems" class="asg-card asg-problems" style="display:none"></div>
+  <div id="asg-problems" class="asg-card asg-problems" role="alert" style="display:none"></div>
 
   <div id="asg-queue-card" class="asg-card" style="display:none">
     <div class="asg-card-title">Очередь ожидания (<span id="asg-queue-n"></span>)</div>
@@ -107,6 +153,7 @@
 
   <div class="asg-card">
     <div class="asg-card-title">Журнал назначений</div>
+    <div id="asg-filters"></div>
     <table id="asg-journal">
       <thead><tr>
         <th>Время</th><th>Тикет</th><th>Кому</th><th>Алгоритм</th><th>Результат</th><th>Причина</th>
@@ -114,6 +161,7 @@
       <tbody></tbody>
     </table>
     <div id="asg-empty" class="asg-empty" style="display:none">Журнал пуст — записи появятся после первой эскалации.</div>
+    <div id="asg-pager" role="navigation" aria-label="Пагинация журнала" style="display:none"></div>
   </div>
 </div>
 <script>
@@ -130,8 +178,17 @@
   function boot() {
     if (booted) return;
     booted = true;
+    if (slowNote) clearTimeout(slowNote);
     try { main(); } catch (e) { initError("ошибка панели: " + ((e && e.message) || e)); }
   }
+
+  // Пока идёт fallback-ожидание HDE, панель не должна выглядеть мёртвой:
+  // через 3 сек «загрузка…» сменяется на явное «подключение к HDE…».
+  var slowNote = setTimeout(function () {
+    if (booted) return;
+    var t = document.getElementById("asg-badge-text");
+    if (t) t.textContent = "подключение к HDE…";
+  }, 3000);
 
   // В отображении «Раздел» событие ready может не прийти или прийти раньше подписки —
   // живьём ready подтверждён только в плагине типа «Глобально» (popper, спайк таймера).
@@ -153,6 +210,8 @@
   var vars = HDE.vars || {};
   var API = vars.API_BASE;
   var AUTH = vars.AUTH_ID || null;
+  // /ru/tickets/{id} отдаёт 404 — рабочий путь в админке HDE идёт через список с фильтром.
+  var TICKET_URL = vars.TICKET_URL || "/ru/ticket/list/filter/id/1/ticket/{id}"; // шаблон ссылки на тикет
   if (!API) { initError("не задана клиентская переменная плагина API_BASE"); return; }
 
   function req(method, url, data) {
@@ -181,6 +240,53 @@
   function fmt(ts) { return ts ? new Date(ts * 1000).toLocaleString() : "—"; }
   function fmtT(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString() : "—"; }
 
+  // Тосты: один за раз, aria-live (успех — polite, ошибка — alert), авто-скрытие.
+  var toastBox = document.createElement("div");
+  toastBox.id = "asg-toasts";
+  toastBox.setAttribute("aria-live", "polite");
+  document.getElementById("asg-root").appendChild(toastBox);
+  var toastTimer = null;
+  function toast(kind, text) {
+    toastBox.innerHTML = "";
+    if (toastTimer) clearTimeout(toastTimer);
+    var t = document.createElement("div");
+    t.className = "asg-toast " + (kind === "err" ? "asg-toast-err" : "asg-toast-ok");
+    if (kind === "err") t.setAttribute("role", "alert");
+    t.textContent = text;
+    toastBox.appendChild(t);
+    requestAnimationFrame(function () { t.className += " asg-show"; });
+    toastTimer = setTimeout(function () {
+      t.className = t.className.replace(" asg-show", "");
+      setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 200);
+    }, kind === "err" ? 5000 : 3500);
+  }
+  function errText(e) {
+    var msg = e && e.message ? String(e.message) : String(e);
+    if (msg.indexOf("budget") >= 0 || msg.indexOf("503") >= 0) return "лимит запросов HDE — попробуйте позже";
+    if (msg.indexOf("429") >= 0) return "HDE ограничил запросы (429) — попробуйте позже";
+    return "не сохранилось: " + msg;
+  }
+
+  // Единая точка сохранения настроек: блокирует повторные клики (inFlight),
+  // гасит переданные элементы на время запроса, показывает тост и в любом
+  // исходе сверяется с сервером через load() — при ошибке это откатывает
+  // оптимистичный UI к серверному состоянию.
+  var inFlight = false;
+  function saveSettings(body, okMsg, pendingEls, onOk) {
+    if (inFlight) return;
+    inFlight = true;
+    (pendingEls || []).forEach(function (el) { el.classList.add("asg-pending"); if (el.tagName === "INPUT" || el.tagName === "BUTTON") el.disabled = true; });
+    function done() {
+      inFlight = false;
+      (pendingEls || []).forEach(function (el) { el.classList.remove("asg-pending"); if (el.tagName === "INPUT" || el.tagName === "BUTTON") el.disabled = false; });
+    }
+    return req("PATCH", "/panel/settings", body)
+      .then(function () { toast("ok", okMsg); if (onOk) onOk(); })
+      .catch(function (e) { toast("err", errText(e)); })
+      .then(load)
+      .then(done, done);
+  }
+
   var RESULT_RU = {
     assigned: "назначен", queued: "в очереди", failed: "ОТКАЗ",
     skipped_has_owner: "скип: уже есть исполнитель",
@@ -193,8 +299,8 @@
   };
   var ALG_RU = { round_robin: "Вариант 1", least_loaded: "Вариант 2" };
 
-  var CAND = { exclude_users: [], pilot_users: [], department_ids: [] }; // текущие списки (последний state)
-  var CAND_RU = { exclude_users: "Не назначать", pilot_users: "Пилот" };
+  var CAND = { exclude_users: [], pilot_users: [] }; // текущие списки (последний state)
+  var CAND_RU = { exclude_users: "Не назначать", pilot_users: "Назначать только" };
 
   function renderCand(settings) {
     CAND.exclude_users = settings.exclude_users || [];
@@ -208,38 +314,34 @@
         chip.appendChild(document.createTextNode(u.name || ("id " + u.id)));
         var x = document.createElement("span");
         x.className = "asg-chip-x"; x.textContent = "×"; x.title = "Убрать";
-        x.addEventListener("click", function () { removeCand(key, u.id); });
+        x.addEventListener("click", function () {
+          if (inFlight) return;
+          chip.classList.add("asg-pending"); // чип гаснет сразу; откат сделает load()
+          removeCand(key, u.id);
+        });
         chip.appendChild(x);
         box.appendChild(chip);
       });
     });
-    $("asg-pilot-hint").textContent = CAND.pilot_users.length ? "" : "пилот выключен — назначаются все";
-    CAND.department_ids = settings.department_ids || [];
-    var dbox = $("asg-dept-chips");
-    dbox.innerHTML = "";
-    // Без крестиков: пустой пул запрещён, удаление — только через выбор «✎».
-    CAND.department_ids.forEach(function (u) {
-      var chip = document.createElement("span");
-      chip.className = "asg-chip";
-      chip.textContent = u.name || ("id " + u.id);
-      dbox.appendChild(chip);
-    });
+    $("asg-pilot-hint").textContent = CAND.pilot_users.length ? "" : "список пуст — назначаются все";
   }
 
-  function patchCand(key, list) {
+  function patchCand(key, list, okMsg) {
     // Списки — JSON-строкой: form-encoding прокси HDE теряет пустой массив,
     // без этого очистка списка не доезжает до бекенда.
     var body = {}; body[key] = JSON.stringify(list);
-    req("PATCH", "/panel/settings", body).then(load).catch(load);
+    saveSettings(body, okMsg || "Сохранено", []);
   }
   function removeCand(key, id) {
-    patchCand(key, CAND[key].filter(function (u) { return u.id !== id; }));
+    patchCand(key, CAND[key].filter(function (u) { return u.id !== id; }),
+      "Список «" + (CAND_RU[key] || key) + "» обновлён");
   }
 
-  function openPicker(key) {
+  function openPicker(key, trigger) {
     var box = $("asg-picker");
+    var close = wirePicker(box, trigger);
     box.style.display = "block";
-    box.textContent = "загрузка сотрудников…";
+    showSkeleton(box, 5);
     req("GET", "/panel/staff").then(function (r) {
       var chosen = {};
       CAND[key].forEach(function (u) { chosen[u.id] = true; });
@@ -265,30 +367,14 @@
         var dot = document.createElement("span");
         dot.className = u.online ? "asg-online" : "asg-offline";
         label.appendChild(dot);
-        label.appendChild(document.createTextNode(" " + (u.name || ("id " + u.id))));
+        label.appendChild(document.createTextNode(" " + (u.name || ("id " + u.id)) + " "));
+        var stx = document.createElement("span"); // статус текстом — не только цветом точки
+        stx.className = "asg-dim";
+        stx.textContent = u.online ? "· онлайн" : "· офлайн";
+        label.appendChild(stx);
         listEl.appendChild(label);
       }
-      function addHeader(text) {
-        var h = document.createElement("div");
-        h.className = "asg-card-title";
-        h.style.marginTop = "6px";
-        h.textContent = text;
-        listEl.appendChild(h);
-      }
-      // Группировка по департаментам пула; сотрудник в нескольких — в каждой
-      // группе (галочки дублируются, при сохранении id дедуплицируются).
-      var placed = {};
-      CAND.department_ids.forEach(function (g) {
-        var members = all.filter(function (u) { return (u.department || []).indexOf(g.id) >= 0; });
-        if (!members.length) return;
-        addHeader(g.name || ("департамент " + g.id));
-        members.forEach(function (u) { placed[u.id] = true; addRow(u); });
-      });
-      var rest = all.filter(function (u) { return !placed[u.id]; });
-      if (rest.length) {
-        if (CAND.department_ids.length) addHeader("Прочие");
-        rest.forEach(addRow);
-      }
+      all.forEach(addRow);
       box.querySelector("#asg-pick-save").addEventListener("click", function () {
         var next = [], seen = {};
         listEl.querySelectorAll("input:checked").forEach(function (cb) {
@@ -296,10 +382,12 @@
           seen[cb.value] = true;
           next.push({ id: cb.value, name: cb.getAttribute("data-name") || "" });
         });
-        box.style.display = "none";
-        patchCand(key, next);
+        close();
+        patchCand(key, next, "Список «" + (CAND_RU[key] || key) + "» обновлён");
       });
-      box.querySelector("#asg-pick-cancel").addEventListener("click", function () { box.style.display = "none"; });
+      box.querySelector("#asg-pick-cancel").addEventListener("click", close);
+      var firstCb = listEl.querySelector("input");
+      if (firstCb) firstCb.focus(); // фокус в список — Tab/Space работают сразу
       load(); // бекенд подтянул имена в списки при /panel/staff — обновляем чипы
     }).catch(function (e) {
       var msg = e && e.message ? String(e.message) : String(e);
@@ -314,23 +402,163 @@
     $("asg-badge-text").textContent = text;
   }
 
+  function fmtRel(ts) { // «5 мин назад»; полная дата — в title ячейки
+    if (!ts) return "—";
+    var d = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+    if (d < 60) return "только что";
+    if (d < 3600) return Math.floor(d / 60) + " мин назад";
+    if (d < 86400) return Math.floor(d / 3600) + " ч назад";
+    return new Date(ts * 1000).toLocaleDateString();
+  }
+  function bar(cur, max) { // мини-прогрессбар бюджета, warn ≥80%, crit ≥95%
+    var pct = max > 0 ? Math.min(100, Math.round(cur * 100 / max)) : 0;
+    var cls = pct >= 95 ? " asg-bar-crit" : pct >= 80 ? " asg-bar-warn" : "";
+    return '<span class="asg-bar' + cls + '"><i style="width:' + pct + '%"></i></span>';
+  }
+  function ticketLink(id) {
+    var url = TICKET_URL.replace("{id}", encodeURIComponent(String(id)));
+    return '<a class="asg-link" href="' + esc(url) + '" target="_blank" rel="noopener">#' + esc(id) + "</a>";
+  }
+  function fallbackCopy(txt) {
+    var ta = document.createElement("textarea");
+    ta.value = txt; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+  // Локальный таймер отображения устаревания — сетевых запросов НЕ делает
+  // (инвариант «никакого фонового опроса HDE» не нарушен).
+  var staleTimer = null;
+  function markFresh() {
+    var u = $("asg-updated");
+    u.classList.remove("asg-stale");
+    u.textContent = "обновлено " + new Date().toLocaleTimeString();
+    if (staleTimer) clearTimeout(staleTimer);
+    staleTimer = setTimeout(function () {
+      u.classList.add("asg-stale");
+      u.textContent += " — данные могли устареть, нажмите ⟳";
+    }, 10 * 60 * 1000);
+  }
+  function showSkeleton(box, n) {
+    box.innerHTML = "";
+    for (var i = 0; i < n; i++) {
+      var s = document.createElement("div");
+      s.className = "asg-skel";
+      s.style.width = (55 + (i * 17) % 35) + "%";
+      box.appendChild(s);
+    }
+  }
+  // Общее поведение пикеров: Esc закрывает, фокус возвращается на кнопку-триггер.
+  function wirePicker(box, trigger) {
+    function close() {
+      box.style.display = "none";
+      if (trigger && trigger.focus) trigger.focus();
+    }
+    box.onkeydown = function (ev) {
+      if (ev.key === "Escape" || ev.key === "Esc") { ev.stopPropagation(); close(); }
+    };
+    return close;
+  }
+
+  // Фильтры журнала — чисто клиентские, повторно используют уже загруженный state.
+  var LAST = null;
+  var JFILTER = "all";
+  function matchFilter(r) {
+    if (JFILTER === "all") return true;
+    if (JFILTER === "skip") return String(r.result || "").indexOf("skipped") === 0;
+    return r.result === JFILTER;
+  }
+  function renderFilters(journal) {
+    var defs = [["all", "Все"], ["assigned", "Назначен"], ["failed", "Отказ"], ["queued", "В очереди"], ["skip", "Скип"]];
+    var counts = { all: journal.length, assigned: 0, failed: 0, queued: 0, skip: 0 };
+    journal.forEach(function (r) {
+      if (r.result === "assigned") counts.assigned++;
+      else if (r.result === "failed") counts.failed++;
+      else if (r.result === "queued") counts.queued++;
+      else if (String(r.result || "").indexOf("skipped") === 0) counts.skip++;
+    });
+    var fbox = $("asg-filters");
+    fbox.innerHTML = "";
+    defs.forEach(function (d) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "asg-filter" + (JFILTER === d[0] ? " active" : "");
+      b.textContent = d[1] + " " + counts[d[0]];
+      b.addEventListener("click", function () {
+        JFILTER = d[0];
+        JPAGE = 1; // смена фильтра — с первой страницы
+        if (LAST) { renderFilters(LAST.journal); renderJournal(LAST.journal); }
+      });
+      fbox.appendChild(b);
+    });
+  }
+  // Пагинация — клиентская, поверх фильтра; пейджер виден только при >1 странице.
+  var JPAGE = 1, JPER = 10;
+  function renderPager(total, pages) {
+    var box = $("asg-pager");
+    box.innerHTML = "";
+    if (pages <= 1) { box.style.display = "none"; return; }
+    box.style.display = "flex";
+    var prev = document.createElement("button");
+    prev.type = "button"; prev.className = "asg-btn"; prev.textContent = "← Назад";
+    prev.disabled = JPAGE <= 1;
+    prev.addEventListener("click", function () { JPAGE--; renderJournal(LAST.journal); });
+    var info = document.createElement("span");
+    info.className = "asg-dim";
+    info.textContent = "стр. " + JPAGE + " из " + pages + " · записей: " + total;
+    var next = document.createElement("button");
+    next.type = "button"; next.className = "asg-btn"; next.textContent = "Вперёд →";
+    next.disabled = JPAGE >= pages;
+    next.addEventListener("click", function () { JPAGE++; renderJournal(LAST.journal); });
+    box.appendChild(prev); box.appendChild(info); box.appendChild(next);
+  }
+  function renderJournal(journal) {
+    var rows = journal.filter(matchFilter);
+    var pages = Math.max(1, Math.ceil(rows.length / JPER));
+    if (JPAGE > pages) JPAGE = pages;
+    var pageRows = rows.slice((JPAGE - 1) * JPER, JPAGE * JPER);
+    var tb = $("asg-journal").querySelector("tbody");
+    tb.innerHTML = pageRows.map(function (r) {
+      var cls = RESULT_CLASS[r.result] || "asg-r-skip";
+      return "<tr>" +
+        '<td title="' + esc(fmt(r.ts)) + '">' + esc(fmtRel(r.ts)) + "</td>" +
+        "<td>" + ticketLink(r.ticket_id) + "</td>" +
+        "<td>" + esc(r.user_name || "—") + "</td>" +
+        "<td>" + esc(ALG_RU[r.algorithm] || r.algorithm || "—") + "</td>" +
+        '<td><span class="asg-pill ' + cls + '">' + esc(RESULT_RU[r.result] || r.result) + "</span></td>" +
+        '<td class="asg-dim">' + esc(r.reason || "") + "</td>" +
+        "</tr>";
+    }).join("");
+    $("asg-empty").style.display = rows.length ? "none" : "block";
+    $("asg-empty").textContent = journal.length
+      ? "Нет записей с выбранным фильтром."
+      : "Журнал пуст — записи появятся после первой эскалации.";
+    renderPager(rows.length, pages);
+  }
+
   function render(st) {
     setBadge(st.badge === "ok" ? "asg-ok" : st.badge === "warn" ? "asg-warn" : "asg-err",
              st.badge === "ok" ? "в норме" : st.badge === "warn" ? "деградация" : "ошибка");
-    $("asg-updated").textContent = "обновлено " + new Date().toLocaleTimeString();
+    LAST = st;
+    JPAGE = 1; // свежие данные — журнал с первой страницы
+    markFresh();
 
     var p = st.problems;
     var sep = '<span class="asg-sep">·</span>';
     $("asg-summary").innerHTML =
       "Очередь: <b>" + esc(st.queue.length) + "</b>" + sep +
-      "Бюджет: <b>" + esc(p.budget.minuteWindow) + "/" + esc(p.budget.perMin) + "</b> в мин, <b>" +
-      esc(p.budget.dayCount) + "/" + esc(p.budget.perDay) + "</b> в сутки" + sep +
+      "Бюджет: <b>" + esc(p.budget.minuteWindow) + "/" + esc(p.budget.perMin) + "</b>" + bar(p.budget.minuteWindow, p.budget.perMin) + "в мин, <b>" +
+      esc(p.budget.dayCount) + "/" + esc(p.budget.perDay) + "</b>" + bar(p.budget.dayCount, p.budget.perDay) + "в сутки" + sep +
       "Последний вызов HDE: <b>" + esc(fmtT(p.lastOkTs)) + "</b>";
 
-    var segBtns = $("asg-seg").querySelectorAll("button");
-    for (var i = 0; i < segBtns.length; i++) {
-      segBtns[i].className = segBtns[i].getAttribute("data-alg") === st.settings.algorithm ? "active" : "";
+    var segEls = $("asg-seg").querySelectorAll("button");
+    for (var i = 0; i < segEls.length; i++) {
+      var segOn = segEls[i].getAttribute("data-alg") === st.settings.algorithm;
+      segEls[i].className = segOn ? "active" : "";
+      segEls[i].setAttribute("aria-checked", segOn ? "true" : "false");
+      segEls[i].tabIndex = segOn ? 0 : -1;
     }
+    $("asg-stop-confirm").style.display = "none"; // свежий state — незакрытое подтверждение неактуально
     $("asg-enabled").checked = st.settings.enabled;
     $("asg-limit").value = st.settings.max_in_work;
     renderCand(st.settings);
@@ -341,95 +569,118 @@
     if (p.cooldownUntil * 1000 > Date.now()) parts.push("<b>Cooldown после 429 до:</b> " + fmt(p.cooldownUntil));
     var probBox = $("asg-problems");
     probBox.innerHTML = parts.join("<br>");
+    if (parts.length) { // «Скопировать» — чтобы админ мог переслать ошибку разработчику текстом
+      var cp = document.createElement("button");
+      cp.type = "button"; cp.className = "asg-btn"; cp.style.cssText = "display:block;margin-top:8px;";
+      cp.textContent = "Скопировать";
+      cp.addEventListener("click", function () {
+        var txt = probBox.innerText.replace(/\s*Скопировать\s*$/, "");
+        function okDone() { toast("ok", "Скопировано в буфер"); }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(txt).then(okDone, function () { fallbackCopy(txt); okDone(); });
+        } else { fallbackCopy(txt); okDone(); }
+      });
+      probBox.appendChild(cp);
+    }
     probBox.style.display = parts.length ? "block" : "none";
 
     $("asg-queue-card").style.display = st.queue.length ? "block" : "none";
     $("asg-queue-n").textContent = st.queue.length;
     $("asg-queue").innerHTML = st.queue.map(function (q) {
-      return '<span class="asg-chip">#' + esc(q.ticket_id) + ' <span class="asg-dim">с ' + esc(fmtT(q.enqueued_ts)) + ", попыток " + esc(q.attempts) + "</span></span>";
+      // возраст тикета: >15 мин — жёлтый, >60 мин — красный (застрявшие видны сразу)
+      var age = Math.floor(Date.now() / 1000) - (q.enqueued_ts || 0);
+      var cls = age > 3600 ? " asg-q-old" : age > 900 ? " asg-q-warn" : "";
+      return '<span class="asg-chip' + cls + '">' + ticketLink(q.ticket_id) + ' <span class="asg-dim">с ' + esc(fmtT(q.enqueued_ts)) + ", попыток " + esc(q.attempts) + "</span></span>";
     }).join("");
 
-    var tb = $("asg-journal").querySelector("tbody");
-    tb.innerHTML = st.journal.map(function (r) {
-      var cls = RESULT_CLASS[r.result] || "asg-r-skip";
-      return "<tr>" +
-        "<td>" + fmt(r.ts) + "</td>" +
-        "<td>#" + esc(r.ticket_id) + "</td>" +
-        "<td>" + esc(r.user_name || "—") + "</td>" +
-        "<td>" + esc(ALG_RU[r.algorithm] || r.algorithm || "—") + "</td>" +
-        '<td><span class="asg-pill ' + cls + '">' + esc(RESULT_RU[r.result] || r.result) + "</span></td>" +
-        '<td class="asg-dim">' + esc(r.reason || "") + "</td>" +
-        "</tr>";
-    }).join("");
-    $("asg-empty").style.display = st.journal.length ? "none" : "block";
+    renderFilters(st.journal);
+    renderJournal(st.journal);
   }
 
   function load() {
-    req("GET", "/panel/state").then(render).catch(function (e) {
+    return req("GET", "/panel/state").then(render).catch(function (e) {
+      if (staleTimer) clearTimeout(staleTimer); // не дописывать «устарело» поверх текста ошибки
       setBadge("asg-err", "бекенд недоступен");
       $("asg-updated").textContent = String(e && e.message || e);
     });
   }
 
   // Только ручное обновление и явные действия — никакого фонового опроса (урок таймера).
-  $("asg-refresh").addEventListener("click", load);
+  $("asg-refresh").addEventListener("click", function () {
+    var b = $("asg-refresh");
+    if (b.disabled) return;
+    b.disabled = true; b.classList.add("asg-spin"); // видно, что обновление идёт
+    load().then(function () { b.disabled = false; b.classList.remove("asg-spin"); });
+  });
   var segBtns = $("asg-seg").querySelectorAll("button");
+  function setSegActive(btn) { // оптимистичная подсветка + roving tabindex (radiogroup)
+    for (var j = 0; j < segBtns.length; j++) {
+      var on = segBtns[j] === btn;
+      segBtns[j].className = on ? "active" : "";
+      segBtns[j].setAttribute("aria-checked", on ? "true" : "false");
+      segBtns[j].tabIndex = on ? 0 : -1;
+    }
+  }
   for (var i = 0; i < segBtns.length; i++) {
     (function (btn) {
       btn.addEventListener("click", function () {
-        if (btn.className === "active") return; // уже выбран — не дёргаем бекенд
-        req("PATCH", "/panel/settings", { algorithm: btn.getAttribute("data-alg") }).then(load).catch(load);
+        if (btn.className === "active" || inFlight) return; // уже выбран / идёт сохранение
+        // Оптимистично: подсветка сразу; при ошибке load() вернёт серверное состояние.
+        setSegActive(btn);
+        saveSettings({ algorithm: btn.getAttribute("data-alg") },
+          "Режим: " + btn.textContent, [$("asg-seg")]);
       });
     })(segBtns[i]);
   }
+  $("asg-seg").addEventListener("keydown", function (ev) { // ←/→ переключают режим (два варианта)
+    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+    ev.preventDefault();
+    for (var k = 0; k < segBtns.length; k++) {
+      if (segBtns[k].className !== "active") { segBtns[k].focus(); segBtns[k].click(); return; }
+    }
+  });
   $("asg-enabled").addEventListener("change", function () {
-    req("PATCH", "/panel/settings", { enabled: $("asg-enabled").checked }).then(load).catch(load);
+    var on = $("asg-enabled").checked; // слайдер уже сдвинулся нативно — мгновенный отклик
+    if (inFlight) { $("asg-enabled").checked = !on; return; } // идёт другое сохранение — откат
+    if (!on) {
+      // Аварийный тормоз: выключение только через подтверждение —
+      // случайный клик не должен гасить распределение и разбор очереди.
+      $("asg-enabled").checked = true;
+      $("asg-stop-confirm").style.display = "block";
+      $("asg-stop-no").focus(); // безопасный дефолт — «Отмена»
+      return;
+    }
+    $("asg-stop-confirm").style.display = "none";
+    saveSettings({ enabled: true }, "Распределение включено", [$("asg-enabled").parentNode]);
   });
-  function openDeptPicker() {
-    var box = $("asg-dept-picker");
-    box.style.display = "block";
-    box.textContent = "загрузка департаментов…";
-    req("GET", "/panel/departments").then(function (r) {
-      var chosen = {};
-      CAND.department_ids.forEach(function (u) { chosen[u.id] = true; });
-      box.innerHTML = '<div class="asg-pick-list"></div>' +
-        '<div id="asg-dept-warn" class="asg-dim"></div>' +
-        '<button type="button" class="asg-btn asg-btn-primary" id="asg-dept-save">Сохранить</button> ' +
-        '<button type="button" class="asg-btn" id="asg-dept-cancel">Отмена</button>';
-      var listEl = box.querySelector(".asg-pick-list");
-      (r.departments || []).forEach(function (d) {
-        var label = document.createElement("label");
-        var cb = document.createElement("input");
-        cb.type = "checkbox"; cb.value = d.id; cb.checked = !!chosen[d.id];
-        cb.setAttribute("data-name", d.name);
-        label.appendChild(cb);
-        label.appendChild(document.createTextNode(" " + (d.name || ("id " + d.id))));
-        listEl.appendChild(label);
-      });
-      box.querySelector("#asg-dept-save").addEventListener("click", function () {
-        var next = [];
-        listEl.querySelectorAll("input:checked").forEach(function (cb) {
-          next.push({ id: cb.value, name: cb.getAttribute("data-name") || "" });
-        });
-        if (!next.length) { box.querySelector("#asg-dept-warn").textContent = "нужен хотя бы один департамент"; return; }
-        box.style.display = "none";
-        patchCand("department_ids", next);
-      });
-      box.querySelector("#asg-dept-cancel").addEventListener("click", function () { box.style.display = "none"; });
-      load(); // имена департаментов подтянулись на бекенде при /panel/departments
-    }).catch(function (e) {
-      var msg = e && e.message ? String(e.message) : String(e);
-      box.textContent = msg.indexOf("budget") >= 0 || msg.indexOf("503") >= 0
-        ? "лимит запросов HDE — попробуйте позже"
-        : "ошибка загрузки департаментов: " + msg;
-    });
-  }
-  $("asg-dept-edit").addEventListener("click", openDeptPicker);
+  $("asg-stop-yes").addEventListener("click", function () {
+    if (inFlight) return;
+    $("asg-stop-confirm").style.display = "none";
+    $("asg-enabled").checked = false;
+    saveSettings({ enabled: false }, "Распределение остановлено", [$("asg-enabled").parentNode]);
+  });
+  $("asg-stop-no").addEventListener("click", function () {
+    $("asg-stop-confirm").style.display = "none";
+    $("asg-enabled").checked = true;
+  });
+  $("asg-stop-confirm").addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" || ev.key === "Esc") {
+      $("asg-stop-confirm").style.display = "none";
+      $("asg-enabled").checked = true;
+    }
+  });
   $("asg-limit").addEventListener("change", function () {
-    req("PATCH", "/panel/settings", { max_in_work: $("asg-limit").value }).then(load).catch(load);
+    var el = $("asg-limit");
+    if (inFlight) return;
+    saveSettings({ max_in_work: el.value },
+      "Лимит «в работе»: " + (String(el.value) === "0" ? "без лимита" : el.value), [el],
+      function () { // зелёная вспышка рамки — точечное «сохранилось» у самого поля
+        el.classList.add("asg-flash-ok");
+        setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 800);
+      });
   });
-  $("asg-add-exclude").addEventListener("click", function () { openPicker("exclude_users"); });
-  $("asg-add-pilot").addEventListener("click", function () { openPicker("pilot_users"); });
+  $("asg-add-exclude").addEventListener("click", function () { openPicker("exclude_users", this); });
+  $("asg-add-pilot").addEventListener("click", function () { openPicker("pilot_users", this); });
 
   load(); // одна загрузка при открытии страницы плагина
   }
