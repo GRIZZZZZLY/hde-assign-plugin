@@ -28,12 +28,17 @@ export function createHde({
 
   // Фильтры резолвятся на КАЖДЫЙ вызов: getFilters (панель, живёт в SQLite)
   // имеет приоритет, env-значения — fallback для тестов и запуска без панели.
+  // departmentCsv влияет и на фильтр сотрудников, и на подсчёт нагрузки countInWork.
   function resolveFilters() {
     if (getFilters) {
       const f = getFilters() || {};
-      return { excludeSet: f.excludeSet || new Set(), pilotSet: f.pilotSet || new Set() };
+      return {
+        excludeSet: f.excludeSet || new Set(),
+        pilotSet: f.pilotSet || new Set(),
+        departmentCsv: f.departmentCsv || departmentId,
+      };
     }
-    return { excludeSet: envExcludeSet, pilotSet: envPilotSet };
+    return { excludeSet: envExcludeSet, pilotSet: envPilotSet, departmentCsv: departmentId };
   }
 
   const minuteCalls = []; // ts вызовов за последние 60 сек
@@ -110,11 +115,11 @@ export function createHde({
       return parseTicket(await call("ticket", `/tickets/${encodeURIComponent(id)}`));
     },
     async listSupportStaff() {
-      const { excludeSet, pilotSet } = resolveFilters();
+      const { excludeSet, pilotSet, departmentCsv } = resolveFilters();
       let staff = [];
       for (let page = 1; page <= MAX_PAGES; page++) {
         const json = await call("staff", `/users/?group_list=${encodeURIComponent(staffGroups)}&page=${page}`);
-        staff.push(...parseStaff(json, { departmentId, excludeSet }));
+        staff.push(...parseStaff(json, { departmentId: departmentCsv, excludeSet }));
         const p = json.pagination || {};
         if (!p.total_pages || p.current_page >= p.total_pages) break;
       }
@@ -126,21 +131,27 @@ export function createHde({
     // (иначе исключённого нельзя вернуть — его нет в списке). Вызывается только
     // по явному клику в панели; бюджеты и cooldown общего call() действуют.
     async listAllStaff() {
+      const { departmentCsv } = resolveFilters();
       const staff = [];
       for (let page = 1; page <= MAX_PAGES; page++) {
         const json = await call("staff", `/users/?group_list=${encodeURIComponent(staffGroups)}&page=${page}`);
-        staff.push(...parseStaff(json, { departmentId, excludeSet: new Set() }));
+        staff.push(...parseStaff(json, { departmentId: departmentCsv, excludeSet: new Set() }));
         const p = json.pagination || {};
         if (!p.total_pages || p.current_page >= p.total_pages) break;
       }
       return staff;
     },
+    // Справочник департаментов для панели (управление пулом). Только по клику.
+    async listDepartments() {
+      return parseDepartments(await call("staff", `/departments/`));
+    },
     async countInWork() {
+      const { departmentCsv } = resolveFilters();
       const counts = {};
       for (let page = 1; page <= MAX_PAGES; page++) {
         const json = await call(
           "load",
-          `/tickets/?department_list=${encodeURIComponent(departmentId)}&status_list=${encodeURIComponent(inWorkStatuses)}&page=${page}`
+          `/tickets/?department_list=${encodeURIComponent(departmentCsv)}&status_list=${encodeURIComponent(inWorkStatuses)}&page=${page}`
         );
         mergeLoad(counts, json);
         const p = json.pagination || {};
@@ -193,7 +204,19 @@ export function parseStaff(json, { departmentId, excludeSet }) {
       id: String(u.id),
       name: `${u.name || ""} ${u.lastname || ""}`.trim(),
       online: u.user_status === "online",
+      department: (Array.isArray(u.department) ? u.department : []).map(String),
     }));
+}
+
+// GET /departments/ живьём не проверен: терпим data-массив И data-объект
+// (ловушка /tickets/), name строкой и объектом {ru} (как group.name у юзеров).
+export function parseDepartments(json) {
+  const raw = json && json.data ? json.data : [];
+  const list = Array.isArray(raw) ? raw : Object.values(raw);
+  return list.map((d) => ({
+    id: String(d.id),
+    name: typeof d.name === "string" ? d.name : ((d.name && (d.name.ru || Object.values(d.name)[0])) || ""),
+  }));
 }
 
 // GET /tickets/?department_list=...&status_list=...&page=N → {data: {<id>: {...}}}
