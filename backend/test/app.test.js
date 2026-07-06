@@ -14,6 +14,7 @@ function stubHde(over = {}) {
   return {
     listAllStaff: async () => [{ id: "1", name: "Анна И", online: true }],
     listDepartments: async () => [{ id: "1", name: "Поддержка" }],
+    countInWorkDetailed: async () => ({ counts: { 1: 3 }, statusesUsed: ["open", "6"] }),
     snapshot: () => ({ counters: { ticket: 0, staff: 0, load: 0, assign: 0, denied: 0 }, minuteWindow: 0, dayCount: 0, cooldownUntil: 0, lastOkTs: 0, lastError: null, budget: { perMin: 30, perDay: 1000 }, ...over }),
   };
 }
@@ -249,4 +250,21 @@ test("panel/settings: списки JSON-строкой (form-urlencoded не п�
     .type("form").send("department_ids=[]").expect(400); // пустой пул запрещён и строкой
   await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
     .type("form").send("pilot_users=не-json").expect(400);
+});
+
+test("panel/load: снимок нагрузки; 401 без секрета", async () => {
+  const db = openDb(":memory:");
+  const res = await request(makeApp(db)).get("/panel/load").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(res.body.counts, { 1: 3 });
+  assert.deepEqual(res.body.statusesUsed, ["open", "6"]);
+  await request(makeApp(db)).get("/panel/load").expect(401);
+});
+
+test("panel/load: budget → 503, прочая ошибка HDE → 502", async () => {
+  const db = openDb(":memory:");
+  const budgetHde = { ...stubHde(), countInWorkDetailed: async () => { const e = new Error("лимит"); e.code = "budget"; throw e; } };
+  const r1 = await request(makeApp(db, stubEngine(), budgetHde)).get("/panel/load").set("X-Plugin-Secret", SECRET).expect(503);
+  assert.equal(r1.body.error, "budget");
+  const brokenHde = { ...stubHde(), countInWorkDetailed: async () => { const e = new Error("HTTP 500"); e.code = "http"; throw e; } };
+  await request(makeApp(db, stubEngine(), brokenHde)).get("/panel/load").set("X-Plugin-Secret", SECRET).expect(502);
 });

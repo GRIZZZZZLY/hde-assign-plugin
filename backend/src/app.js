@@ -168,6 +168,18 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     }
   });
 
+  // Снимок нагрузки для бейджей «N в работе» в панели. Вызов HDE происходит ТОЛЬКО
+  // здесь, по явному действию в панели (кнопка / выбор Варианта 2) — фонового опроса нет.
+  app.get("/panel/load", async (req, res) => {
+    try {
+      const { counts, statusesUsed } = await hde.countInWorkDetailed();
+      res.json({ now: now(), counts, statusesUsed });
+    } catch (e) {
+      if (e.code === "budget" || e.code === "cooldown") return res.status(503).json({ error: "budget" });
+      res.status(502).json({ error: String((e && e.message) || e) });
+    }
+  });
+
   app.patch("/panel/settings", (req, res) => {
     const { algorithm, enabled } = req.body || {};
     if (algorithm !== undefined && algorithm !== "round_robin" && algorithm !== "least_loaded") {
