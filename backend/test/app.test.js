@@ -233,3 +233,20 @@ test("panel/departments: список + подтяжка имён в пул", as
   const budgetHde = { ...stubHde(), listDepartments: async () => { const e = new Error("x"); e.code = "budget"; throw e; } };
   await request(makeApp(db, stubEngine(), budgetHde)).get("/panel/departments").set("X-Plugin-Secret", SECRET).expect(503);
 });
+
+test("panel/settings: списки JSON-строкой (form-urlencoded не переживает пустой массив)", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "pilot_users", JSON.stringify([{ id: "98", name: "Игорь" }]));
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .type("form").send("pilot_users=[]").expect(200); // очистка пилота через прокси HDE
+  assert.deepEqual(res.body.settings.pilot_users, []);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .type("form").send(`exclude_users=${encodeURIComponent(JSON.stringify([{ id: "7", name: "Бот" }]))}`).expect(200);
+  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(st.body.settings.exclude_users, [{ id: "7", name: "Бот" }]);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .type("form").send("department_ids=[]").expect(400); // пустой пул запрещён и строкой
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .type("form").send("pilot_users=не-json").expect(400);
+});

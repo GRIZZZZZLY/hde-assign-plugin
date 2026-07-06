@@ -7,7 +7,12 @@ import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
 
 // Список кандидатов из панели: массив {id, name}. id — строка цифр (как ticket_id),
 // name обрезается до 100 симв. null = невалидный ввод, вызывающий отвечает 400.
+// Принимает и JSON-строку: прокси HDE form-урлкодирует тело, а пустой массив
+// в form-encoding исчезает — панель шлёт списки строкой, чтобы очистка доезжала.
 function normalizeUserList(v) {
+  if (typeof v === "string") {
+    try { v = JSON.parse(v); } catch { return null; }
+  }
   if (!Array.isArray(v)) return null;
   const out = [];
   for (const item of v) {
