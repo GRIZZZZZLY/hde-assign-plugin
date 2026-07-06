@@ -124,6 +124,33 @@ export function createHde({
     return parseStatuses(await call("load", `/statuses/`), envClosedSet);
   }
 
+  // Подсчёт нагрузки. Свежий справочник статусов на КАЖДЫЙ подсчёт (спека 2026-07-06,
+  // Подход 1): «в работе» = все статусы минус закрытые — новый статус в HDE не становится
+  // невидимой нагрузкой. budget/cooldown пробрасываются (вызывающий кладёт тикет в очередь);
+  // прочие ошибки справочника не валят назначение — fallback на env-список
+  // HDE_IN_WORK_STATUSES (lastError уже записан внутри call()).
+  async function countInWorkDetailed() {
+    const { departmentCsv } = resolveFilters();
+    let statusCsv = inWorkStatuses;
+    try {
+      const open = (await fetchStatuses()).filter((s) => !s.closed).map((s) => s.id);
+      if (open.length) statusCsv = open.join(",");
+    } catch (e) {
+      if (e.code === "budget" || e.code === "cooldown") throw e;
+    }
+    const counts = {};
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const json = await call(
+        "load",
+        `/tickets/?department_list=${encodeURIComponent(departmentCsv)}&status_list=${encodeURIComponent(statusCsv)}&page=${page}`
+      );
+      mergeLoad(counts, json);
+      const p = json.pagination || {};
+      if (!p.total_pages || p.current_page >= p.total_pages) break;
+    }
+    return { counts, statusesUsed: statusCsv.split(",") };
+  }
+
   return {
     async getTicket(id) {
       return parseTicket(await call("ticket", `/tickets/${encodeURIComponent(id)}`));
@@ -164,19 +191,11 @@ export function createHde({
       return fetchStatuses();
     },
     async countInWork() {
-      const { departmentCsv } = resolveFilters();
-      const counts = {};
-      for (let page = 1; page <= MAX_PAGES; page++) {
-        const json = await call(
-          "load",
-          `/tickets/?department_list=${encodeURIComponent(departmentCsv)}&status_list=${encodeURIComponent(inWorkStatuses)}&page=${page}`
-        );
-        mergeLoad(counts, json);
-        const p = json.pagination || {};
-        if (!p.total_pages || p.current_page >= p.total_pages) break;
-      }
-      return counts;
+      return (await countInWorkDetailed()).counts;
     },
+    // Для GET /panel/load: counts + какие статусы реально участвовали в подсчёте.
+    // Отдельный метод, чтобы не менять сигнатуру countInWork (от неё зависит engine.js).
+    countInWorkDetailed,
     async assignTicket(ticketId, userId) {
       await call("assign", `/tickets/${encodeURIComponent(ticketId)}`, {
         method: "PUT",

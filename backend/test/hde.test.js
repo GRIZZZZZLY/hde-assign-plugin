@@ -149,15 +149,16 @@ test("listSupportStaff: ходит по страницам, собирает с�
 
 test("countInWork: группирует по owner_id (плоско, data — объект), ходит по страницам", async () => {
   const f = fakeFetch([
+    { status: 200, body: { data: [{ id: "open", name: "Открыто" }] } }, // справочник статусов
     { status: 200, body: { data: { 10: { owner_id: 1 }, 11: { owner_id: 1 }, 12: { owner_id: 2 } }, pagination: { current_page: 1, total_pages: 2 } } },
     { status: 200, body: { data: { 13: { owner_id: 2 }, 14: { owner_id: 0 }, 15: { owner_id: null } }, pagination: { current_page: 2, total_pages: 2 } } },
   ]);
   const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
   assert.deepEqual(await hde.countInWork(), { 1: 2, 2: 2 });
-  assert.equal(f.calls.length, 2);
-  assert.ok(f.calls[0].url.includes("/tickets/?department_list=1"));
-  assert.ok(f.calls[0].url.includes("page=1"));
-  assert.ok(f.calls[1].url.includes("page=2"));
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls[1].url.includes("/tickets/?department_list=1"));
+  assert.ok(f.calls[1].url.includes("page=1"));
+  assert.ok(f.calls[2].url.includes("page=2"));
 });
 
 test("бюджет минуты: сверх perMin вызов не уходит, e.code=budget", async () => {
@@ -309,12 +310,16 @@ test("getFilters.departmentCsv: динамический пул фильтруе
     { id: 1, name: "Анна", lastname: "И", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
     { id: 2, name: "Борис", lastname: "П", status: "active", user_status: "online", group: { type: "staff" }, department: [3] },
   ] } };
-  const f = fakeFetch([staffPage, { status: 200, body: { data: {} } }]);
+  const f = fakeFetch([
+    staffPage,
+    { status: 200, body: { data: [{ id: "open", name: "Открыто" }] } }, // справочник статусов
+    { status: 200, body: { data: {} } },
+  ]);
   const hde = createHde({ ...base, excludeUsers: "", fetchImpl: f, now: () => 1000,
     getFilters: () => ({ excludeSet: new Set(), pilotSet: new Set(), departmentCsv: "3" }) });
   assert.deepEqual((await hde.listSupportStaff()).map((u) => u.id), ["2"]); // base.departmentId="1" переопределён
   await hde.countInWork();
-  assert.ok(f.calls[1].url.includes("department_list=3"));
+  assert.ok(f.calls[2].url.includes("department_list=3"));
 });
 
 test("parseStaff: отдаёт департаменты сотрудника строками", () => {
@@ -371,4 +376,58 @@ test("listStatuses: closedStatuses из опции переопределяет 
   ] } }]);
   const hde = createHde({ ...base, closedStatuses: "closed,archived", fetchImpl: f, now: () => 1000 });
   assert.deepEqual((await hde.listStatuses()).map((s) => s.closed), [true, true]);
+});
+
+test("countInWork: status_list строится из /statuses/ минус закрытые", async () => {
+  const f = fakeFetch([
+    { status: 200, body: { data: [
+      { id: "open", name: "Открыто" }, { id: "new-status", name: "Новый" }, { id: "closed", name: "Выполнено" },
+    ] } },
+    { status: 200, body: { data: { 10: { owner_id: 1 } } } },
+  ]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.countInWork(), { 1: 1 });
+  assert.ok(f.calls[0].url.includes("/statuses/"));
+  assert.ok(f.calls[1].url.includes(`status_list=${encodeURIComponent("open,new-status")}`));
+});
+
+test("countInWork: ошибка /statuses/ (HTTP 500) → fallback на env-список, подсчёт живёт", async () => {
+  const f = fakeFetch([
+    { status: 500, body: {} },
+    { status: 200, body: { data: { 10: { owner_id: 1 } } } },
+  ]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.countInWork(), { 1: 1 });
+  assert.ok(f.calls[1].url.includes(`status_list=${encodeURIComponent("open,6,v-processe")}`));
+});
+
+test("countInWork: пустой справочник статусов → fallback на env-список", async () => {
+  const f = fakeFetch([
+    { status: 200, body: { data: [] } },
+    { status: 200, body: { data: {} } },
+  ]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  await hde.countInWork();
+  assert.ok(f.calls[1].url.includes(`status_list=${encodeURIComponent("open,6,v-processe")}`));
+});
+
+test("countInWork: budget до /statuses/ пробрасывается (тикет должен уйти в очередь)", async () => {
+  const hde = createHde({ ...base, fetchImpl: fakeFetch([]), now: () => 1000, perMin: 0 });
+  await assert.rejects(() => hde.countInWork(), (e) => e.code === "budget");
+});
+
+test("countInWork: 429 на /statuses/ → cooldown пробрасывается, до /tickets/ не доходим", async () => {
+  const f = fakeFetch([{ status: 429, body: {} }]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  await assert.rejects(() => hde.countInWork(), (e) => e.code === "cooldown");
+  assert.equal(f.calls.length, 1);
+});
+
+test("countInWorkDetailed: counts + statusesUsed", async () => {
+  const f = fakeFetch([
+    { status: 200, body: { data: [{ id: "open", name: "Открыто" }, { id: "closed", name: "Выполнено" }] } },
+    { status: 200, body: { data: { 10: { owner_id: 2 } } } },
+  ]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.countInWorkDetailed(), { counts: { 2: 1 }, statusesUsed: ["open"] });
 });

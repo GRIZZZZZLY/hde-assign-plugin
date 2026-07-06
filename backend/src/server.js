@@ -27,6 +27,7 @@ const hde = createHde({
   authToken: process.env.HDE_AUTH_TOKEN,
   departmentId: process.env.HDE_DEPARTMENT_ID,
   inWorkStatuses: process.env.HDE_IN_WORK_STATUSES,
+  closedStatuses: process.env.HDE_CLOSED_STATUSES,
   staffGroups: process.env.HDE_STAFF_GROUPS || "2",
   getFilters: () => ({
     excludeSet: new Set(getListSetting(db, "exclude_users").map((u) => u.id)),
