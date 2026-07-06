@@ -41,6 +41,9 @@ export function openDb(path) {
       message TEXT NOT NULL
     );
   `);
+  // «скип: выключено» больше не пишется (вебхуки при выключенном распределении
+  // пропускаются молча) — накопленные записи вычищаем при старте.
+  db.exec("DELETE FROM assignments WHERE result = 'skipped_disabled';");
   return db;
 }
 
@@ -101,7 +104,7 @@ export function recentResults(db, limit = 50) {
   return db.prepare("SELECT * FROM assignments ORDER BY id DESC LIMIT ?").all(limit);
 }
 // Дедуп смотрит только на реальные исходы (assigned/queued): скипы не «обработка» —
-// повторный вебхук после skipped_disabled должен пройти заново.
+// повторный вебхук после скипа должен пройти заново.
 export function handledRecently(db, ticketId, sinceTs) {
   return !!db.prepare("SELECT 1 FROM assignments WHERE ticket_id = ? AND ts >= ? AND result IN ('assigned', 'queued') LIMIT 1").get(String(ticketId), sinceTs);
 }

@@ -28,7 +28,8 @@ export function createEngine({
       if (inQueue(db, ticketId) || handledRecently(db, ticketId, now() - dedupSec)) {
         logResult(db, { ticketId, result: "skipped_duplicate", reason: "уже в очереди или обработан недавно" }, now());
       } else if (getSetting(db, "enabled", "1") !== "1") {
-        logResult(db, { ticketId, result: "skipped_disabled", reason: "распределение выключено" }, now());
+        // Распределение выключено, а правило в HDE продолжает слать вебхуки —
+        // пропускаем молча, иначе журнал засоряется записями «скип: выключено».
       } else {
         await tryAssign(ticketId, { fromQueue: false });
       }

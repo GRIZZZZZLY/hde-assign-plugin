@@ -67,7 +67,7 @@ test("skipped_has_owner: исполнитель уже стоит", async () => 
   assert.equal(recentResults(db, 1)[0].result, "skipped_has_owner");
 });
 
-test("skipped_disabled: распределение выключено, HDE не дёргаем", async () => {
+test("распределение выключено: HDE не дёргаем, в журнал не пишем", async () => {
   const db = openDb(":memory:");
   setSetting(db, "enabled", "0");
   const hde = mockHde({ staff: ONLINE });
@@ -75,7 +75,7 @@ test("skipped_disabled: распределение выключено, HDE не 
   e.submit("42");
   await e.idle();
   assert.equal(hde.calls.getTicket, 0);
-  assert.equal(recentResults(db, 1)[0].result, "skipped_disabled");
+  assert.equal(recentResults(db, 1).length, 0);
 });
 
 test("skipped_duplicate: повтор в дедуп-окне", async () => {

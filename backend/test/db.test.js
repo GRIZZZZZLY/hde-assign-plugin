@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   openDb, getSetting, setSetting, addTask, pendingTasks, finishTask,
   touchOperator, lastAssignedMap, logResult, recentResults, handledRecently,
@@ -43,8 +46,21 @@ test("журнал: запись, чтение DESC, дедуп-окно", () =>
 
 test("журнал: skipped_* не считается обработкой для дедупа", () => {
   const db = openDb(":memory:");
-  logResult(db, { ticketId: "3", result: "skipped_disabled" }, 100);
+  logResult(db, { ticketId: "3", result: "skipped_has_owner" }, 100);
   assert.ok(!handledRecently(db, "3", 0));
+});
+
+test("openDb: вычищает старые записи «скип: выключено»", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hde-db-"));
+  const file = join(dir, "t.sqlite");
+  const db1 = openDb(file);
+  logResult(db1, { ticketId: "3", result: "skipped_disabled" }, 100);
+  logResult(db1, { ticketId: "3", result: "assigned" }, 200);
+  db1.close();
+  const db2 = openDb(file);
+  assert.deepEqual(recentResults(db2, 10).map((r) => r.result), ["assigned"]);
+  db2.close();
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test("очередь: FIFO, уникальность, attempts", () => {
