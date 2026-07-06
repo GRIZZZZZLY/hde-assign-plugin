@@ -18,6 +18,7 @@ const db = openDb(process.env.DB_PATH || "./assign.db");
 // (правится из панели). Пустой список в БД валиден и не пересеивается.
 seedListSetting(db, "exclude_users", process.env.HDE_EXCLUDE_USERS || "");
 seedListSetting(db, "pilot_users", process.env.HDE_PILOT_USERS || "");
+seedListSetting(db, "department_ids", process.env.HDE_DEPARTMENT_ID || "");
 
 const stats = createStats();
 const hde = createHde({
@@ -30,6 +31,8 @@ const hde = createHde({
   getFilters: () => ({
     excludeSet: new Set(getListSetting(db, "exclude_users").map((u) => u.id)),
     pilotSet: new Set(getListSetting(db, "pilot_users").map((u) => u.id)),
+    // Пустая строка → resolveFilters откатится на env HDE_DEPARTMENT_ID
+    departmentCsv: getListSetting(db, "department_ids").map((u) => u.id).join(","),
   }),
 });
 const engine = createEngine({ db, hde });
