@@ -179,3 +179,14 @@ test("panel/staff: подтягивает имена в сохранённые �
     { id: "77", name: "Уволенный" },  // в staff нет — имя не тронуто
   ]);
 });
+
+test("panel/echo: отражает заголовки/тело, секрет и cookie замазаны", async () => {
+  const db = openDb(":memory:");
+  const res = await request(makeApp(db)).post("/panel/echo").set("X-Plugin-Secret", SECRET)
+    .set("X-Probe", "42").set("Cookie", "sid=secret-value").send({ a: 1 }).expect(200);
+  assert.equal(res.body.headers["x-probe"], "42");
+  assert.equal(res.body.headers["x-plugin-secret"], "[redacted]");
+  assert.equal(res.body.headers["cookie"], "[redacted]");
+  assert.deepEqual(res.body.body, { a: 1 });
+  await request(makeApp(db)).post("/panel/echo").expect(401);
+});

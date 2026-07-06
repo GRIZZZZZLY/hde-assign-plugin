@@ -110,6 +110,17 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     });
   });
 
+  // Диагностика: отражает запрос, как его видит бекенд (заголовки, тело, query).
+  // Нужен спайкам «что реально доставляет прокси HDE.request» и разборам инцидентов.
+  // Секрет и cookie замазываются — ответ отображается на экране в админке HDE.
+  app.all("/panel/echo", (req, res) => {
+    const headers = { ...req.headers };
+    for (const h of ["x-plugin-secret", "cookie", "authorization"]) {
+      if (headers[h] !== undefined) headers[h] = "[redacted]";
+    }
+    res.json({ now: now(), method: req.method, query: req.query, headers, body: req.body });
+  });
+
   // Полный список сотрудников для выбора в панели. Вызов HDE происходит ТОЛЬКО
   // здесь, по явному клику в панели — фонового опроса нет (инвариант проекта).
   app.get("/panel/staff", async (req, res) => {
