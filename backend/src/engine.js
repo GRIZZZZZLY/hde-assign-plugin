@@ -63,14 +63,28 @@ export function createEngine({
       return { status: "no_candidates" };
     }
     const algorithm = getSetting(db, "algorithm", "round_robin");
-    const lastMap = lastAssignedMap(db);
-    let picked;
-    if (algorithm === "least_loaded") {
-      const counts = ctx.counts || (await hde.countInWork());
-      picked = pickLeastLoaded(online, counts, lastMap);
-    } else {
-      picked = pickRoundRobin(online, lastMap);
+    // Лимит «в работе»: 0 = выключен. Нагрузка нужна и для лимита, и для least_loaded —
+    // но round_robin без лимита не должен платить лишним вызовом HDE.
+    const limit = Math.max(0, Number(getSetting(db, "max_in_work", "0")) || 0);
+    const counts = (algorithm === "least_loaded" || limit > 0)
+      ? (ctx.counts || (await hde.countInWork()))
+      : null;
+    let candidates = online;
+    if (limit > 0) {
+      candidates = online.filter((s) => (counts[s.id] || 0) < limit);
+      if (!candidates.length) {
+        if (!ctx.fromQueue) {
+          queuePush(db, ticketId, now());
+          logResult(db, { ticketId, result: "queued", reason: `все сотрудники на лимите (${limit} «в работе»)` }, now());
+          scheduleQueue();
+        }
+        return { status: "no_candidates" };
+      }
     }
+    const lastMap = lastAssignedMap(db);
+    const picked = algorithm === "least_loaded"
+      ? pickLeastLoaded(candidates, counts, lastMap)
+      : pickRoundRobin(candidates, lastMap);
     await assignWithRetry(ticketId, picked.id);
     touchOperator(db, picked.id, picked.name, now());
     logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned" }, now());
@@ -116,7 +130,8 @@ export function createEngine({
       const online = staff.filter((s) => s.online);
       if (online.length) {
         const algorithm = getSetting(db, "algorithm", "round_robin");
-        const counts = algorithm === "least_loaded" ? await hde.countInWork() : null;
+        const limit = Math.max(0, Number(getSetting(db, "max_in_work", "0")) || 0);
+        const counts = (algorithm === "least_loaded" || limit > 0) ? await hde.countInWork() : null;
         for (const item of items) {
           try {
             const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts });

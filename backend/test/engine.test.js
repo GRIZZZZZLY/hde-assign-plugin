@@ -220,3 +220,49 @@ test("сериализация: вебхук ждёт конца прохода 
   await e.idle();
   assert.deepEqual(order, ["assign:10", "assign:42"]);
 });
+
+test("лимит: перегруженный отфильтрован, round_robin зовёт countInWork", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "max_in_work", "3");
+  const hde = mockHde({ staff: ONLINE, counts: { 1: 3, 2: 1 } }); // Анна на лимите
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]);
+  assert.equal(hde.calls.countInWork, 1);
+});
+
+test("лимит: все на лимите → queued с причиной лимита", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "max_in_work", "2");
+  const hde = mockHde({ staff: ONLINE, counts: { 1: 2, 2: 5 } });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.assignTicket.length, 0);
+  const r = recentResults(db, 1)[0];
+  assert.equal(r.result, "queued");
+  assert.ok(r.reason.includes("лимите"));
+  assert.equal(queueList(db).length, 1);
+});
+
+test("лимит 0: round_robin НЕ зовёт countInWork (число вызовов HDE не растёт)", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.countInWork, 0);
+  assert.equal(hde.calls.assignTicket.length, 1);
+});
+
+test("лимит + least_loaded: фильтр до выбора", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "least_loaded");
+  setSetting(db, "max_in_work", "2");
+  const hde = mockHde({ staff: ONLINE, counts: { 1: 1, 2: 0 } });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]); // 2 наименее нагружен и под лимитом
+});
