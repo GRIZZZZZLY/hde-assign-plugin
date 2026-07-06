@@ -13,6 +13,7 @@ function stubEngine() {
 function stubHde(over = {}) {
   return {
     listAllStaff: async () => [{ id: "1", name: "Анна И", online: true }],
+    listDepartments: async () => [{ id: "1", name: "Поддержка" }],
     snapshot: () => ({ counters: { ticket: 0, staff: 0, load: 0, assign: 0, denied: 0 }, minuteWindow: 0, dayCount: 0, cooldownUntil: 0, lastOkTs: 0, lastError: null, budget: { perMin: 30, perDay: 1000 }, ...over }),
   };
 }
@@ -207,4 +208,28 @@ test("panel/settings: max_in_work — валидация и отдача в stat
     .send({ max_in_work: -1 }).expect(400);
   await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
     .send({ max_in_work: 1000 }).expect(400);
+});
+
+test("panel/settings: department_ids сохраняется; пустой пул и мусор → 400", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ department_ids: [{ id: "3", name: "Оборудование" }] }).expect(200);
+  assert.deepEqual(res.body.settings.department_ids, [{ id: "3", name: "Оборудование" }]);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ department_ids: [] }).expect(400); // пустой пул запрещён
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ department_ids: [{ id: "x" }] }).expect(400);
+});
+
+test("panel/departments: список + подтяжка имён в пул", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "department_ids", JSON.stringify([{ id: "1", name: "" }]));
+  const app = makeApp(db);
+  const res = await request(app).get("/panel/departments").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(res.body.departments, [{ id: "1", name: "Поддержка" }]);
+  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(st.body.settings.department_ids, [{ id: "1", name: "Поддержка" }]);
+  const budgetHde = { ...stubHde(), listDepartments: async () => { const e = new Error("x"); e.code = "budget"; throw e; } };
+  await request(makeApp(db, stubEngine(), budgetHde)).get("/panel/departments").set("X-Plugin-Secret", SECRET).expect(503);
 });

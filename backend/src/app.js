@@ -80,7 +80,22 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
       exclude_users: getListSetting(db, "exclude_users"),
       pilot_users: getListSetting(db, "pilot_users"),
       max_in_work: Number(getSetting(db, "max_in_work", "0")),
+      department_ids: getListSetting(db, "department_ids"),
     };
+  }
+
+  // Подтяжка имён в сохранённый список из свежего справочника (посев из env — без
+  // имён, а отдельный вызов HDE ради имён жёг бы бюджет). Кого в справочнике нет
+  // (уволен/удалён) — имя не трогаем.
+  function backfillNames(key, items) {
+    const nameById = new Map(items.map((u) => [u.id, u.name]));
+    const list = getListSetting(db, key);
+    let changed = false;
+    for (const u of list) {
+      const name = nameById.get(u.id);
+      if (name && name !== u.name) { u.name = name; changed = true; }
+    }
+    if (changed) setSetting(db, key, JSON.stringify(list));
   }
 
   app.get("/panel/state", (req, res) => {
@@ -127,20 +142,21 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
   app.get("/panel/staff", async (req, res) => {
     try {
       const staff = await hde.listAllStaff();
-      // Имена в сохранённых списках подтягиваются отсюда же: посев из env оставил
-      // их пустыми, а отдельный вызов HDE ради имён жёг бы бюджет. Кого в staff
-      // нет (уволен/сменил группу) — имя не трогаем.
-      const nameById = new Map(staff.map((u) => [u.id, u.name]));
-      for (const key of ["exclude_users", "pilot_users"]) {
-        const list = getListSetting(db, key);
-        let changed = false;
-        for (const u of list) {
-          const name = nameById.get(u.id);
-          if (name && name !== u.name) { u.name = name; changed = true; }
-        }
-        if (changed) setSetting(db, key, JSON.stringify(list));
-      }
+      backfillNames("exclude_users", staff);
+      backfillNames("pilot_users", staff);
       res.json({ now: now(), staff });
+    } catch (e) {
+      if (e.code === "budget" || e.code === "cooldown") return res.status(503).json({ error: "budget" });
+      res.status(502).json({ error: String((e && e.message) || e) });
+    }
+  });
+
+  // Справочник департаментов для управления пулом. Вызов HDE только по клику.
+  app.get("/panel/departments", async (req, res) => {
+    try {
+      const departments = await hde.listDepartments();
+      backfillNames("department_ids", departments);
+      res.json({ now: now(), departments });
     } catch (e) {
       if (e.code === "budget" || e.code === "cooldown") return res.status(503).json({ error: "budget" });
       res.status(502).json({ error: String((e && e.message) || e) });
@@ -155,10 +171,13 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     // Валидируем ВСЁ до первой записи: частичная запись при мусоре в одном из
     // ключей оставила бы настройки в неожиданном состоянии.
     const lists = {};
-    for (const key of ["exclude_users", "pilot_users"]) {
+    for (const key of ["exclude_users", "pilot_users", "department_ids"]) {
       if (req.body && req.body[key] !== undefined) {
         const norm = normalizeUserList(req.body[key]);
-        if (norm === null) return res.status(400).json({ error: `invalid ${key}` });
+        // Пустой пул департаментов запрещён: молча остановил бы распределение.
+        if (norm === null || (key === "department_ids" && !norm.length)) {
+          return res.status(400).json({ error: `invalid ${key}` });
+        }
         lists[key] = norm;
       }
     }
