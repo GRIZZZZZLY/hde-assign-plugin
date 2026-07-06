@@ -52,6 +52,28 @@ export function setSetting(db, key, value) {
   db.prepare("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, String(value));
 }
 
+// Списки кандидатов (exclude/pilot) — JSON-массив [{id, name}] в settings.
+// Нет ключа или битый JSON → [] (панель и фильтры не должны падать из-за данных).
+export function getListSetting(db, key) {
+  const raw = getSetting(db, key, null);
+  if (raw === null) return [];
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+// Однократный посев из env-csv: только если ключа нет ВООБЩЕ.
+// Пустой список — валидное состояние (админ всё удалил), пересеивать нельзя.
+export function seedListSetting(db, key, csv) {
+  if (getSetting(db, key, null) !== null) return;
+  const items = String(csv || "").split(",").map((s) => s.trim()).filter(Boolean)
+    .map((id) => ({ id, name: "" }));
+  setSetting(db, key, JSON.stringify(items));
+}
+
 export function addTask(db, ticketId, ts) {
   return db.prepare("INSERT INTO tasks(ticket_id, received_ts) VALUES(?, ?)").run(ticketId, ts).lastInsertRowid;
 }

@@ -4,6 +4,7 @@ import {
   openDb, getSetting, setSetting, addTask, pendingTasks, finishTask,
   touchOperator, lastAssignedMap, logResult, recentResults, handledRecently,
   queuePush, queueList, queueRemove, queueInc, inQueue, logError, recentErrors,
+  getListSetting, seedListSetting,
 } from "../src/db.js";
 
 test("settings: дефолт и запись", () => {
@@ -63,4 +64,23 @@ test("errors: журнал последних ошибок", () => {
   const db = openDb(":memory:");
   logError(db, "hde", "HTTP 500", 100);
   assert.equal(recentErrors(db, 5)[0].message, "HTTP 500");
+});
+
+test("listSetting: посев из csv только при отсутствии ключа", () => {
+  const db = openDb(":memory:");
+  seedListSetting(db, "exclude_users", "10, 20,");
+  assert.deepEqual(getListSetting(db, "exclude_users"), [
+    { id: "10", name: "" }, { id: "20", name: "" },
+  ]);
+  // пустой список — валидное состояние: повторный посев не должен его перетереть
+  setSetting(db, "exclude_users", "[]");
+  seedListSetting(db, "exclude_users", "10,20");
+  assert.deepEqual(getListSetting(db, "exclude_users"), []);
+});
+
+test("listSetting: нет ключа или битый JSON → []", () => {
+  const db = openDb(":memory:");
+  assert.deepEqual(getListSetting(db, "pilot_users"), []);
+  setSetting(db, "pilot_users", "{oops");
+  assert.deepEqual(getListSetting(db, "pilot_users"), []);
 });
