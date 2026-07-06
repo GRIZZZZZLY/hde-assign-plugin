@@ -255,6 +255,7 @@
         patchCand(key, next);
       });
       box.querySelector("#asg-pick-cancel").addEventListener("click", function () { box.style.display = "none"; });
+      load(); // бекенд подтянул имена в списки при /panel/staff — обновляем чипы
     }).catch(function (e) {
       var msg = e && e.message ? String(e.message) : String(e);
       box.textContent = msg.indexOf("budget") >= 0 || msg.indexOf("503") >= 0

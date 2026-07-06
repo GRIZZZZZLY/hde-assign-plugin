@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
-import { openDb, queuePush, logResult, pendingTasks } from "../src/db.js";
+import { openDb, setSetting, queuePush, logResult, pendingTasks } from "../src/db.js";
 import { createApp } from "../src/app.js";
 
 const SECRET = "s3cret";
@@ -166,4 +166,16 @@ test("panel/staff: budget → 503, прочая ошибка HDE → 502", async
   assert.equal(res1.body.error, "budget");
   const brokenHde = { ...stubHde(), listAllStaff: async () => { const e = new Error("HTTP 500"); e.code = "http"; throw e; } };
   await request(makeApp(db, stubEngine(), brokenHde)).get("/panel/staff").set("X-Plugin-Secret", SECRET).expect(502);
+});
+
+test("panel/staff: подтягивает имена в сохранённые списки (посев из env — без имён)", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "exclude_users", JSON.stringify([{ id: "1", name: "" }, { id: "77", name: "Уволенный" }]));
+  const app = makeApp(db);
+  await request(app).get("/panel/staff").set("X-Plugin-Secret", SECRET).expect(200);
+  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(st.body.settings.exclude_users, [
+    { id: "1", name: "Анна И" },      // имя пришло из listAllStaff
+    { id: "77", name: "Уволенный" },  // в staff нет — имя не тронуто
+  ]);
 });

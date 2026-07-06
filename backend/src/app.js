@@ -115,6 +115,19 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
   app.get("/panel/staff", async (req, res) => {
     try {
       const staff = await hde.listAllStaff();
+      // Имена в сохранённых списках подтягиваются отсюда же: посев из env оставил
+      // их пустыми, а отдельный вызов HDE ради имён жёг бы бюджет. Кого в staff
+      // нет (уволен/сменил группу) — имя не трогаем.
+      const nameById = new Map(staff.map((u) => [u.id, u.name]));
+      for (const key of ["exclude_users", "pilot_users"]) {
+        const list = getListSetting(db, key);
+        let changed = false;
+        for (const u of list) {
+          const name = nameById.get(u.id);
+          if (name && name !== u.name) { u.name = name; changed = true; }
+        }
+        if (changed) setSetting(db, key, JSON.stringify(list));
+      }
       res.json({ now: now(), staff });
     } catch (e) {
       if (e.code === "budget" || e.code === "cooldown") return res.status(503).json({ error: "budget" });
