@@ -38,6 +38,7 @@
   .asg-problems { border-left: 4px solid #f56c6c; background: #fff8f8; }
   .asg-card-title { font-weight: 600; margin-bottom: 8px; }
   .asg-chip { display: inline-block; background: #eef1f2; border-radius: 8px; padding: 3px 10px; margin: 2px 6px 2px 0; font-size: 12.5px; color: #3a4a52; }
+  .asg-count { font-weight: 600; color: #00a5b5; }
   #asg-journal { border-collapse: collapse; width: 100%; }
   #asg-journal th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: #8a9499; font-weight: 600; padding: 6px 10px; border-bottom: 2px solid #e4e9ec; }
   #asg-journal td { padding: 8px 10px; border-bottom: 1px solid #eef1f2; vertical-align: top; }
@@ -138,7 +139,10 @@
   </div>
 
   <div class="asg-card">
-    <div class="asg-card-title">Сотрудники</div>
+    <div class="asg-card-title">Сотрудники
+      <button type="button" class="asg-btn" id="asg-load-btn" style="margin-left:8px; font-size:12px; padding:4px 10px; font-weight:400;">Обновить нагрузку</button>
+      <span id="asg-load-info" class="asg-dim" style="font-weight:400; font-size:12px;"></span>
+    </div>
     <div class="asg-cand-row"><span class="asg-label">Не назначать:</span><span id="asg-exclude-chips"></span><button type="button" class="asg-add" id="asg-add-exclude" title="Добавить">+</button></div>
     <div class="asg-cand-row"><span class="asg-label">Назначать только:</span><span id="asg-pilot-chips"></span><button type="button" class="asg-add" id="asg-add-pilot" title="Добавить">+</button><span id="asg-pilot-hint" class="asg-dim"></span></div>
     <div id="asg-picker" style="display:none"></div>
@@ -302,6 +306,17 @@
   var CAND = { exclude_users: [], pilot_users: [] }; // текущие списки (последний state)
   var CAND_RU = { exclude_users: "Не назначать", pilot_users: "Назначать только" };
 
+  // Снимок нагрузки {userId: n}. null — снимка ещё не было (бейджи не показываются).
+  // Обновляется ТОЛЬКО явными действиями (кнопка / выбор Варианта 2) — фонового опроса нет.
+  var LOADCOUNTS = null;
+  function countBadgeEl(id) { // span «· N в работе» или null, пока снимка нет
+    if (!LOADCOUNTS) return null;
+    var cnt = document.createElement("span");
+    cnt.className = "asg-count";
+    cnt.textContent = " · " + (LOADCOUNTS[id] || 0) + " в работе";
+    return cnt;
+  }
+
   function renderCand(settings) {
     CAND.exclude_users = settings.exclude_users || [];
     CAND.pilot_users = settings.pilot_users || [];
@@ -312,6 +327,10 @@
         var chip = document.createElement("span");
         chip.className = "asg-chip";
         chip.appendChild(document.createTextNode(u.name || ("id " + u.id)));
+        if (key === "pilot_users") { // exclude-чипы без бейджа: исключённые не участвуют в распределении
+          var cnt = countBadgeEl(u.id);
+          if (cnt) chip.appendChild(cnt);
+        }
         var x = document.createElement("span");
         x.className = "asg-chip-x"; x.textContent = "×"; x.title = "Убрать";
         x.addEventListener("click", function () {
@@ -372,6 +391,8 @@
         stx.className = "asg-dim";
         stx.textContent = u.online ? "· онлайн" : "· офлайн";
         label.appendChild(stx);
+        var cnt = countBadgeEl(u.id);
+        if (cnt) label.appendChild(cnt);
         listEl.appendChild(label);
       }
       all.forEach(addRow);
@@ -605,6 +626,25 @@
     });
   }
 
+  // Снимок нагрузки: цифры «N в работе» на момент запроса, сами не обновляются.
+  function loadCounts() {
+    var b = $("asg-load-btn");
+    if (b.disabled) return;
+    b.disabled = true; b.classList.add("asg-pending");
+    $("asg-load-info").textContent = "загрузка…";
+    return req("GET", "/panel/load").then(function (r) {
+      LOADCOUNTS = r.counts || {};
+      $("asg-load-info").textContent = "нагрузка на " + new Date().toLocaleTimeString();
+      renderCand({ exclude_users: CAND.exclude_users, pilot_users: CAND.pilot_users });
+    }).catch(function (e) {
+      var msg = e && e.message ? String(e.message) : String(e);
+      $("asg-load-info").textContent = (msg.indexOf("budget") >= 0 || msg.indexOf("503") >= 0)
+        ? "лимит запросов HDE — попробуйте позже"
+        : "нагрузка не загрузилась: " + msg;
+    }).then(function () { b.disabled = false; b.classList.remove("asg-pending"); });
+  }
+  $("asg-load-btn").addEventListener("click", loadCounts);
+
   // Только ручное обновление и явные действия — никакого фонового опроса (урок таймера).
   $("asg-refresh").addEventListener("click", function () {
     var b = $("asg-refresh");
@@ -627,8 +667,9 @@
         if (btn.className === "active" || inFlight) return; // уже выбран / идёт сохранение
         // Оптимистично: подсветка сразу; при ошибке load() вернёт серверное состояние.
         setSegActive(btn);
-        saveSettings({ algorithm: btn.getAttribute("data-alg") },
-          "Режим: " + btn.textContent, [$("asg-seg")]);
+        var alg = btn.getAttribute("data-alg");
+        saveSettings({ algorithm: alg }, "Режим: " + btn.textContent, [$("asg-seg")],
+          alg === "least_loaded" ? loadCounts : null);
       });
     })(segBtns[i]);
   }
