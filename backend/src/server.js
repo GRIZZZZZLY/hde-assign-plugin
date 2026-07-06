@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { openDb } from "./db.js";
+import { openDb, getListSetting, seedListSetting } from "./db.js";
 import { createHde } from "./hde.js";
 import { createEngine } from "./engine.js";
 import { createApp } from "./app.js";
@@ -13,6 +13,12 @@ if (missing.length) {
 }
 
 const db = openDb(process.env.DB_PATH || "./assign.db");
+
+// Однократный перенос списков из env в SQLite: дальше источник истины — БД
+// (правится из панели). Пустой список в БД валиден и не пересеивается.
+seedListSetting(db, "exclude_users", process.env.HDE_EXCLUDE_USERS || "");
+seedListSetting(db, "pilot_users", process.env.HDE_PILOT_USERS || "");
+
 const stats = createStats();
 const hde = createHde({
   baseUrl: process.env.HDE_BASE_URL,
@@ -21,8 +27,10 @@ const hde = createHde({
   departmentId: process.env.HDE_DEPARTMENT_ID,
   inWorkStatuses: process.env.HDE_IN_WORK_STATUSES,
   staffGroups: process.env.HDE_STAFF_GROUPS || "2",
-  excludeUsers: process.env.HDE_EXCLUDE_USERS || "",
-  pilotUsers: process.env.HDE_PILOT_USERS || "",
+  getFilters: () => ({
+    excludeSet: new Set(getListSetting(db, "exclude_users").map((u) => u.id)),
+    pilotSet: new Set(getListSetting(db, "pilot_users").map((u) => u.id)),
+  }),
 });
 const engine = createEngine({ db, hde });
 const app = createApp({ db, engine, hde, secret: process.env.PLUGIN_SECRET, hdeOrigin: process.env.HDE_ORIGIN, stats });
