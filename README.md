@@ -72,8 +72,9 @@ nginx на порту 8443 проксирует `/assign/` → `http://127.0.0.1
 | `/health` | `.../assign/health` | GET | health-check | нет |
 | `/stats` | `.../assign/stats` | GET | мониторинг запросов (html; `?format=json`) | `?key=` или `X-Plugin-Secret` |
 | `/panel/state` | `.../assign/panel/state` | GET | состояние для мини-панели | `X-Plugin-Secret` |
-| `/panel/settings` | `.../assign/panel/settings` | PATCH | смена алгоритма / вкл-выкл / списки кандидатов / лимит «в работе» | `X-Plugin-Secret` |
+| `/panel/settings` | `.../assign/panel/settings` | PATCH | смена алгоритма / вкл-выкл / списки кандидатов / лимит «в работе» / пул департаментов | `X-Plugin-Secret` |
 | `/panel/staff` | `.../assign/panel/staff` | GET | полный список сотрудников для выбора в панели (только по клику) | `X-Plugin-Secret` |
+| `/panel/departments` | `.../assign/panel/departments` | GET | справочник департаментов для управления пулом (только по клику) | `X-Plugin-Secret` |
 
 ### Переменные .env
 
@@ -87,7 +88,7 @@ nginx на порту 8443 проксирует `/assign/` → `http://127.0.0.1
 | `HDE_BASE_URL` | Да | URL API HDE v2 | `https://acc.helpdeskeddy.com/api/v2` |
 | `HDE_AUTH_USER` | Да | Учётная запись для API (администратор) | `admin@example.com` |
 | `HDE_AUTH_TOKEN` | Да | API-ключ (виден в карточке пользователя главному администратору) | `change-me` |
-| `HDE_DEPARTMENT_ID` | Да | CSV id департаментов, чьи сотрудники — кандидаты на назначение (узнать id: `GET /api/v2/departments/`) | `1,2,3` |
+| `HDE_DEPARTMENT_ID` | Да | CSV id департаментов, чьи сотрудники — кандидаты на назначение. Только начальный посев: при первом старте переносится в БД, дальше правится из панели (карточка «Департаменты») | `1,2,3` |
 | `HDE_IN_WORK_STATUSES` | Да | CSV статусов «в работе» для подсчёта нагрузки | `open,6,v-processe` |
 | `HDE_STAFF_GROUPS` | Нет | CSV id staff-групп для фильтра сотрудников | `2` |
 | `HDE_EXCLUDE_USERS` | Нет | CSV id сервисных учёток, исключаемых из назначения. Только начальный посев: при первом старте переносится в БД, дальше правится из панели (карточка «Кандидаты») | `49447,45681,49487,36389` |
