@@ -86,6 +86,12 @@
   </div>
 
   <div class="asg-card">
+    <div class="asg-card-title">Департаменты</div>
+    <div class="asg-cand-row"><span class="asg-label">Пул:</span><span id="asg-dept-chips"></span><button type="button" class="asg-add" id="asg-dept-edit" title="Изменить">✎</button></div>
+    <div id="asg-dept-picker" style="display:none"></div>
+  </div>
+
+  <div class="asg-card">
     <div class="asg-card-title">Кандидаты</div>
     <div class="asg-cand-row"><span class="asg-label">Не назначать:</span><span id="asg-exclude-chips"></span><button type="button" class="asg-add" id="asg-add-exclude" title="Добавить">+</button></div>
     <div class="asg-cand-row"><span class="asg-label">Пилот:</span><span id="asg-pilot-chips"></span><button type="button" class="asg-add" id="asg-add-pilot" title="Добавить">+</button><span id="asg-pilot-hint" class="asg-dim"></span></div>
@@ -187,7 +193,7 @@
   };
   var ALG_RU = { round_robin: "Вариант 1", least_loaded: "Вариант 2" };
 
-  var CAND = { exclude_users: [], pilot_users: [] }; // текущие списки (последний state)
+  var CAND = { exclude_users: [], pilot_users: [], department_ids: [] }; // текущие списки (последний state)
   var CAND_RU = { exclude_users: "Не назначать", pilot_users: "Пилот" };
 
   function renderCand(settings) {
@@ -208,10 +214,22 @@
       });
     });
     $("asg-pilot-hint").textContent = CAND.pilot_users.length ? "" : "пилот выключен — назначаются все";
+    CAND.department_ids = settings.department_ids || [];
+    var dbox = $("asg-dept-chips");
+    dbox.innerHTML = "";
+    // Без крестиков: пустой пул запрещён, удаление — только через выбор «✎».
+    CAND.department_ids.forEach(function (u) {
+      var chip = document.createElement("span");
+      chip.className = "asg-chip";
+      chip.textContent = u.name || ("id " + u.id);
+      dbox.appendChild(chip);
+    });
   }
 
   function patchCand(key, list) {
-    var body = {}; body[key] = list;
+    // Списки — JSON-строкой: form-encoding прокси HDE теряет пустой массив,
+    // без этого очистка списка не доезжает до бекенда.
+    var body = {}; body[key] = JSON.stringify(list);
     req("PATCH", "/panel/settings", body).then(load).catch(load);
   }
   function removeCand(key, id) {
@@ -237,7 +255,8 @@
       staff.forEach(function (u) { known[u.id] = true; });
       var extra = CAND[key].filter(function (u) { return !known[u.id]; })
         .map(function (u) { return { id: u.id, name: u.name || ("id " + u.id), online: false }; });
-      staff.concat(extra).forEach(function (u) {
+      var all = staff.concat(extra);
+      function addRow(u) {
         var label = document.createElement("label");
         var cb = document.createElement("input");
         cb.type = "checkbox"; cb.value = u.id; cb.checked = !!chosen[u.id];
@@ -248,10 +267,33 @@
         label.appendChild(dot);
         label.appendChild(document.createTextNode(" " + (u.name || ("id " + u.id))));
         listEl.appendChild(label);
+      }
+      function addHeader(text) {
+        var h = document.createElement("div");
+        h.className = "asg-card-title";
+        h.style.marginTop = "6px";
+        h.textContent = text;
+        listEl.appendChild(h);
+      }
+      // Группировка по департаментам пула; сотрудник в нескольких — в каждой
+      // группе (галочки дублируются, при сохранении id дедуплицируются).
+      var placed = {};
+      CAND.department_ids.forEach(function (g) {
+        var members = all.filter(function (u) { return (u.department || []).indexOf(g.id) >= 0; });
+        if (!members.length) return;
+        addHeader(g.name || ("департамент " + g.id));
+        members.forEach(function (u) { placed[u.id] = true; addRow(u); });
       });
+      var rest = all.filter(function (u) { return !placed[u.id]; });
+      if (rest.length) {
+        if (CAND.department_ids.length) addHeader("Прочие");
+        rest.forEach(addRow);
+      }
       box.querySelector("#asg-pick-save").addEventListener("click", function () {
-        var next = [];
+        var next = [], seen = {};
         listEl.querySelectorAll("input:checked").forEach(function (cb) {
+          if (seen[cb.value]) return;
+          seen[cb.value] = true;
           next.push({ id: cb.value, name: cb.getAttribute("data-name") || "" });
         });
         box.style.display = "none";
@@ -343,6 +385,46 @@
   $("asg-enabled").addEventListener("change", function () {
     req("PATCH", "/panel/settings", { enabled: $("asg-enabled").checked }).then(load).catch(load);
   });
+  function openDeptPicker() {
+    var box = $("asg-dept-picker");
+    box.style.display = "block";
+    box.textContent = "загрузка департаментов…";
+    req("GET", "/panel/departments").then(function (r) {
+      var chosen = {};
+      CAND.department_ids.forEach(function (u) { chosen[u.id] = true; });
+      box.innerHTML = '<div class="asg-pick-list"></div>' +
+        '<div id="asg-dept-warn" class="asg-dim"></div>' +
+        '<button type="button" class="asg-btn asg-btn-primary" id="asg-dept-save">Сохранить</button> ' +
+        '<button type="button" class="asg-btn" id="asg-dept-cancel">Отмена</button>';
+      var listEl = box.querySelector(".asg-pick-list");
+      (r.departments || []).forEach(function (d) {
+        var label = document.createElement("label");
+        var cb = document.createElement("input");
+        cb.type = "checkbox"; cb.value = d.id; cb.checked = !!chosen[d.id];
+        cb.setAttribute("data-name", d.name);
+        label.appendChild(cb);
+        label.appendChild(document.createTextNode(" " + (d.name || ("id " + d.id))));
+        listEl.appendChild(label);
+      });
+      box.querySelector("#asg-dept-save").addEventListener("click", function () {
+        var next = [];
+        listEl.querySelectorAll("input:checked").forEach(function (cb) {
+          next.push({ id: cb.value, name: cb.getAttribute("data-name") || "" });
+        });
+        if (!next.length) { box.querySelector("#asg-dept-warn").textContent = "нужен хотя бы один департамент"; return; }
+        box.style.display = "none";
+        patchCand("department_ids", next);
+      });
+      box.querySelector("#asg-dept-cancel").addEventListener("click", function () { box.style.display = "none"; });
+      load(); // имена департаментов подтянулись на бекенде при /panel/departments
+    }).catch(function (e) {
+      var msg = e && e.message ? String(e.message) : String(e);
+      box.textContent = msg.indexOf("budget") >= 0 || msg.indexOf("503") >= 0
+        ? "лимит запросов HDE — попробуйте позже"
+        : "ошибка загрузки департаментов: " + msg;
+    });
+  }
+  $("asg-dept-edit").addEventListener("click", openDeptPicker);
   $("asg-limit").addEventListener("change", function () {
     req("PATCH", "/panel/settings", { max_in_work: $("asg-limit").value }).then(load).catch(load);
   });
