@@ -190,3 +190,21 @@ test("panel/echo: отражает заголовки/тело, секрет и 
   assert.deepEqual(res.body.body, { a: 1 });
   await request(makeApp(db)).post("/panel/echo").expect(401);
 });
+
+test("panel/settings: max_in_work — валидация и отдача в state", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ max_in_work: 5 }).expect(200);
+  assert.equal(res.body.settings.max_in_work, 5);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .type("form").send("max_in_work=7").expect(200); // строка от прокси HDE
+  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(st.body.settings.max_in_work, 7);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ max_in_work: "abc" }).expect(400);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ max_in_work: -1 }).expect(400);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ max_in_work: 1000 }).expect(400);
+});

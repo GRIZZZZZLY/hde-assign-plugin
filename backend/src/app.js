@@ -79,6 +79,7 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
       enabled: getSetting(db, "enabled", "1") === "1",
       exclude_users: getListSetting(db, "exclude_users"),
       pilot_users: getListSetting(db, "pilot_users"),
+      max_in_work: Number(getSetting(db, "max_in_work", "0")),
     };
   }
 
@@ -161,6 +162,13 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
         lists[key] = norm;
       }
     }
+    // Лимит «в работе»: целое 0..999, 0 = выключен. Прокси HDE доставляет строки.
+    let maxInWork;
+    if (req.body && req.body.max_in_work !== undefined) {
+      const n = Number(req.body.max_in_work);
+      if (!Number.isInteger(n) || n < 0 || n > 999) return res.status(400).json({ error: "invalid max_in_work" });
+      maxInWork = n;
+    }
     if (algorithm !== undefined) setSetting(db, "algorithm", algorithm);
     // Прокси HDE.request может доставить тело form-urlencoded → enabled приходит строкой,
     // а "false"/"0" в JS truthy — без нормализации выключение молча включало бы обратно.
@@ -169,6 +177,7 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
       setSetting(db, "enabled", on ? "1" : "0");
     }
     for (const [key, value] of Object.entries(lists)) setSetting(db, key, JSON.stringify(value));
+    if (maxInWork !== undefined) setSetting(db, "max_in_work", String(maxInWork));
     res.json({ now: now(), ok: true, settings: settingsPayload() });
   });
 
