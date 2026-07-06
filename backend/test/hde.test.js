@@ -264,3 +264,42 @@ test("snapshot: minuteWindow прунится по текущему now(), не 
   t = 1070; // прошло больше 60 сек, но новых вызовов не было
   assert.equal(hde.snapshot().minuteWindow, 0);
 });
+
+test("listSupportStaff: getFilters читается на каждый вызов (динамика без рестарта)", async () => {
+  const staffPage = { status: 200, body: { data: [
+    { id: 1, name: "Анна", lastname: "И", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+    { id: 2, name: "Борис", lastname: "П", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+  ] } };
+  const f = fakeFetch([staffPage, staffPage]);
+  let exclude = new Set(["2"]);
+  const hde = createHde({ ...base, excludeUsers: "", fetchImpl: f, now: () => 1000,
+    getFilters: () => ({ excludeSet: exclude, pilotSet: new Set() }) });
+  assert.deepEqual((await hde.listSupportStaff()).map((u) => u.id), ["1"]);
+  exclude = new Set(["1"]); // фильтр сменился между вызовами — рестарта нет
+  assert.deepEqual((await hde.listSupportStaff()).map((u) => u.id), ["2"]);
+});
+
+test("listSupportStaff: getFilters с pilotSet оставляет только пилотных", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: [
+    { id: 1, name: "Анна", lastname: "И", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+    { id: 2, name: "Борис", lastname: "П", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+  ] } }]);
+  const hde = createHde({ ...base, excludeUsers: "", fetchImpl: f, now: () => 1000,
+    getFilters: () => ({ excludeSet: new Set(), pilotSet: new Set(["2"]) }) });
+  assert.deepEqual((await hde.listSupportStaff()).map((u) => u.id), ["2"]);
+});
+
+test("listAllStaff: без exclude/pilot-фильтра, но с фильтрами staff/active/department", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: [
+    { id: 999, name: "Бот", lastname: "", status: "active", user_status: "offline", group: { type: "staff" }, department: [1] }, // 999 в base.excludeUsers
+    { id: 2, name: "Пилот", lastname: "Нет", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+    { id: 3, name: "Клиент", lastname: "", status: "active", user_status: "online", group: { type: "user" }, department: [1] }, // не staff — отсекается
+  ] } }]);
+  const hde = createHde({ ...base, pilotUsers: "2", fetchImpl: f, now: () => 1000 });
+  assert.deepEqual((await hde.listAllStaff()).map((u) => u.id), ["999", "2"]);
+});
+
+test("listAllStaff: бюджет действует (perMin=0 → e.code=budget)", async () => {
+  const hde = createHde({ ...base, fetchImpl: fakeFetch([]), now: () => 1000, perMin: 0 });
+  await assert.rejects(() => hde.listAllStaff(), (e) => e.code === "budget");
+});

@@ -10,21 +10,31 @@ const MAX_PAGES = 10; // страховка от бесконечной паги
 
 export function createHde({
   fetchImpl = fetch, baseUrl, authUser, authToken, departmentId, inWorkStatuses,
-  staffGroups = "2", excludeUsers = "", pilotUsers = "",
+  staffGroups = "2", excludeUsers = "", pilotUsers = "", getFilters = null,
   now = () => Math.floor(Date.now() / 1000),
   perMin = 30, perDay = 1000, cooldownSec = 300,
 }) {
   // excludeUsers приходит csv-строкой (env) — сервисные учётки HDE (боты,
   // миграционные), которых нельзя показывать как кандидатов на назначение.
-  const excludeSet = new Set(
+  const envExcludeSet = new Set(
     String(excludeUsers || "").split(",").map((s) => s.trim()).filter(Boolean)
   );
 
   // pilotUsers приходит csv-строкой (env) — пилотный режим для тихой обкатки в проде.
   // Когда задан, назначения получают ТОЛЬКО эти сотрудники; остальные не видят плагина.
-  const pilotSet = new Set(
+  const envPilotSet = new Set(
     String(pilotUsers || "").split(",").map((s) => s.trim()).filter(Boolean)
   );
+
+  // Фильтры резолвятся на КАЖДЫЙ вызов: getFilters (панель, живёт в SQLite)
+  // имеет приоритет, env-значения — fallback для тестов и запуска без панели.
+  function resolveFilters() {
+    if (getFilters) {
+      const f = getFilters() || {};
+      return { excludeSet: f.excludeSet || new Set(), pilotSet: f.pilotSet || new Set() };
+    }
+    return { excludeSet: envExcludeSet, pilotSet: envPilotSet };
+  }
 
   const minuteCalls = []; // ts вызовов за последние 60 сек
   let dayStart = now(), dayCount = 0, cooldownUntil = 0, lastOkTs = 0, lastError = null;
@@ -100,6 +110,7 @@ export function createHde({
       return parseTicket(await call("ticket", `/tickets/${encodeURIComponent(id)}`));
     },
     async listSupportStaff() {
+      const { excludeSet, pilotSet } = resolveFilters();
       let staff = [];
       for (let page = 1; page <= MAX_PAGES; page++) {
         const json = await call("staff", `/users/?group_list=${encodeURIComponent(staffGroups)}&page=${page}`);
@@ -109,6 +120,19 @@ export function createHde({
       }
       // Пилотный режим: если задан allowlist — назначаем только перечисленным (тихая обкатка в проде).
       if (pilotSet.size) staff = staff.filter(function (u) { return pilotSet.has(u.id); });
+      return staff;
+    },
+    // Полный список сотрудников для выбора в панели: БЕЗ exclude/pilot-фильтра
+    // (иначе исключённого нельзя вернуть — его нет в списке). Вызывается только
+    // по явному клику в панели; бюджеты и cooldown общего call() действуют.
+    async listAllStaff() {
+      const staff = [];
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const json = await call("staff", `/users/?group_list=${encodeURIComponent(staffGroups)}&page=${page}`);
+        staff.push(...parseStaff(json, { departmentId, excludeSet: new Set() }));
+        const p = json.pagination || {};
+        if (!p.total_pages || p.current_page >= p.total_pages) break;
+      }
       return staff;
     },
     async countInWork() {
