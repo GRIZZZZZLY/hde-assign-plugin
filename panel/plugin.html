@@ -78,6 +78,9 @@
         <button type="button" data-alg="round_robin">Вариант 1 — очередь</button>
         <button type="button" data-alg="least_loaded">Вариант 2 — справедливость</button>
       </div>
+      <span class="asg-label">Лимит «в работе»:</span>
+      <input type="number" id="asg-limit" min="0" max="999" style="width:64px; padding:6px 8px; border:1px solid #d5dce0; border-radius:8px; font:inherit;">
+      <span class="asg-dim">0 — без лимита</span>
       <label class="asg-switch"><input type="checkbox" id="asg-enabled"><span class="asg-slider"></span><span>Распределение включено</span></label>
     </div>
   </div>
@@ -287,6 +290,7 @@
       segBtns[i].className = segBtns[i].getAttribute("data-alg") === st.settings.algorithm ? "active" : "";
     }
     $("asg-enabled").checked = st.settings.enabled;
+    $("asg-limit").value = st.settings.max_in_work;
     renderCand(st.settings);
 
     var parts = [];
@@ -338,6 +342,9 @@
   }
   $("asg-enabled").addEventListener("change", function () {
     req("PATCH", "/panel/settings", { enabled: $("asg-enabled").checked }).then(load).catch(load);
+  });
+  $("asg-limit").addEventListener("change", function () {
+    req("PATCH", "/panel/settings", { max_in_work: $("asg-limit").value }).then(load).catch(load);
   });
   $("asg-add-exclude").addEventListener("click", function () { openPicker("exclude_users"); });
   $("asg-add-pilot").addEventListener("click", function () { openPicker("pilot_users"); });
