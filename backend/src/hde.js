@@ -10,6 +10,7 @@ const MAX_PAGES = 10; // страховка от бесконечной паги
 
 export function createHde({
   fetchImpl = fetch, baseUrl, authUser, authToken, departmentId, inWorkStatuses,
+  closedStatuses = "closed",
   staffGroups = "2", excludeUsers = "", pilotUsers = "", getFilters = null,
   now = () => Math.floor(Date.now() / 1000),
   perMin = 30, perDay = 1000, cooldownSec = 300,
@@ -24,6 +25,13 @@ export function createHde({
   // Когда задан, назначения получают ТОЛЬКО эти сотрудники; остальные не видят плагина.
   const envPilotSet = new Set(
     String(pilotUsers || "").split(",").map((s) => s.trim()).filter(Boolean)
+  );
+
+  // Закрытые статусы (env HDE_CLOSED_STATUSES, csv) — НЕ «в работе». Список «в работе»
+  // строится динамически: все статусы из GET /statuses/ минус эти. Закрытые меняются
+  // на порядок реже рабочих — env здесь допустим (решение спеки 2026-07-06).
+  const envClosedSet = new Set(
+    String(closedStatuses || "").split(",").map((s) => s.trim()).filter(Boolean)
   );
 
   // Фильтры резолвятся на КАЖДЫЙ вызов: getFilters (панель, живёт в SQLite)
@@ -110,6 +118,12 @@ export function createHde({
     return body;
   }
 
+  // Справочник статусов: countInWork строит по нему авто-список «в работе»,
+  // панель получает его через countInWorkDetailed. kind="load" — это часть подсчёта нагрузки.
+  async function fetchStatuses() {
+    return parseStatuses(await call("load", `/statuses/`), envClosedSet);
+  }
+
   return {
     async getTicket(id) {
       return parseTicket(await call("ticket", `/tickets/${encodeURIComponent(id)}`));
@@ -144,6 +158,10 @@ export function createHde({
     // Справочник департаментов для панели (управление пулом). Только по клику.
     async listDepartments() {
       return parseDepartments(await call("staff", `/departments/`));
+    },
+    // Справочник статусов инсталляции. Бюджеты общего call() действуют.
+    async listStatuses() {
+      return fetchStatuses();
     },
     async countInWork() {
       const { departmentCsv } = resolveFilters();
@@ -216,6 +234,21 @@ export function parseDepartments(json) {
   return list.map((d) => ({
     id: String(d.id),
     name: typeof d.name === "string" ? d.name : ((d.name && (d.name.ru || Object.values(d.name)[0])) || ""),
+  }));
+}
+
+// GET /statuses/ — исходный спайк: open=«Открыто», 6=«В ожидании», v-processe=«На удержании»,
+// closed=«Выполнено». Формат элементов терпим, как parseDepartments: data-массив И
+// data-объект, name строкой и объектом {ru}. Закрытость — по closedSet (env HDE_CLOSED_STATUSES);
+// если LIVE-спайк (docs/spike-results.md) нашёл флаг закрытости — добавить его сюда по Task 0 Step 3.
+export function parseStatuses(json, closedSet) {
+  const raw = json && json.data ? json.data : [];
+  const list = Array.isArray(raw) ? raw : Object.values(raw);
+  const closed = closedSet || new Set();
+  return list.map((s) => ({
+    id: String(s.id),
+    name: typeof s.name === "string" ? s.name : ((s.name && (s.name.ru || Object.values(s.name)[0])) || ""),
+    closed: closed.has(String(s.id)),
   }));
 }
 

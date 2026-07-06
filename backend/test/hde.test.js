@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHde, parseStaff, parseDepartments } from "../src/hde.js";
+import { createHde, parseStaff, parseDepartments, parseStatuses } from "../src/hde.js";
 
 // Фейковый fetch: программируемые ответы + фейковые заголовки (X-Rate-Limit-Remaining,
 // content-type) — hde.js читает их через r.headers.get(name), как настоящий Headers.
@@ -337,4 +337,38 @@ test("listDepartments: зовёт /departments/ и учитывает бюдже
   assert.ok(f.calls[0].url.includes("/departments/"));
   const hde2 = createHde({ ...base, fetchImpl: fakeFetch([]), now: () => 1000, perMin: 0 });
   await assert.rejects(() => hde2.listDepartments(), (e) => e.code === "budget");
+});
+
+test("parseStatuses: data-массив и data-объект, name строкой и {ru}, closed по set", () => {
+  assert.deepEqual(
+    parseStatuses({ data: [{ id: "open", name: "Открыто" }, { id: "closed", name: "Выполнено" }] }, new Set(["closed"])),
+    [{ id: "open", name: "Открыто", closed: false }, { id: "closed", name: "Выполнено", closed: true }]
+  );
+  assert.deepEqual(
+    parseStatuses({ data: { 6: { id: 6, name: { ru: "В ожидании" } } } }, new Set()),
+    [{ id: "6", name: "В ожидании", closed: false }]
+  );
+  assert.deepEqual(parseStatuses({}, new Set()), []);
+});
+
+test("listStatuses: зовёт /statuses/, closed по дефолту HDE_CLOSED_STATUSES=closed, бюджет действует", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: [
+    { id: "open", name: "Открыто" }, { id: "closed", name: "Выполнено" },
+  ] } }]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  assert.deepEqual(await hde.listStatuses(), [
+    { id: "open", name: "Открыто", closed: false },
+    { id: "closed", name: "Выполнено", closed: true },
+  ]);
+  assert.ok(f.calls[0].url.includes("/statuses/"));
+  const hde2 = createHde({ ...base, fetchImpl: fakeFetch([]), now: () => 1000, perMin: 0 });
+  await assert.rejects(() => hde2.listStatuses(), (e) => e.code === "budget");
+});
+
+test("listStatuses: closedStatuses из опции переопределяет дефолт", async () => {
+  const f = fakeFetch([{ status: 200, body: { data: [
+    { id: "closed", name: "Выполнено" }, { id: "archived", name: "Архив" },
+  ] } }]);
+  const hde = createHde({ ...base, closedStatuses: "closed,archived", fetchImpl: f, now: () => 1000 });
+  assert.deepEqual((await hde.listStatuses()).map((s) => s.closed), [true, true]);
 });
