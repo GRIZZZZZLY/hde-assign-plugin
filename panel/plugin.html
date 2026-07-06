@@ -47,6 +47,18 @@
   .asg-r-skip     { background: #eef1f2; color: #667; }
   .asg-empty { color: #94a0a6; text-align: center; padding: 22px 0 10px; }
   .asg-dim { color: #94a0a6; }
+  .asg-cand-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+  .asg-chip-x { cursor: pointer; color: #94a0a6; margin-left: 5px; font-weight: 600; }
+  .asg-chip-x:hover { color: #c0392b; }
+  .asg-add { width: 26px; height: 26px; border: 1px solid #d5dce0; border-radius: 8px; background: #fff; color: #3a4a52; cursor: pointer; }
+  .asg-add:hover { border-color: #00a5b5; color: #00a5b5; }
+  #asg-picker { border-top: 1px solid #eef1f2; margin-top: 10px; padding-top: 10px; }
+  .asg-pick-list { max-height: 220px; overflow-y: auto; margin: 8px 0; }
+  .asg-pick-list label { display: flex; align-items: center; gap: 7px; padding: 3px 2px; cursor: pointer; }
+  .asg-online { width: 8px; height: 8px; border-radius: 50%; background: #2eae4e; display: inline-block; }
+  .asg-offline { width: 8px; height: 8px; border-radius: 50%; background: #ccd4d8; display: inline-block; }
+  .asg-btn { border: 1px solid #d5dce0; border-radius: 8px; background: #fff; padding: 6px 14px; font: inherit; cursor: pointer; }
+  .asg-btn-primary { background: #00a5b5; border-color: #00a5b5; color: #fff; }
 </style>
 <div id="asg-root">
   <div class="asg-card">
@@ -70,6 +82,13 @@
     </div>
   </div>
 
+  <div class="asg-card">
+    <div class="asg-card-title">Кандидаты</div>
+    <div class="asg-cand-row"><span class="asg-label">Не назначать:</span><span id="asg-exclude-chips"></span><button type="button" class="asg-add" id="asg-add-exclude" title="Добавить">+</button></div>
+    <div class="asg-cand-row"><span class="asg-label">Пилот:</span><span id="asg-pilot-chips"></span><button type="button" class="asg-add" id="asg-add-pilot" title="Добавить">+</button><span id="asg-pilot-hint" class="asg-dim"></span></div>
+    <div id="asg-picker" style="display:none"></div>
+  </div>
+
   <div id="asg-problems" class="asg-card asg-problems" style="display:none"></div>
 
   <div id="asg-queue-card" class="asg-card" style="display:none">
@@ -89,9 +108,43 @@
   </div>
 </div>
 <script>
-HDE.on("ready", function () {
-  var API = HDE.vars.API_BASE;
-  var AUTH = HDE.vars.AUTH_ID || null;
+(function () {
+  var booted = false;
+
+  function initError(msg) {
+    var b = document.getElementById("asg-badge");
+    var t = document.getElementById("asg-badge-text");
+    if (b) b.className = "asg-badge asg-err";
+    if (t) t.textContent = msg;
+  }
+
+  function boot() {
+    if (booted) return;
+    booted = true;
+    try { main(); } catch (e) { initError("ошибка панели: " + ((e && e.message) || e)); }
+  }
+
+  // В отображении «Раздел» событие ready может не прийти или прийти раньше подписки —
+  // живьём ready подтверждён только в плагине типа «Глобально» (popper, спайк таймера).
+  // Поэтому: подписка на ready + fallback-опрос готовности HDE.request. Раньше сбой
+  // init был молчаливым (панель «мертва» на «загрузка…») — теперь ошибка видна в бейдже.
+  if (typeof HDE !== "undefined" && HDE && typeof HDE.on === "function") {
+    try { HDE.on("ready", boot); } catch (e) {}
+  }
+  var waitedMs = 0;
+  setTimeout(function poll() {
+    if (booted) return;
+    if (typeof HDE !== "undefined" && HDE && typeof HDE.request === "function") { boot(); return; }
+    waitedMs += 200;
+    if (waitedMs >= 10000) { initError("HDE API недоступен — плагин открыт вне HDE?"); return; }
+    setTimeout(poll, 200);
+  }, 300); // фора: если ready есть, он успевает первым и fallback не вмешивается
+
+  function main() {
+  var vars = HDE.vars || {};
+  var API = vars.API_BASE;
+  var AUTH = vars.AUTH_ID || null;
+  if (!API) { initError("не задана клиентская переменная плагина API_BASE"); return; }
 
   function req(method, url, data) {
     var opts = { url: API + url, method: method, contentType: "application/json",
@@ -131,6 +184,85 @@ HDE.on("ready", function () {
   };
   var ALG_RU = { round_robin: "Вариант 1", least_loaded: "Вариант 2" };
 
+  var CAND = { exclude_users: [], pilot_users: [] }; // текущие списки (последний state)
+  var CAND_RU = { exclude_users: "Не назначать", pilot_users: "Пилот" };
+
+  function renderCand(settings) {
+    CAND.exclude_users = settings.exclude_users || [];
+    CAND.pilot_users = settings.pilot_users || [];
+    ["exclude_users", "pilot_users"].forEach(function (key) {
+      var box = $(key === "exclude_users" ? "asg-exclude-chips" : "asg-pilot-chips");
+      box.innerHTML = "";
+      CAND[key].forEach(function (u) {
+        var chip = document.createElement("span");
+        chip.className = "asg-chip";
+        chip.appendChild(document.createTextNode(u.name || ("id " + u.id)));
+        var x = document.createElement("span");
+        x.className = "asg-chip-x"; x.textContent = "×"; x.title = "Убрать";
+        x.addEventListener("click", function () { removeCand(key, u.id); });
+        chip.appendChild(x);
+        box.appendChild(chip);
+      });
+    });
+    $("asg-pilot-hint").textContent = CAND.pilot_users.length ? "" : "пилот выключен — назначаются все";
+  }
+
+  function patchCand(key, list) {
+    var body = {}; body[key] = list;
+    req("PATCH", "/panel/settings", body).then(load).catch(load);
+  }
+  function removeCand(key, id) {
+    patchCand(key, CAND[key].filter(function (u) { return u.id !== id; }));
+  }
+
+  function openPicker(key) {
+    var box = $("asg-picker");
+    box.style.display = "block";
+    box.textContent = "загрузка сотрудников…";
+    req("GET", "/panel/staff").then(function (r) {
+      var chosen = {};
+      CAND[key].forEach(function (u) { chosen[u.id] = true; });
+      box.innerHTML = '<div class="asg-card-title">' + esc(CAND_RU[key]) + ': выбор сотрудников</div>' +
+        '<div class="asg-pick-list"></div>' +
+        '<button type="button" class="asg-btn asg-btn-primary" id="asg-pick-save">Сохранить</button> ' +
+        '<button type="button" class="asg-btn" id="asg-pick-cancel">Отмена</button>';
+      var listEl = box.querySelector(".asg-pick-list");
+      var staff = r.staff || [];
+      // Люди из списка, которых нет в свежем staff (уволены/сменили группу) —
+      // показываем тоже, иначе их нельзя снять галочкой.
+      var known = {};
+      staff.forEach(function (u) { known[u.id] = true; });
+      var extra = CAND[key].filter(function (u) { return !known[u.id]; })
+        .map(function (u) { return { id: u.id, name: u.name || ("id " + u.id), online: false }; });
+      staff.concat(extra).forEach(function (u) {
+        var label = document.createElement("label");
+        var cb = document.createElement("input");
+        cb.type = "checkbox"; cb.value = u.id; cb.checked = !!chosen[u.id];
+        cb.setAttribute("data-name", u.name);
+        label.appendChild(cb);
+        var dot = document.createElement("span");
+        dot.className = u.online ? "asg-online" : "asg-offline";
+        label.appendChild(dot);
+        label.appendChild(document.createTextNode(" " + (u.name || ("id " + u.id))));
+        listEl.appendChild(label);
+      });
+      box.querySelector("#asg-pick-save").addEventListener("click", function () {
+        var next = [];
+        listEl.querySelectorAll("input:checked").forEach(function (cb) {
+          next.push({ id: cb.value, name: cb.getAttribute("data-name") || "" });
+        });
+        box.style.display = "none";
+        patchCand(key, next);
+      });
+      box.querySelector("#asg-pick-cancel").addEventListener("click", function () { box.style.display = "none"; });
+    }).catch(function (e) {
+      var msg = e && e.message ? String(e.message) : String(e);
+      box.textContent = msg.indexOf("budget") >= 0 || msg.indexOf("503") >= 0
+        ? "лимит запросов HDE — попробуйте позже"
+        : "ошибка загрузки сотрудников: " + msg;
+    });
+  }
+
   function setBadge(cls, text) {
     $("asg-badge").className = "asg-badge" + (cls ? " " + cls : "");
     $("asg-badge-text").textContent = text;
@@ -154,6 +286,7 @@ HDE.on("ready", function () {
       segBtns[i].className = segBtns[i].getAttribute("data-alg") === st.settings.algorithm ? "active" : "";
     }
     $("asg-enabled").checked = st.settings.enabled;
+    renderCand(st.settings);
 
     var parts = [];
     if (p.failed.length) parts.push("<b>Отказы:</b> " + p.failed.map(function (f) { return "#" + esc(f.ticket_id) + " — " + esc(f.reason); }).join("; "));
@@ -205,7 +338,10 @@ HDE.on("ready", function () {
   $("asg-enabled").addEventListener("change", function () {
     req("PATCH", "/panel/settings", { enabled: $("asg-enabled").checked }).then(load).catch(load);
   });
+  $("asg-add-exclude").addEventListener("click", function () { openPicker("exclude_users"); });
+  $("asg-add-pilot").addEventListener("click", function () { openPicker("pilot_users"); });
 
   load(); // одна загрузка при открытии страницы плагина
-});
+  }
+})();
 </script>
