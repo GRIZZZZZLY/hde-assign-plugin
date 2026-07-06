@@ -115,3 +115,36 @@ test("stats: авторизация ключом, json-формат содерж
   const res = await request(app).get(`/stats?key=${SECRET}&format=json`).expect(200);
   assert.equal(res.body.hde.budget.perMin, 30);
 });
+
+test("panel/settings: списки exclude/pilot сохраняются и отдаются в state", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ exclude_users: [{ id: "10", name: "Бот" }], pilot_users: [] }).expect(200);
+  assert.deepEqual(res.body.settings.exclude_users, [{ id: "10", name: "Бот" }]);
+  assert.deepEqual(res.body.settings.pilot_users, []);
+  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(st.body.settings.exclude_users, [{ id: "10", name: "Бот" }]);
+});
+
+test("panel/settings: мусор в списках → 400, ничего не записано", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ exclude_users: "10,20" }).expect(400); // не массив
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ exclude_users: [{ id: "abc" }] }).expect(400); // id не цифры
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ pilot_users: [{ name: "без id" }] }).expect(400);
+  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(st.body.settings.exclude_users, []);
+});
+
+test("panel/settings: name обрезается до 100 символов, id нормализуется в строку", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ pilot_users: [{ id: 7, name: "x".repeat(150) }] }).expect(200);
+  assert.equal(res.body.settings.pilot_users[0].id, "7");
+  assert.equal(res.body.settings.pilot_users[0].name.length, 100);
+});

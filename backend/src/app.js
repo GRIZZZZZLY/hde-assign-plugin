@@ -1,9 +1,23 @@
 import express from "express";
 import cors from "cors";
 import {
-  getSetting, setSetting, queueList, recentResults, recentErrors,
+  getSetting, setSetting, getListSetting, queueList, recentResults, recentErrors,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
+
+// Список кандидатов из панели: массив {id, name}. id — строка цифр (как ticket_id),
+// name обрезается до 100 симв. null = невалидный ввод, вызывающий отвечает 400.
+function normalizeUserList(v) {
+  if (!Array.isArray(v)) return null;
+  const out = [];
+  for (const item of v) {
+    if (!item || typeof item !== "object") return null;
+    const id = String(item.id ?? "").trim();
+    if (!/^\d{1,20}$/.test(id)) return null;
+    out.push({ id, name: String(item.name ?? "").slice(0, 100) });
+  }
+  return out;
+}
 
 export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
   const app = express();
@@ -59,6 +73,15 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     next();
   });
 
+  function settingsPayload() {
+    return {
+      algorithm: getSetting(db, "algorithm", "round_robin"),
+      enabled: getSetting(db, "enabled", "1") === "1",
+      exclude_users: getListSetting(db, "exclude_users"),
+      pilot_users: getListSetting(db, "pilot_users"),
+    };
+  }
+
   app.get("/panel/state", (req, res) => {
     const hdeSnap = hde.snapshot();
     const queue = queueList(db);
@@ -71,10 +94,7 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     res.json({
       now: now(),
       badge,
-      settings: {
-        algorithm: getSetting(db, "algorithm", "round_robin"),
-        enabled: getSetting(db, "enabled", "1") === "1",
-      },
+      settings: settingsPayload(),
       problems: {
         failed,
         lastError: hdeSnap.lastError,
@@ -92,24 +112,28 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
 
   app.patch("/panel/settings", (req, res) => {
     const { algorithm, enabled } = req.body || {};
-    if (algorithm !== undefined) {
-      if (algorithm !== "round_robin" && algorithm !== "least_loaded") return res.status(400).json({ error: "invalid algorithm" });
-      setSetting(db, "algorithm", algorithm);
+    if (algorithm !== undefined && algorithm !== "round_robin" && algorithm !== "least_loaded") {
+      return res.status(400).json({ error: "invalid algorithm" });
     }
+    // Валидируем ВСЁ до первой записи: частичная запись при мусоре в одном из
+    // ключей оставила бы настройки в неожиданном состоянии.
+    const lists = {};
+    for (const key of ["exclude_users", "pilot_users"]) {
+      if (req.body && req.body[key] !== undefined) {
+        const norm = normalizeUserList(req.body[key]);
+        if (norm === null) return res.status(400).json({ error: `invalid ${key}` });
+        lists[key] = norm;
+      }
+    }
+    if (algorithm !== undefined) setSetting(db, "algorithm", algorithm);
     // Прокси HDE.request может доставить тело form-urlencoded → enabled приходит строкой,
     // а "false"/"0" в JS truthy — без нормализации выключение молча включало бы обратно.
     if (enabled !== undefined) {
       const on = enabled === true || enabled === "1" || enabled === "true";
       setSetting(db, "enabled", on ? "1" : "0");
     }
-    res.json({
-      now: now(),
-      ok: true,
-      settings: {
-        algorithm: getSetting(db, "algorithm", "round_robin"),
-        enabled: getSetting(db, "enabled", "1") === "1",
-      },
-    });
+    for (const [key, value] of Object.entries(lists)) setSetting(db, key, JSON.stringify(value));
+    res.json({ now: now(), ok: true, settings: settingsPayload() });
   });
 
   return app;
