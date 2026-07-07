@@ -4,6 +4,7 @@ import {
   getSetting, setSetting, getListSetting, queueList, recentResults, recentErrors,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
+import { parseSchedule, withinSchedule } from "./schedule.js";
 
 // Список кандидатов из панели: массив {id, name}. id — строка цифр (как ticket_id),
 // name обрезается до 100 симв. null = невалидный ввод, вызывающий отвечает 400.
@@ -22,6 +23,27 @@ function normalizeUserList(v) {
     out.push({ id, name: String(item.name ?? "").slice(0, 100) });
   }
   return out;
+}
+
+// Расписание из панели: объект или JSON-строка (form-encoding прокси HDE).
+// null = невалидно, вызывающий отвечает 400. Формат зеркалит parseSchedule
+// (schedule.js), но строже: дубли дней отклоняются, enabled нормализуется
+// (прокси доставляет строки, а "false" в JS truthy — как с тумблером).
+function normalizeSchedule(v) {
+  if (typeof v === "string") {
+    try { v = JSON.parse(v); } catch { return null; }
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const enabled = v.enabled === true || v.enabled === "true" || v.enabled === "1";
+  const days = Array.isArray(v.days) ? v.days.map(Number) : [];
+  if (!days.length || days.some((d) => !Number.isInteger(d) || d < 1 || d > 7)
+    || new Set(days).size !== days.length) return null;
+  const hhmm = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const start = String(v.start ?? ""), end = String(v.end ?? "");
+  if (!hhmm.test(start) || !hhmm.test(end) || start >= end) return null;
+  const tz = String(v.tz ?? "");
+  try { new Intl.DateTimeFormat("ru", { timeZone: tz }); } catch { return null; }
+  return { enabled, tz, days: days.slice().sort((a, b) => a - b), start, end };
 }
 
 export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
@@ -60,6 +82,16 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
   app.use(express.json());
   app.use(express.urlencoded({ extended: true })); // HDE-вебхук может слать form-urlencoded
 
+  // Сохранённое расписание как есть (включая enabled:false) — панели нужен
+  // конфиг для формы даже у выключенного расписания; parseSchedule здесь не
+  // годится (он отбрасывает выключенное/битое в null для движка).
+  function storedSchedule() {
+    try {
+      const v = JSON.parse(getSetting(db, "schedule", "null"));
+      return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+    } catch { return null; }
+  }
+
   // Вебхук эскалации. До auth-middleware: HDE-вебхук свой заголовок не шлёт → секрет в key.
   // Persist-first: engine.submit пишет задачу в SQLite синхронно, 200 уходит после записи.
   // Внешний URL остаётся /assign/webhook — nginx срезает префикс /assign/, внутренний путь /webhook.
@@ -86,6 +118,7 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
       pilot_users: getListSetting(db, "pilot_users"),
       max_in_work: Number(getSetting(db, "max_in_work", "0")),
       department_ids: getListSetting(db, "department_ids"),
+      schedule: storedSchedule(),
     };
   }
 
@@ -115,6 +148,7 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     res.json({
       now: now(),
       badge,
+      withinSchedule: withinSchedule(parseSchedule(getSetting(db, "schedule", null)), now()),
       settings: settingsPayload(),
       problems: {
         failed,
@@ -205,6 +239,12 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
       if (!Number.isInteger(n) || n < 0 || n > 999) return res.status(400).json({ error: "invalid max_in_work" });
       maxInWork = n;
     }
+    // Расписание: валидируется целиком до записи, как остальные ключи.
+    let schedule;
+    if (req.body && req.body.schedule !== undefined) {
+      schedule = normalizeSchedule(req.body.schedule);
+      if (schedule === null) return res.status(400).json({ error: "invalid schedule" });
+    }
     if (algorithm !== undefined) setSetting(db, "algorithm", algorithm);
     // Прокси HDE.request может доставить тело form-urlencoded → enabled приходит строкой,
     // а "false"/"0" в JS truthy — без нормализации выключение молча включало бы обратно.
@@ -214,6 +254,7 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     }
     for (const [key, value] of Object.entries(lists)) setSetting(db, key, JSON.stringify(value));
     if (maxInWork !== undefined) setSetting(db, "max_in_work", String(maxInWork));
+    if (schedule !== undefined) setSetting(db, "schedule", JSON.stringify(schedule));
     res.json({ now: now(), ok: true, settings: settingsPayload() });
   });
 

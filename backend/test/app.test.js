@@ -268,3 +268,48 @@ test("panel/load: budget → 503, прочая ошибка HDE → 502", async 
   const brokenHde = { ...stubHde(), countInWorkDetailed: async () => { const e = new Error("HTTP 500"); e.code = "http"; throw e; } };
   await request(makeApp(db, stubEngine(), brokenHde)).get("/panel/load").set("X-Plugin-Secret", SECRET).expect(502);
 });
+
+test("panel/settings: schedule сохраняется (объект и JSON-строкой), отдаётся в state", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const sched = { enabled: true, tz: "UTC", days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" };
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ schedule: sched }).expect(200);
+  assert.deepEqual(res.body.settings.schedule, sched);
+  // JSON-строкой (form-encoding прокси HDE ломает вложенные объекты)
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .type("form").send("schedule=" + encodeURIComponent(JSON.stringify({ ...sched, enabled: false }))).expect(200);
+  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(st.body.settings.schedule.enabled, false); // выключенный конфиг сохранён — форма панели не теряется
+});
+
+test("panel/settings: мусор в schedule → 400, ничего не записано", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const base = { enabled: true, tz: "UTC", days: [1], start: "09:00", end: "18:00" };
+  for (const bad of [
+    "не-json",
+    { ...base, days: [] },                       // пустые дни
+    { ...base, days: [0, 8] },                   // дни вне 1..7
+    { ...base, days: [1, 1] },                   // дубли
+    { ...base, start: "9:00" },                  // не HH:MM
+    { ...base, start: "18:00", end: "09:00" },   // ночное окно запрещено
+    { ...base, tz: "Mars/Olympus" },             // несуществующая зона
+  ]) {
+    await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+      .send({ schedule: bad }).expect(400);
+  }
+  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(st.body.settings.schedule, null);
+});
+
+test("panel/state: withinSchedule — true без расписания, false вне окна", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  let st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(st.body.withinSchedule, true); // расписания нет → 24/7
+  // now=1000 → чт 00:16 UTC → окно 09:00–18:00 закрыто
+  setSetting(db, "schedule", JSON.stringify({ enabled: true, tz: "UTC", days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" }));
+  st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(st.body.withinSchedule, false);
+});
