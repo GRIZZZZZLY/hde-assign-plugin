@@ -266,3 +266,59 @@ test("лимит + least_loaded: фильтр до выбора", async () => {
   await e.idle();
   assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]); // 2 наименее нагружен и под лимитом
 });
+
+test("расписание: вне окна вебхук пропускается молча — HDE не тронут, журнал пуст", async () => {
+  const db = openDb(":memory:");
+  // now=1000 → чт 00:16 UTC; окно пн–пт 09:00–18:00 закрыто (день рабочий, время ночное)
+  setSetting(db, "schedule", JSON.stringify({ enabled: true, tz: "UTC", days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" }));
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.getTicket, 0);
+  assert.equal(recentResults(db, 1).length, 0);
+  assert.equal(queueList(db).length, 0); // накопления нет — строго по расписанию
+});
+
+test("расписание: в окне работает как обычно", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "schedule", JSON.stringify({ enabled: true, tz: "UTC", days: [4], start: "00:00", end: "23:59" }));
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(recentResults(db, 1)[0].result, "assigned");
+});
+
+test("расписание: битый JSON в настройке → работа 24/7", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "schedule", "мусор{");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(recentResults(db, 1)[0].result, "assigned");
+});
+
+test("расписание: enabled=0 главнее открытого окна", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "enabled", "0");
+  setSetting(db, "schedule", JSON.stringify({ enabled: true, tz: "UTC", days: [4], start: "00:00", end: "23:59" }));
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.getTicket, 0);
+  assert.equal(recentResults(db, 1).length, 0);
+});
+
+test("расписание: вне окна разбор очереди не зовёт HDE, очередь не трогается", async () => {
+  const db = openDb(":memory:");
+  queuePush(db, "10", 900);
+  setSetting(db, "schedule", JSON.stringify({ enabled: true, tz: "UTC", days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" }));
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  await e.runQueueNow();
+  assert.equal(hde.calls.listSupportStaff, 0);
+  assert.equal(queueList(db).length, 1);
+});

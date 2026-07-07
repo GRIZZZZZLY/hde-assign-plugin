@@ -3,6 +3,7 @@ import {
   logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, logError,
 } from "./db.js";
 import { pickRoundRobin, pickLeastLoaded } from "./picker.js";
+import { parseSchedule, withinSchedule } from "./schedule.js";
 
 // Вся обработка — последовательная цепочка promise'ов: одновременные вебхуки не
 // гоняются за одним кандидатом. Persist-first: submit пишет задачу в SQLite синхронно
@@ -17,6 +18,12 @@ export function createEngine({
   let queueTimer = null;
   let intervalMs = baseIntervalMs;
 
+  // Окно расписания читается из настроек при каждой проверке — правка в панели
+  // действует сразу, без рестарта (симметрично проверке enabled).
+  function inWindow() {
+    return withinSchedule(parseSchedule(getSetting(db, "schedule", null)), now());
+  }
+
   function submit(ticketId) {
     const taskId = addTask(db, ticketId, now());
     chain = chain.then(() => processTask(taskId, ticketId)).catch(() => {});
@@ -30,6 +37,9 @@ export function createEngine({
       } else if (getSetting(db, "enabled", "1") !== "1") {
         // Распределение выключено, а правило в HDE продолжает слать вебхуки —
         // пропускаем молча, иначе журнал засоряется записями «скип: выключено».
+      } else if (!inWindow()) {
+        // Вне окна расписания — молчаливый пропуск по той же причине: ночные
+        // вебхуки не должны засорять журнал. Накопления в очередь нет (спека).
       } else {
         await tryAssign(ticketId, { fromQueue: false });
       }
@@ -126,7 +136,7 @@ export function createEngine({
     try {
       const items = queueList(db);
       if (!items.length) { intervalMs = baseIntervalMs; return; } // пустая очередь = следующая эскалация не должна ждать старый backoff
-      if (getSetting(db, "enabled", "1") !== "1") { scheduleQueue(); return; } // выключатель распределения гасит и разбор очереди — аварийный тормоз
+      if (getSetting(db, "enabled", "1") !== "1" || !inWindow()) { scheduleQueue(); return; } // выключатель/расписание гасят разбор очереди — ни одного вызова HDE
       const staff = await hde.listSupportStaff();
       const online = staff.filter((s) => s.online);
       if (online.length) {
