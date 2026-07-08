@@ -29,6 +29,13 @@ const hde = createHde({
   inWorkStatuses: process.env.HDE_IN_WORK_STATUSES,
   closedStatuses: process.env.HDE_CLOSED_STATUSES,
   staffGroups: process.env.HDE_STAFF_GROUPS || "2",
+  // Бюджеты вызовов HDE — env переопределяет безопасный дефолт (30/1000).
+  // Потолок самого HDE — 300/мин; ставить perMin выше 300 бессмысленно (пойдут 429 → cooldown).
+  perMin: Number(process.env.HDE_BUDGET_PER_MIN) || undefined,
+  perDay: Number(process.env.HDE_BUDGET_PER_DAY) || undefined,
+  // TTL кэша подсчёта нагрузки (сек). 0/не задано → выкл. Гасит всплеск вызовов
+  // countInWork при буре вебхуков во время инцидента. Ставить << дедуп-окна (600 сек).
+  countCacheSec: Number(process.env.HDE_COUNT_CACHE_SEC) || undefined,
   getFilters: () => ({
     excludeSet: new Set(getListSetting(db, "exclude_users").map((u) => u.id)),
     pilotSet: new Set(getListSetting(db, "pilot_users").map((u) => u.id)),

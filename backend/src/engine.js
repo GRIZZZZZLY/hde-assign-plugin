@@ -113,6 +113,9 @@ export function createEngine({
       ? pickLeastLoaded(candidates, counts, lastMap)
       : pickRoundRobin(candidates, lastMap);
     await assignWithRetry(ticketId, picked.id);
+    // Отражаем назначение в кэше нагрузки hde (если включён TTL): следующий тикет
+    // в окне кэша увидит +1 у этого оператора и уйдёт другому. No-op без кэша.
+    hde.bumpInWork?.(picked.id);
     touchOperator(db, picked.id, picked.name, now());
     logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned" }, now());
     queueRemove(db, ticketId);

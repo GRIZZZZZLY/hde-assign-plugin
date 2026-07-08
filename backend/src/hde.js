@@ -14,6 +14,7 @@ export function createHde({
   staffGroups = "2", excludeUsers = "", pilotUsers = "", getFilters = null,
   now = () => Math.floor(Date.now() / 1000),
   perMin = 30, perDay = 1000, cooldownSec = 300,
+  countCacheSec = 0,
 }) {
   // excludeUsers приходит csv-строкой (env) — сервисные учётки HDE (боты,
   // миграционные), которых нельзя показывать как кандидатов на назначение.
@@ -53,6 +54,13 @@ export function createHde({
   let dayStart = now(), dayCount = 0, cooldownUntil = 0, lastOkTs = 0, lastError = null;
   let rateRemaining = null; // последний увиденный X-Rate-Limit-Remaining (спайк: 279–284 при лимите 300/мин)
   const counters = { ticket: 0, staff: 0, load: 0, assign: 0, denied: 0 };
+  // Кэш подсчёта нагрузки: при всплеске вебхуков (инцидент) каждый тикет иначе гонит
+  // полную пагинацию /tickets/ и жжёт минутный бюджет. countCacheSec>0 → результат
+  // countInWork переиспользуется в окне TTL (0 вызовов HDE). Не фон — только реакция
+  // на событие. Ключ — departmentCsv (смена пула в панели инвалидирует). Назначения
+  // отражаются оптимистично через bumpInWork, иначе least_loaded сложит все тикеты
+  // окна одному «наименее загруженному» (регресс справедливости Варианта 2).
+  let countCache = null; // { key, ts, counts, statusesUsed }
 
   // Общий пруннинг скользящего окна: нужен и budgetCheck (перед решением «пускать ли
   // вызов»), и snapshot() (иначе на панели «зависает» 30/30, если вызовов давно не было).
@@ -131,6 +139,10 @@ export function createHde({
   // HDE_IN_WORK_STATUSES (lastError уже записан внутри call()).
   async function countInWorkDetailed() {
     const { departmentCsv } = resolveFilters();
+    if (countCacheSec > 0 && countCache && countCache.key === departmentCsv
+        && now() - countCache.ts < countCacheSec) {
+      return { counts: countCache.counts, statusesUsed: countCache.statusesUsed, cached: true };
+    }
     let statusCsv = inWorkStatuses;
     try {
       const open = (await fetchStatuses()).filter((s) => !s.closed).map((s) => s.id);
@@ -148,7 +160,11 @@ export function createHde({
       const p = json.pagination || {};
       if (!p.total_pages || p.current_page >= p.total_pages) break;
     }
-    return { counts, statusesUsed: statusCsv.split(",") };
+    const statusesUsed = statusCsv.split(",");
+    // Кладём в кэш только при включённом TTL и полностью успешном обходе (budget/429
+    // до этой точки бросают исключение — частичный/битый результат в кэш не попадёт).
+    if (countCacheSec > 0) countCache = { key: departmentCsv, ts: now(), counts, statusesUsed };
+    return { counts, statusesUsed };
   }
 
   return {
@@ -196,6 +212,14 @@ export function createHde({
     // Для GET /panel/load: counts + какие статусы реально участвовали в подсчёте.
     // Отдельный метод, чтобы не менять сигнатуру countInWork (от неё зависит engine.js).
     countInWorkDetailed,
+    // Оптимистичный инкремент нагрузки в кэше после успешного назначения: держит
+    // ротацию least_loaded в окне TTL. No-op при холодном/выключенном кэше.
+    bumpInWork(userId) {
+      if (countCache) {
+        const id = String(userId);
+        countCache.counts[id] = (countCache.counts[id] || 0) + 1;
+      }
+    },
     async assignTicket(ticketId, userId) {
       await call("assign", `/tickets/${encodeURIComponent(ticketId)}`, {
         method: "PUT",
@@ -241,6 +265,9 @@ export function parseStaff(json, { departmentId, excludeSet }) {
       id: String(u.id),
       name: `${u.name || ""} ${u.lastname || ""}`.trim(),
       online: u.user_status === "online",
+      // Сырой user_status для панели: online | on-hold («В ожидании») | offline.
+      // Движок продолжает смотреть только на online — «в ожидании» не кандидат.
+      status: u.user_status || "offline",
       department: (Array.isArray(u.department) ? u.department : []).map(String),
     }));
 }

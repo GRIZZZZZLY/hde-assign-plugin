@@ -5,12 +5,13 @@ import { createEngine } from "../src/engine.js";
 
 // Мок hde: программируемые ответы, счётчик вызовов.
 function mockHde({ ticketOwner = null, staff = [], counts = {}, assignError = null } = {}) {
-  const calls = { getTicket: 0, listSupportStaff: 0, countInWork: 0, assignTicket: [] };
+  const calls = { getTicket: 0, listSupportStaff: 0, countInWork: 0, assignTicket: [], bumpInWork: [] };
   return {
     calls,
     async getTicket(id) { calls.getTicket++; return { id: String(id), ownerId: typeof ticketOwner === "function" ? ticketOwner(id) : ticketOwner }; },
     async listSupportStaff() { calls.listSupportStaff++; return staff; },
     async countInWork() { calls.countInWork++; return counts; },
+    bumpInWork(uid) { calls.bumpInWork.push(String(uid)); },
     async assignTicket(tid, uid) {
       if (assignError) { const e = new Error(assignError.msg); e.code = assignError.code; throw e; }
       calls.assignTicket.push([String(tid), String(uid)]);
@@ -55,6 +56,15 @@ test("least_loaded: берёт наименее нагруженного", async
   await e.idle();
   assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]);
   assert.equal(hde.calls.countInWork, 1);
+});
+
+test("после назначения зовётся hde.bumpInWork(picked) — кэш нагрузки видит +1", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.bumpInWork, ["1"]); // тот же оператор, что и в assignTicket
 });
 
 test("skipped_has_owner: исполнитель уже стоит", async () => {

@@ -54,11 +54,13 @@ test("listSupportStaff: маппинг онлайн-статуса и имени
   const f = fakeFetch([{ status: 200, body: { data: [
     { id: 1, name: "Анна", lastname: "Иванова", status: "active", user_status: "online", group: { type: "staff" }, department: [1, 2] },
     { id: 2, name: "Борис", lastname: "Петров", status: "active", user_status: "offline", group: { type: "staff" }, department: [1] },
+    { id: 3, name: "Вера", lastname: "Пауза", status: "active", user_status: "on-hold", group: { type: "staff" }, department: [1] },
   ] } }]);
   const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
   assert.deepEqual(await hde.listSupportStaff(), [
-    { id: "1", name: "Анна Иванова", online: true, department: ["1", "2"] },
-    { id: "2", name: "Борис Петров", online: false, department: ["1"] },
+    { id: "1", name: "Анна Иванова", online: true, status: "online", department: ["1", "2"] },
+    { id: "2", name: "Борис Петров", online: false, status: "offline", department: ["1"] },
+    { id: "3", name: "Вера Пауза", online: false, status: "on-hold", department: ["1"] },
   ]);
   assert.ok(f.calls[0].url.includes("/users/?group_list=2"));
 });
@@ -71,7 +73,7 @@ test("listSupportStaff: фильтрует не-staff и неактивных у
     { id: 4, name: "Живой", lastname: "Сотрудник", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
   ] } }]);
   const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
-  assert.deepEqual(await hde.listSupportStaff(), [{ id: "4", name: "Живой Сотрудник", online: true, department: ["1"] }]);
+  assert.deepEqual(await hde.listSupportStaff(), [{ id: "4", name: "Живой Сотрудник", online: true, status: "online", department: ["1"] }]);
 });
 
 test("listSupportStaff: несколько департаментов через запятую (HDE_DEPARTMENT_ID csv)", async () => {
@@ -82,8 +84,8 @@ test("listSupportStaff: несколько департаментов через
   ] } }]);
   const hde = createHde({ ...base, departmentId: "1, 3", fetchImpl: f, now: () => 1000 });
   assert.deepEqual(await hde.listSupportStaff(), [
-    { id: "1", name: "Первая Линия", online: true, department: ["1"] },
-    { id: "2", name: "Только Оборудование", online: true, department: ["3"] },
+    { id: "1", name: "Первая Линия", online: true, status: "online", department: ["1"] },
+    { id: "2", name: "Только Оборудование", online: true, status: "online", department: ["3"] },
   ]);
 });
 
@@ -93,7 +95,7 @@ test("listSupportStaff: исключает служебные учётки из 
     { id: 5, name: "Настоящий", lastname: "Сотрудник", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
   ] } }]);
   const hde = createHde({ ...base, excludeUsers: "49447,999,36389", fetchImpl: f, now: () => 1000 });
-  assert.deepEqual(await hde.listSupportStaff(), [{ id: "5", name: "Настоящий Сотрудник", online: true, department: ["1"] }]);
+  assert.deepEqual(await hde.listSupportStaff(), [{ id: "5", name: "Настоящий Сотрудник", online: true, status: "online", department: ["1"] }]);
 });
 
 test("listSupportStaff: пилотный режим — только перечисленные сотрудники (тихая обкатка в проде)", async () => {
@@ -103,7 +105,7 @@ test("listSupportStaff: пилотный режим — только переч�
     { id: 3, name: "Валерий", lastname: "Сидоров", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
   ] } }]);
   const hde = createHde({ ...base, pilotUsers: "2", fetchImpl: f, now: () => 1000 });
-  assert.deepEqual(await hde.listSupportStaff(), [{ id: "2", name: "Борис Петров", online: true, department: ["1"] }]);
+  assert.deepEqual(await hde.listSupportStaff(), [{ id: "2", name: "Борис Петров", online: true, status: "online", department: ["1"] }]);
 });
 
 test("listSupportStaff: пилотный режим пустой — все сотрудники (регрессия)", async () => {
@@ -114,9 +116,9 @@ test("listSupportStaff: пилотный режим пустой — все со
   ] } }]);
   const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
   assert.deepEqual(await hde.listSupportStaff(), [
-    { id: "1", name: "Анна Иванова", online: true, department: ["1"] },
-    { id: "2", name: "Борис Петров", online: true, department: ["1"] },
-    { id: "3", name: "Валерий Сидоров", online: true, department: ["1"] },
+    { id: "1", name: "Анна Иванова", online: true, status: "online", department: ["1"] },
+    { id: "2", name: "Борис Петров", online: true, status: "online", department: ["1"] },
+    { id: "3", name: "Валерий Сидоров", online: true, status: "online", department: ["1"] },
   ]);
 });
 
@@ -127,7 +129,7 @@ test("listSupportStaff: пилотный режим комбинируется �
     { id: 3, name: "Валерий", lastname: "Сидоров", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
   ] } }]);
   const hde = createHde({ ...base, pilotUsers: "2,3", excludeUsers: "3", fetchImpl: f, now: () => 1000 });
-  assert.deepEqual(await hde.listSupportStaff(), [{ id: "2", name: "Борис Петров", online: true, department: ["1"] }]);
+  assert.deepEqual(await hde.listSupportStaff(), [{ id: "2", name: "Борис Петров", online: true, status: "online", department: ["1"] }]);
 });
 
 test("listSupportStaff: ходит по страницам, собирает сотрудников со всех страниц", async () => {
@@ -141,8 +143,8 @@ test("listSupportStaff: ходит по страницам, собирает с�
   ]);
   const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
   assert.deepEqual(await hde.listSupportStaff(), [
-    { id: "1", name: "Анна Иванова", online: true, department: ["1"] },
-    { id: "2", name: "Борис Петров", online: false, department: ["1"] },
+    { id: "1", name: "Анна Иванова", online: true, status: "online", department: ["1"] },
+    { id: "2", name: "Борис Петров", online: false, status: "offline", department: ["1"] },
   ]);
   assert.equal(f.calls.length, 2);
 });
@@ -430,4 +432,78 @@ test("countInWorkDetailed: counts + statusesUsed", async () => {
   ]);
   const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
   assert.deepEqual(await hde.countInWorkDetailed(), { counts: { 2: 1 }, statusesUsed: ["open"] });
+});
+
+test("countInWork: без countCacheSec (дефолт) кэш выключен — каждый вызов свежий", async () => {
+  const f = fakeFetch([
+    { status: 200, body: { data: [{ id: "open" }] } }, { status: 200, body: { data: { 10: { owner_id: 2 } } } },
+    { status: 200, body: { data: [{ id: "open" }] } }, { status: 200, body: { data: { 10: { owner_id: 2 } } } },
+  ]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  await hde.countInWork();
+  await hde.countInWork();
+  assert.equal(f.calls.length, 4); // 2 вызова × (статусы + тикеты), кэша нет
+});
+
+test("countInWork: кэш в окне TTL не делает повторных вызовов HDE", async () => {
+  const f = fakeFetch([
+    { status: 200, body: { data: [{ id: "open" }] } },
+    { status: 200, body: { data: { 10: { owner_id: 2 } } } },
+  ]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000, countCacheSec: 30 });
+  assert.deepEqual(await hde.countInWork(), { 2: 1 });
+  assert.deepEqual(await hde.countInWork(), { 2: 1 }); // из кэша
+  assert.equal(f.calls.length, 2); // второй проход HDE не дёрнул
+});
+
+test("countInWork: по истечении TTL — свежий обход", async () => {
+  let t = 1000;
+  const f = fakeFetch([
+    { status: 200, body: { data: [{ id: "open" }] } }, { status: 200, body: { data: { 10: { owner_id: 2 } } } },
+    { status: 200, body: { data: [{ id: "open" }] } }, { status: 200, body: { data: { 11: { owner_id: 3 } } } },
+  ]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => t, countCacheSec: 30 });
+  assert.deepEqual(await hde.countInWork(), { 2: 1 });
+  t += 31; // окно истекло
+  assert.deepEqual(await hde.countInWork(), { 3: 1 });
+  assert.equal(f.calls.length, 4);
+});
+
+test("bumpInWork: инкремент отражается в кэшированном countInWork (ротация least_loaded)", async () => {
+  const f = fakeFetch([
+    { status: 200, body: { data: [{ id: "open" }] } },
+    { status: 200, body: { data: { 10: { owner_id: 2 } } } },
+  ]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000, countCacheSec: 30 });
+  assert.deepEqual(await hde.countInWork(), { 2: 1 });
+  hde.bumpInWork(2);
+  hde.bumpInWork(5);
+  assert.deepEqual(await hde.countInWork(), { 2: 2, 5: 1 }); // из кэша, с инкрементами
+  assert.equal(f.calls.length, 2);
+});
+
+test("bumpInWork: no-op при холодном кэше (не роняет)", () => {
+  const hde = createHde({ ...base, fetchImpl: fakeFetch([]), now: () => 1000, countCacheSec: 30 });
+  assert.doesNotThrow(() => hde.bumpInWork(7)); // кэш ещё не заполнен
+});
+
+test("countInWork: смена пула департаментов инвалидирует кэш", async () => {
+  let dept = "1";
+  const f = fakeFetch([
+    { status: 200, body: { data: [{ id: "open" }] } }, { status: 200, body: { data: { 10: { owner_id: 2 } } } },
+    { status: 200, body: { data: [{ id: "open" }] } }, { status: 200, body: { data: { 11: { owner_id: 3 } } } },
+  ]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000, countCacheSec: 30,
+    getFilters: () => ({ excludeSet: new Set(), pilotSet: new Set(), departmentCsv: dept }) });
+  assert.deepEqual(await hde.countInWork(), { 2: 1 });
+  dept = "2"; // ключ кэша сменился
+  assert.deepEqual(await hde.countInWork(), { 3: 1 });
+  assert.equal(f.calls.length, 4);
+});
+
+test("countInWork: при budget-отказе кэш не заполняется (частичный результат не кэшируется)", async () => {
+  const f = fakeFetch([]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000, countCacheSec: 30, perMin: 0 });
+  await assert.rejects(() => hde.countInWork(), (e) => e.code === "budget");
+  assert.equal(f.calls.length, 0); // budget срубил до fetch, в кэш ничего не легло
 });
