@@ -8,6 +8,8 @@ import { parseSchedule, withinSchedule } from "./schedule.js";
 
 // Начало окна дневного счётчика Варианта 3. windowSec>0 → скользящее окно;
 // 0 → полночь текущего дня по МСК (не зависит от TZ процесса сервера).
+// Держать согласованным с SCHEDULE_TZ ("Europe/Moscow") в schedule.js: обе точки
+// подразумевают МСК/UTC+3. Если РФ вернёт переход на летнее время — править обе.
 const MSK_OFFSET_SEC = 3 * 3600; // МСК = UTC+3, без перехода на летнее время
 function windowStartTs(nowSec, windowSec) {
   if (windowSec > 0) return nowSec - windowSec;
