@@ -4,7 +4,7 @@ import {
   getSetting, setSetting, getListSetting, queueList, recentResults, recentErrors,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
-import { parseSchedule, withinSchedule } from "./schedule.js";
+import { parseSchedule, withinSchedule, SCHEDULE_TZ } from "./schedule.js";
 
 // Список кандидатов из панели: массив {id, name}. id — строка цифр (как ticket_id),
 // name обрезается до 100 симв. null = невалидный ввод, вызывающий отвечает 400.
@@ -41,9 +41,7 @@ function normalizeSchedule(v) {
   const hhmm = /^([01]\d|2[0-3]):[0-5]\d$/;
   const start = String(v.start ?? ""), end = String(v.end ?? "");
   if (!hhmm.test(start) || !hhmm.test(end) || start >= end) return null;
-  const tz = String(v.tz ?? "");
-  try { new Intl.DateTimeFormat("ru", { timeZone: tz }); } catch { return null; }
-  return { enabled, tz, days: days.slice().sort((a, b) => a - b), start, end };
+  return { enabled, tz: SCHEDULE_TZ, days: days.slice().sort((a, b) => a - b), start, end };
 }
 
 export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {

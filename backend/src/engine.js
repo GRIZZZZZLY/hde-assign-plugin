@@ -7,12 +7,12 @@ import { pickRoundRobin, pickLeastLoaded, pickFairDaily } from "./picker.js";
 import { parseSchedule, withinSchedule } from "./schedule.js";
 
 // Начало окна дневного счётчика Варианта 3. windowSec>0 → скользящее окно;
-// 0 → полночь текущего дня в локальном времени сервера.
+// 0 → полночь текущего дня по МСК (не зависит от TZ процесса сервера).
+const MSK_OFFSET_SEC = 3 * 3600; // МСК = UTC+3, без перехода на летнее время
 function windowStartTs(nowSec, windowSec) {
   if (windowSec > 0) return nowSec - windowSec;
-  const d = new Date(nowSec * 1000);
-  d.setHours(0, 0, 0, 0);
-  return Math.floor(d.getTime() / 1000);
+  // Полночь текущих суток по МСК: сдвигаем в МСК, режем до суток, сдвигаем обратно.
+  return Math.floor((nowSec + MSK_OFFSET_SEC) / 86400) * 86400 - MSK_OFFSET_SEC;
 }
 
 // Вся обработка — последовательная цепочка promise'ов: одновременные вебхуки не

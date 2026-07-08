@@ -83,8 +83,6 @@
   #asg-root input:focus { border-color: var(--asg-accent); outline: none; box-shadow: 0 0 0 3px rgba(0,165,181,.15); }
   #asg-limit { width: 76px; }
   .asg-limit-row { margin-top: 16px; }
-  .asg-tz-row { flex-wrap: nowrap; }
-  #asg-sched-tz { flex: 1; min-width: 0; }
 
   /* ——— Сегмент-контрол ——— */
   .asg-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: #eef1f3; border-radius: var(--asg-radius-sm); }
@@ -306,8 +304,7 @@
             <div class="asg-inline"><span class="asg-label">с</span><input type="time" id="asg-sched-start"><span class="asg-label">до</span><input type="time" id="asg-sched-end"></div>
           </div>
           <div class="asg-field">
-            <span class="asg-flabel">Часовой пояс</span>
-            <div class="asg-inline asg-tz-row"><input type="text" id="asg-sched-tz"><button type="button" class="asg-btn asg-btn-primary" id="asg-sched-save">Сохранить</button></div>
+            <div class="asg-inline"><button type="button" class="asg-btn asg-btn-primary" id="asg-sched-save">Сохранить</button></div>
           </div>
         </div>
         <p class="asg-hint asg-dim">Вне расписания эскалации пропускаются без назначения и без записи в журнал. Тумблер «Распределение включено» главнее: выключен — не работает ничего.</p>
@@ -969,23 +966,35 @@
     var el = $("asg-fair-max");
     if (inFlight) return;
     saveSettings({ fair_max_in_work: el.value },
-      "Лимит В3: " + (String(el.value) === "0" ? "без лимита" : el.value), [el]);
+      "Лимит В3: " + (String(el.value) === "0" ? "без лимита" : el.value), [el],
+      function () {
+        el.classList.add("asg-flash-ok");
+        setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
+      });
   });
   $("asg-fair-cooldown").addEventListener("change", function () {
     var el = $("asg-fair-cooldown");
     if (inFlight) return;
-    saveSettings({ fair_cooldown_sec: el.value }, "Пауза В3: " + el.value + "с", [el]);
+    saveSettings({ fair_cooldown_sec: el.value }, "Пауза В3: " + el.value + "с", [el],
+      function () {
+        el.classList.add("asg-flash-ok");
+        setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
+      });
   });
   $("asg-fair-window").addEventListener("change", function () {
     var el = $("asg-fair-window");
     if (inFlight) return;
     saveSettings({ fair_window_sec: el.value },
-      "Окно В3: " + (String(el.value) === "0" ? "день" : el.value + "с"), [el]);
+      "Окно В3: " + (String(el.value) === "0" ? "день" : el.value + "с"), [el],
+      function () {
+        el.classList.add("asg-flash-ok");
+        setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
+      });
   });
   // — Расписание: рендер из state, сохранение одной кнопкой (полей много,
   //   PATCH на каждое изменение спамил бы запросами и тостами) —
   var DAYS_RU = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]; // индекс i → ISO-день i+1
-  var SCHED_DEF = { enabled: false, tz: "Asia/Almaty", days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" };
+  var SCHED_DEF = { enabled: false, days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" };
   function syncSchedFields() { // поля тускнеют и не кликаются, пока расписание выключено
     var f = $("asg-sched-fields");
     if (f) f.classList.toggle("asg-off", !$("asg-sched-on").checked);
@@ -995,7 +1004,6 @@
     $("asg-sched-on").checked = !!s.enabled;
     $("asg-sched-start").value = s.start || "09:00";
     $("asg-sched-end").value = s.end || "18:00";
-    $("asg-sched-tz").value = s.tz || "Asia/Almaty";
     var box = $("asg-sched-days");
     box.innerHTML = "";
     DAYS_RU.forEach(function (name, i) {
@@ -1020,7 +1028,6 @@
     $("asg-sched-days").querySelectorAll("input:checked").forEach(function (cb) { days.push(Number(cb.value)); });
     var s = {
       enabled: $("asg-sched-on").checked,
-      tz: $("asg-sched-tz").value.trim(),
       days: days,
       start: $("asg-sched-start").value,
       end: $("asg-sched-end").value,

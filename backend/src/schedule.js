@@ -6,6 +6,8 @@
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
+export const SCHEDULE_TZ = "Europe/Moscow"; // МСК, UTC+3, без DST — единственная поддерживаемая зона
+
 export function parseSchedule(raw) {
   if (!raw) return null;
   let v;
@@ -16,9 +18,7 @@ export function parseSchedule(raw) {
   const start = String(v.start ?? ""), end = String(v.end ?? "");
   // start < end — окно через полночь не поддерживается (осознанно, см. спеку).
   if (!HHMM.test(start) || !HHMM.test(end) || start >= end) return null;
-  const tz = String(v.tz ?? "");
-  try { new Intl.DateTimeFormat("ru", { timeZone: tz }); } catch { return null; }
-  return { tz, days, start, end };
+  return { tz: SCHEDULE_TZ, days, start, end };
 }
 
 // День недели и «HH:MM» вычисляются в зоне расписания через Intl — TZ сервера
