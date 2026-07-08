@@ -109,6 +109,16 @@ export function handledRecently(db, ticketId, sinceTs) {
   return !!db.prepare("SELECT 1 FROM assignments WHERE ticket_id = ? AND ts >= ? AND result IN ('assigned', 'queued') LIMIT 1").get(String(ticketId), sinceTs);
 }
 
+// Вариант 3: число назначений (assigned) с ts >= sinceTs, по операторам.
+// Только локальный SELECT — HDE не трогаем. Окно ≤ суток << ретенции (7 дней).
+export function assignedCountsSince(db, sinceTs) {
+  const m = {};
+  for (const r of db.prepare(
+    "SELECT user_id, COUNT(*) c FROM assignments WHERE result = 'assigned' AND ts >= ? GROUP BY user_id"
+  ).all(sinceTs)) m[r.user_id] = r.c;
+  return m;
+}
+
 export function queuePush(db, ticketId, ts) {
   db.prepare("INSERT OR IGNORE INTO queue(ticket_id, enqueued_ts) VALUES(?, ?)").run(String(ticketId), ts);
 }

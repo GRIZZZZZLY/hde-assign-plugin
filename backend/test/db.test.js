@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   openDb, getSetting, setSetting, addTask, pendingTasks, finishTask,
-  touchOperator, lastAssignedMap, logResult, recentResults, handledRecently,
+  touchOperator, lastAssignedMap, logResult, recentResults, handledRecently, assignedCountsSince,
   queuePush, queueList, queueRemove, queueInc, inQueue, logError, recentErrors,
   getListSetting, seedListSetting, pruneOld,
 } from "../src/db.js";
@@ -123,4 +123,14 @@ test("recentResults: дефолтный лимит покрывает свыше
   const db = openDb(":memory:");
   for (let i = 0; i < 60; i++) logResult(db, { ticketId: String(i), result: "assigned" }, 100 + i);
   assert.equal(recentResults(db).length, 60); // дефолт ≥ 500, а не 50
+});
+
+test("assignedCountsSince: считает только assigned в окне, группирует по user", () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "1", userId: "7", result: "assigned" }, 100);
+  logResult(db, { ticketId: "2", userId: "7", result: "assigned" }, 200);
+  logResult(db, { ticketId: "3", userId: "8", result: "assigned" }, 150);
+  logResult(db, { ticketId: "4", userId: "7", result: "queued" }, 250);   // не assigned — игнор
+  logResult(db, { ticketId: "5", userId: "9", result: "assigned" }, 50);  // до окна — игнор
+  assert.deepEqual(assignedCountsSince(db, 100), { "7": 2, "8": 1 });
 });
