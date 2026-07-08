@@ -6,185 +6,339 @@
        (опц.)  client TICKET_URL = шаблон ссылки на тикет, {id} заменяется на номер
                (по умолчанию /ru/ticket/list/filter/id/1/ticket/{id}) -->
 <style>
-  #asg-root { font: 13px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; max-width: 980px; color: #2c3338; font-variant-numeric: tabular-nums; }
+  #asg-root {
+    /* дизайн-система (перенос из мокапа) — цвета HDE не менять */
+    --asg-accent: #00a5b5;      --asg-accent-hover: #0093a2;   --asg-accent-deep: #007985;
+    --asg-accent-tint: rgba(0,165,181,.10);
+    --asg-success: #2eae4e;     --asg-success-text: #1f7a38;   --asg-success-tint: #eaf7ee;
+    --asg-warn: #e6a23c;        --asg-warn-text: #8a5a14;      --asg-warn-tint: #fdf3e3;
+    --asg-danger: #f56c6c;      --asg-danger-deep: #c0392b;    --asg-danger-tint: #fdeeee;
+    --asg-text: #2c3338;        --asg-muted: #6a757b;          --asg-faint: #b6c0c6;
+    --asg-border: #e4e9ec;      --asg-border-strong: #d5dce0;  --asg-row-line: #f0f3f5;
+    --asg-bg: #f0f3f5;          --asg-card: #ffffff;           --asg-thead: #fafbfc;
+    --asg-radius: 10px;         --asg-radius-sm: 8px;          --asg-pill: 999px;
+    --asg-shadow: 0 1px 2px rgba(16,32,39,.05), 0 2px 8px rgba(16,32,39,.06);
+    --asg-dur: 180ms;
+    background: var(--asg-bg);
+    font: 13px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--asg-text);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
   #asg-root * { box-sizing: border-box; }
-  .asg-card { background: #fff; border: 1px solid #e4e9ec; border-radius: 10px; padding: 14px 18px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(16, 40, 48, .04); }
+  #asg-root a { color: var(--asg-accent); text-decoration: none; }
+  #asg-root a:hover { color: var(--asg-accent-hover); text-decoration: underline; }
+
+  /* ——— Шапка (sticky, во всю ширину) ——— */
+  .asg-topbar { position: sticky; top: 0; z-index: 20; background: var(--asg-card); border-bottom: 1px solid var(--asg-border); box-shadow: 0 1px 2px rgba(16,32,39,.04); }
+  .asg-topbar-inner { padding: 14px 20px 12px; display: flex; flex-direction: column; gap: 10px; }
   .asg-head-row { display: flex; align-items: center; gap: 12px; }
-  .asg-title { font-size: 16px; font-weight: 600; }
-  .asg-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 12px; background: #eef1f2; color: #667; }
-  .asg-dot { width: 9px; height: 9px; border-radius: 50%; background: #b6bfc4; }
-  .asg-badge.asg-ok   { background: #e7f6ec; color: #1e7e3e; } .asg-badge.asg-ok .asg-dot { background: #2eae4e; }
-  .asg-badge.asg-warn { background: #fff6e0; color: #9a6b00; } .asg-badge.asg-warn .asg-dot { background: #e6a23c; }
-  .asg-badge.asg-err  { background: #fdecec; color: #c0392b; } .asg-badge.asg-err .asg-dot { background: #f56c6c; }
-  #asg-refresh { margin-left: auto; width: 32px; height: 32px; border: 1px solid #d5dce0; border-radius: 8px; background: #fff; font-size: 16px; color: #3a4a52; cursor: pointer; }
-  #asg-refresh:hover { border-color: #00a5b5; color: #00a5b5; }
-  #asg-updated { color: #6a757b; font-size: 12px; }
-  .asg-summary { margin-top: 8px; color: #5a6a72; font-size: 12.5px; }
-  .asg-фummary b { color: #2c3338; font-weight: 600; }
-  .asg-sep { color: #c6ced2; margin: 0 7px; }
-  .asg-settings { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-  .asg-label { color: #5a6a72; }
-  .asg-seg { display: inline-flex; border: 1px solid #d5dce0; border-radius: 8px; overflow: hidden; }
-  .asg-seg button { border: 0; background: #fff; padding: 7px 14px; font: inherit; color: #3a4a52; cursor: pointer; }
-  .asg-seg button + button { border-left: 1px solid #d5dce0; }
-  .asg-seg button.active { background: #00a5b5; color: #fff; cursor: default; }
-  .asg-seg button:not(.active):hover { background: #f0f7f8; }
-  .asg-switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; margin-left: auto; }
-  .asg-switch input { display: none; }
-  .asg-slider { width: 36px; height: 20px; border-radius: 10px; background: #ccd4d8; position: relative; transition: background .15s; }
-  .asg-slider:after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
-  .asg-switch input:checked + .asg-slider { background: #00a5b5; }
+  .asg-title { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
+  .asg-spacer { flex: 1; }
+  #asg-updated { font-size: 12px; color: var(--asg-muted); }
+  #asg-updated b { font-weight: 600; color: var(--asg-text); }
+  .asg-badge { display: inline-flex; align-items: center; gap: 7px; padding: 3px 12px 3px 10px; border-radius: var(--asg-pill); font-size: 12px; font-weight: 650; background: #eef1f3; color: #667; }
+  .asg-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--asg-faint); flex: none; }
+  .asg-badge.asg-ok   { background: var(--asg-success-tint); color: var(--asg-success-text); } .asg-badge.asg-ok .asg-dot { background: var(--asg-success); }
+  .asg-badge.asg-warn { background: var(--asg-warn-tint);    color: var(--asg-warn-text); }    .asg-badge.asg-warn .asg-dot { background: var(--asg-warn); }
+  .asg-badge.asg-err  { background: var(--asg-danger-tint);  color: var(--asg-danger-deep); }  .asg-badge.asg-err .asg-dot { background: var(--asg-danger); }
+  #asg-refresh { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex: none; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-radius-sm); background: var(--asg-card); color: var(--asg-text); cursor: pointer; transition: border-color var(--asg-dur), background var(--asg-dur); }
+  #asg-refresh:hover { background: #f7f9fa; border-color: #b9c4ca; }
+  .asg-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; font-size: 12px; color: var(--asg-muted); }
+  .asg-metric { display: inline-flex; align-items: center; gap: 8px; }
+  .asg-summary b { font-weight: 600; color: var(--asg-text); }
+  .asg-sep { width: 1px; height: 14px; background: var(--asg-border); flex: none; }
+  .asg-bar { display: inline-block; width: 64px; height: 4px; border-radius: var(--asg-pill); background: var(--asg-border); overflow: hidden; vertical-align: middle; }
+  .asg-bar i { display: block; height: 100%; border-radius: var(--asg-pill); background: var(--asg-accent); }
+  .asg-bar.asg-bar-warn i { background: var(--asg-warn); }
+  .asg-bar.asg-bar-crit i { background: var(--asg-danger); }
+  #asg-updated.asg-stale { color: var(--asg-warn-text); font-weight: 600; }
+
+  /* ——— Основная сетка (прижата влево, адаптивная) ——— */
+  .asg-main { padding: 16px 20px 40px; }
+  .asg-grid { display: grid; grid-template-columns: minmax(300px, 360px) minmax(0, 1fr); gap: 16px; align-items: start; }
+  .asg-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  /* широкие экраны: ограничиваем ширину контента, но НЕ центрируем (от левой стороны) */
+  @media (min-width: 1700px) { .asg-grid { grid-template-columns: 380px minmax(0, 1200px); } }
+  /* планшет/узкое окно: одна колонка, левый блок сверху */
+  @media (max-width: 1024px) { .asg-grid { grid-template-columns: 1fr; } }
+  @media (max-width: 640px) { .asg-main { padding: 12px 12px 28px; } .asg-topbar-inner { padding: 12px 14px 10px; } }
+
+  /* ——— Карточки ——— */
+  .asg-card { background: var(--asg-card); border: 1px solid var(--asg-border); border-radius: var(--asg-radius); box-shadow: var(--asg-shadow); padding: 20px; }
+  .asg-card-title { margin: 0 0 14px; font-size: 14px; font-weight: 650; }
+  .asg-title-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .asg-hint { margin: 14px 0 0; font-size: 12px; line-height: 1.5; }
+  .asg-dim { color: var(--asg-muted); }
+
+  /* ——— Поля формы ——— */
+  .asg-field { display: flex; flex-direction: column; gap: 8px; }
+  .asg-flabel { font-size: 12px; font-weight: 600; color: var(--asg-muted); }
+  .asg-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .asg-label { font-size: 12px; color: var(--asg-muted); }
+  #asg-root input[type="number"], #asg-root input[type="time"], #asg-root input[type="text"] {
+    min-height: 32px; padding: 6px 10px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-radius-sm);
+    font: inherit; font-size: 13px; color: var(--asg-text); background: var(--asg-card); transition: border-color var(--asg-dur), box-shadow var(--asg-dur);
+  }
+  #asg-root input:focus { border-color: var(--asg-accent); outline: none; box-shadow: 0 0 0 3px rgba(0,165,181,.15); }
+  #asg-limit { width: 76px; }
+  .asg-limit-row { margin-top: 16px; }
+  .asg-tz-row { flex-wrap: nowrap; }
+  #asg-sched-tz { flex: 1; min-width: 0; }
+
+  /* ——— Сегмент-контрол ——— */
+  .asg-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: #eef1f3; border-radius: var(--asg-radius-sm); }
+  .asg-seg button { min-height: 44px; padding: 7px 10px; border: none; border-radius: 6px; background: transparent; color: var(--asg-muted); font: inherit; text-align: center; cursor: pointer; transition: background var(--asg-dur), color var(--asg-dur), box-shadow var(--asg-dur); }
+  .asg-seg-t { display: block; font-size: 13px; font-weight: 600; }
+  .asg-seg-sub { display: block; font-size: 11px; margin-top: 1px; color: #8a959b; }
+  .asg-seg button.active { background: var(--asg-accent); color: #fff; box-shadow: 0 1px 3px rgba(0,120,132,.35); cursor: default; }
+  .asg-seg button.active .asg-seg-sub { color: rgba(255,255,255,.85); }
+
+  /* ——— Тумблеры (track + knob) ——— */
+  .asg-switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+  .asg-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .asg-slider { position: relative; flex: none; width: 36px; height: 20px; border-radius: var(--asg-pill); background: var(--asg-border-strong); transition: background var(--asg-dur); }
+  .asg-slider:after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(16,32,39,.25); transition: left var(--asg-dur); }
+  .asg-switch input:checked + .asg-slider { background: var(--asg-accent); }
   .asg-switch input:checked + .asg-slider:after { left: 18px; }
-  .asg-problems { border-left: 4px solid #f56c6c; background: #fff8f8; }
-  .asg-card-title { font-weight: 600; margin-bottom: 8px; }
-  .asg-chip { display: inline-block; background: #eef1f2; border-radius: 8px; padding: 3px 10px; margin: 2px 6px 2px 0; font-size: 12.5px; color: #3a4a52; }
-  .asg-count { font-weight: 600; color: #00a5b5; }
-  #asg-journal { border-collapse: collapse; width: 100%; }
-  #asg-journal th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: #8a9499; font-weight: 600; padding: 6px 10px; border-bottom: 2px solid #e4e9ec; }
-  #asg-journal td { padding: 8px 10px; border-bottom: 1px solid #eef1f2; vertical-align: top; }
-  #asg-journal tbody tr:hover { background: #f7fafa; }
-  .asg-pill { display: inline-block; padding: 2px 9px; border-radius: 10px; font-size: 12px; font-weight: 600; white-space: nowrap; }
-  .asg-r-assigned { background: #e7f6ec; color: #1e7e3e; }
-  .asg-r-queued   { background: #fff6e0; color: #9a6b00; }
-  .asg-r-failed   { background: #fdecec; color: #c0392b; }
-  .asg-r-skip     { background: #eef1f2; color: #667; }
-  .asg-empty { color: #6a757b; text-align: center; padding: 22px 0 10px; }
-  .asg-dim { color: #6a757b; }
-  .asg-cand-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
-  .asg-chip-x { cursor: pointer; color: #6a757b; margin-left: 5px; font-weight: 600; }
-  .asg-chip-x:hover { color: #c0392b; }
-  .asg-add { width: 26px; height: 26px; border: 1px solid #d5dce0; border-radius: 8px; background: #fff; color: #3a4a52; cursor: pointer; }
-  .asg-add:hover { border-color: #00a5b5; color: #00a5b5; }
-  #asg-picker { border-top: 1px solid #eef1f2; margin-top: 10px; padding-top: 10px; }
-  .asg-pick-list { max-height: 220px; overflow-y: auto; margin: 8px 0; }
-  .asg-pick-list label { display: flex; align-items: center; gap: 7px; padding: 3px 2px; cursor: pointer; }
-  .asg-online { width: 8px; height: 8px; border-radius: 50%; background: #2eae4e; display: inline-block; }
-  .asg-offline { width: 8px; height: 8px; border-radius: 50%; background: #ccd4d8; display: inline-block; }
-  .asg-btn { border: 1px solid #d5dce0; border-radius: 8px; background: #fff; padding: 6px 14px; font: inherit; cursor: pointer; }
-  .asg-btn-primary { background: #00a5b5; border-color: #00a5b5; color: #fff; }
-  /* — отклик после нажатия: press-state, pending, спиннер, тосты — */
-  #asg-root button { transition: transform .12s ease-out; }
-  #asg-root button:active:not(:disabled) { transform: scale(.96); }
+  .asg-slider-lg { width: 44px; height: 24px; }
+  .asg-slider-lg:after { width: 20px; height: 20px; }
+  .asg-switch input:checked + .asg-slider-lg:after { left: 22px; }
+
+  /* ——— Главный тумблер (акцентный бокс) ——— */
+  .asg-main-toggle { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 14px; border-radius: var(--asg-radius-sm); background: #f4f6f8; border: 1px solid var(--asg-border); transition: background var(--asg-dur), border-color var(--asg-dur); }
+  .asg-main-toggle.asg-on { background: var(--asg-accent-tint); border-color: rgba(0,165,181,.35); }
+  .asg-main-txt { min-width: 0; }
+  .asg-main-title { display: block; font-size: 14px; font-weight: 650; }
+  .asg-main-sub { display: block; font-size: 12px; color: var(--asg-muted); margin-top: 2px; }
+
+  /* ——— Подтверждение аварийного тормоза ——— */
+  #asg-stop-confirm { display: none; margin-top: 10px; padding: 12px 14px; background: var(--asg-danger-tint); border: 1px solid rgba(245,108,108,.45); border-radius: var(--asg-radius-sm); }
+  .asg-confirm-title { font-size: 13px; font-weight: 600; color: var(--asg-danger-deep); }
+  .asg-confirm-btns { display: flex; gap: 8px; margin-top: 10px; }
+
+  /* ——— Аккордеон «Расписание» ——— */
+  details.asg-acc { padding: 0; overflow: hidden; }
+  .asg-acc > summary { list-style: none; display: flex; align-items: center; gap: 10px; width: 100%; padding: 16px 20px; cursor: pointer; }
+  .asg-acc > summary::-webkit-details-marker { display: none; }
+  .asg-acc > summary:hover { background: #f7f9fa; }
+  .asg-acc-title { font-size: 14px; font-weight: 650; }
+  .asg-acc-sub { flex: 1; min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .asg-acc-chev { flex: none; color: var(--asg-muted); transition: transform var(--asg-dur); }
+  details[open] > summary .asg-acc-chev { transform: rotate(180deg); }
+  .asg-acc-body { padding: 4px 20px 20px; border-top: 1px solid var(--asg-row-line); }
+  .asg-sched-switch { padding: 12px 0; }
+  .asg-sched-fields { display: flex; flex-direction: column; gap: 14px; transition: opacity var(--asg-dur); }
+  .asg-sched-fields.asg-off { opacity: .45; pointer-events: none; }
+  .asg-days { display: flex; flex-wrap: wrap; gap: 6px; }
+  .asg-day { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 6px 10px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-radius-sm); font-size: 12px; font-weight: 600; cursor: pointer; transition: border-color var(--asg-dur), background var(--asg-dur); }
+  .asg-day:hover { border-color: var(--asg-accent); }
+  .asg-day input { accent-color: var(--asg-accent); width: 14px; height: 14px; margin: 0; }
+
+  /* ——— Кнопки ——— */
+  .asg-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 7px 14px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-radius-sm); background: var(--asg-card); color: var(--asg-text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background var(--asg-dur), border-color var(--asg-dur); }
+  .asg-btn:hover { background: #f7f9fa; border-color: #b9c4ca; }
+  .asg-btn-primary { background: var(--asg-accent); border-color: var(--asg-accent); color: #fff; }
+  .asg-btn-primary:hover { background: var(--asg-accent-hover); border-color: var(--asg-accent-hover); }
+  .asg-btn-danger { background: var(--asg-danger-deep); border-color: var(--asg-danger-deep); color: #fff; }
+  .asg-btn-danger:hover { background: #a93226; border-color: #a93226; }
+  .asg-btn-sm { min-height: 32px; padding: 6px 12px; font-size: 12px; }
+
+  /* ——— Ростер сотрудников ——— */
+  .asg-rcard { padding: 20px 0 8px; overflow: hidden; }
+  .asg-rhead { padding: 0 20px; }
+  .asg-rhint { font-weight: 400; font-size: 12px; }
+  .asg-rload { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 20px 10px; }
+  #asg-load-info { font-size: 11px; color: var(--asg-muted); }
+  .asg-roster { max-height: min(420px, 46vh); overflow: auto; border-top: 1px solid var(--asg-row-line); }
+  .asg-ros-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px 20px; border-bottom: 1px solid var(--asg-row-line); transition: opacity var(--asg-dur), background 150ms; }
+  .asg-ros-row:last-child { border-bottom: 0; }
+  .asg-ros-row:hover { background: #fafbfc; }
+  .asg-ros-dim { opacity: .6; }
+  .asg-st-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--asg-faint); }
+  .asg-st-dot.asg-st-online { background: var(--asg-success); }
+  .asg-st-dot.asg-st-hold { background: var(--asg-warn); }
+  .asg-st-dot.asg-st-unknown { background: transparent; border: 1.5px solid var(--asg-faint); }
+  .asg-ros-status { flex: none; width: 76px; font-size: 12px; color: var(--asg-muted); }
+  .asg-ros-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .asg-ros-load { flex: none; width: 24px; text-align: right; font-size: 13px; font-weight: 650; color: var(--asg-text); }
+  .asg-ros-load.asg-ros-load-zero { color: var(--asg-faint); }
+  .asg-ros-sw { flex: none; }
+
+  /* ——— Проблемы / Очередь ——— */
+  .asg-problems { border: 1px solid rgba(245,108,108,.45); border-left: 3px solid var(--asg-danger); color: var(--asg-text); }
+  .asg-problems b { color: var(--asg-muted); font-weight: 600; }
+  .asg-queue-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .asg-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 10px; border-radius: var(--asg-radius-sm); background: #eef1f3; border: 1px solid transparent; font-size: 13px; color: var(--asg-text); }
+  .asg-chip.asg-q-warn { background: var(--asg-warn-tint); border-color: rgba(230,162,60,.45); }
+  .asg-chip.asg-q-old  { background: var(--asg-danger-tint); border-color: rgba(245,108,108,.45); }
+
+  /* ——— Журнал ——— */
+  .asg-jcard { padding: 0; overflow: hidden; }
+  .asg-jhead { display: flex; align-items: baseline; gap: 10px; padding: 18px 20px 0; }
+  .asg-jhead .asg-card-title { margin: 0; }
+  .asg-filters { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 20px 14px; }
+  .asg-filter { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 12px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-pill); background: var(--asg-card); color: var(--asg-muted); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: background var(--asg-dur), border-color var(--asg-dur), color var(--asg-dur); }
+  .asg-filter:hover { border-color: #b9c4ca; }
+  .asg-filter.active { background: var(--asg-accent-tint); border-color: rgba(0,165,181,.5); color: var(--asg-accent-deep); }
+  .asg-filter-n { font-weight: 650; color: var(--asg-faint); }
+  .asg-filter.active .asg-filter-n { color: var(--asg-accent-deep); }
+  .asg-jscroll { max-height: min(620px, 74vh); overflow: auto; border-top: 1px solid var(--asg-row-line); }
+  .asg-jtable { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .asg-jtable thead th { position: sticky; top: 0; z-index: 2; background: var(--asg-thead); text-align: left; padding: 9px 16px; font-size: 11px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; color: var(--asg-muted); border-bottom: 1px solid var(--asg-border); white-space: nowrap; }
+  .asg-jtable thead th:last-child { width: 100%; }
+  .asg-jtable td { padding: 9px 16px; border-bottom: 1px solid var(--asg-row-line); white-space: nowrap; }
+  .asg-jtable td:first-child, .asg-jtable td:nth-child(4) { color: var(--asg-muted); }
+  .asg-jtable td:nth-child(3) { font-weight: 500; }
+  .asg-jtable td:last-child { white-space: normal; color: var(--asg-muted); }
+  .asg-jtable tbody tr:nth-child(even) { background: #fbfcfd; }
+  .asg-jtable tbody tr:hover { background: #f5fafb; }
+  .asg-link { font-weight: 600; }
+  .asg-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: var(--asg-pill); font-size: 12px; font-weight: 650; white-space: nowrap; }
+  .asg-r-assigned { background: var(--asg-success-tint); color: var(--asg-success-text); }
+  .asg-r-queued   { background: var(--asg-warn-tint); color: var(--asg-warn-text); }
+  .asg-r-failed   { background: var(--asg-danger-tint); color: var(--asg-danger-deep); }
+  .asg-r-skip     { background: #eef1f3; color: #5c676d; }
+  .asg-empty { padding: 40px 20px; text-align: center; color: var(--asg-muted); border-top: 1px solid var(--asg-row-line); }
+  #asg-pager { display: none; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--asg-row-line); }
+  #asg-pager .asg-dim b { color: var(--asg-text); font-weight: 600; }
+
+  /* ——— Отклик, состояния, тосты ——— */
+  #asg-root button:focus-visible, #asg-root input:focus-visible, #asg-root summary:focus-visible, #asg-root .asg-switch:focus-within { outline: 2px solid var(--asg-accent); outline-offset: 2px; }
+  #asg-root button:active:not(:disabled) { transform: scale(.97); }
+  #asg-root button { transition: background var(--asg-dur), border-color var(--asg-dur), transform .1s ease-out; }
   #asg-root button:disabled { opacity: .5; cursor: not-allowed; }
-  #asg-root button:focus-visible, #asg-root input:focus-visible { outline: 2px solid #00a5b5; outline-offset: 2px; }
-  .asg-pending { opacity: .6; pointer-events: none; cursor: progress; }
+  .asg-pending { opacity: .55; pointer-events: none; cursor: progress; }
   .asg-spin { animation: asg-rotate .8s linear infinite; }
   @keyframes asg-rotate { to { transform: rotate(360deg); } }
-  .asg-flash-ok { animation: asg-flash .7s ease-out; }
-  @keyframes asg-flash { 0% { border-color: #2eae4e; box-shadow: 0 0 0 3px rgba(46, 174, 78, .25); } 100% { border-color: #d5dce0; box-shadow: none; } }
-  #asg-toasts { position: fixed; right: 20px; bottom: 20px; z-index: 9999; display: flex; flex-direction: column; gap: 8px; }
-  .asg-toast { padding: 10px 16px; border-radius: 8px; font: 600 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; box-shadow: 0 4px 12px rgba(16, 40, 48, .18); opacity: 0; transform: translateY(8px); transition: opacity .2s ease-out, transform .2s ease-out; }
+  .asg-flash-ok { animation: asg-flash .9s ease-out; }
+  @keyframes asg-flash { 0% { box-shadow: 0 0 0 3px rgba(46,174,78,.4); } 100% { box-shadow: 0 0 0 3px rgba(46,174,78,0); } }
+  #asg-toasts { position: fixed; right: 20px; bottom: 20px; z-index: 9999; display: flex; flex-direction: column; gap: 10px; width: 320px; }
+  .asg-toast { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--asg-radius); background: var(--asg-card); border: 1px solid var(--asg-border); box-shadow: 0 6px 24px rgba(16,32,39,.14); font-size: 13px; font-weight: 600; opacity: 0; transform: translateY(8px); transition: opacity .2s ease-out, transform .2s ease-out; }
   .asg-toast.asg-show { opacity: 1; transform: none; }
-  .asg-toast-ok  { background: #e7f6ec; color: #1e7e3e; border: 1px solid #bfe6cb; }
-  .asg-toast-err { background: #fdecec; color: #c0392b; border: 1px solid #f5c6c6; }
-  /* бюджет — мини-прогрессбары */
-  .asg-bar { display: inline-block; width: 64px; height: 6px; border-radius: 3px; background: #eef1f2; vertical-align: middle; margin: 0 6px; overflow: hidden; }
-  .asg-bar i { display: block; height: 100%; border-radius: 3px; background: #2eae4e; }
-  .asg-bar.asg-bar-warn i { background: #e6a23c; }
-  .asg-bar.asg-bar-crit i { background: #f56c6c; }
-  /* индикатор устаревших данных (локальный таймер UI, без запросов) */
-  #asg-updated.asg-stale { color: #9a6b00; font-weight: 600; }
-  /* возраст тикета в очереди */
-  .asg-chip.asg-q-warn { background: #fff6e0; color: #9a6b00; }
-  .asg-chip.asg-q-old  { background: #fdecec; color: #c0392b; }
-  /* skeleton-строки пикеров */
-  .asg-skel { height: 14px; border-radius: 4px; margin: 10px 0; background: linear-gradient(90deg, #eef1f2 25%, #f7fafa 50%, #eef1f2 75%); background-size: 200% 100%; animation: asg-shimmer 1.2s linear infinite; }
-  @keyframes asg-shimmer { to { background-position: -200% 0; } }
-  /* фильтры журнала */
-  .asg-filter { display: inline-block; border: 1px solid #d5dce0; border-radius: 12px; background: #fff; padding: 2px 10px; margin: 0 6px 8px 0; font: inherit; font-size: 12px; color: #3a4a52; cursor: pointer; }
-  .asg-filter.active { background: #00a5b5; border-color: #00a5b5; color: #fff; }
-  /* ссылки на тикеты */
-  .asg-link { color: #00a5b5; text-decoration: none; }
-  .asg-link:hover { text-decoration: underline; }
-  /* подтверждение аварийного тормоза */
-  #asg-stop-confirm { margin-top: 10px; padding: 10px 12px; border: 1px solid #f5c6c6; border-radius: 8px; background: #fff8f8; color: #c0392b; display: none; }
-  #asg-stop-confirm .asg-btn { margin-left: 8px; }
-  .asg-btn-danger { background: #c0392b; border-color: #c0392b; color: #fff; }
-  .asg-hint { margin-top: 8px; font-size: 12px; }
-  /* пагинация журнала (>10 записей) */
-  #asg-pager { margin-top: 10px; align-items: center; gap: 10px; }
-  /* чекбоксы дней недели в расписании */
-  .asg-day { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; cursor: pointer; }
+  .asg-toast-ok  { border-left: 3px solid var(--asg-success); }
+  .asg-toast-err { border-left: 3px solid var(--asg-danger); color: var(--asg-danger-deep); }
   @media (prefers-reduced-motion: reduce) {
-    #asg-root button, .asg-slider, .asg-slider:after, .asg-toast { transition: none; }
-    .asg-spin, .asg-flash-ok, .asg-skel { animation: none; }
+    #asg-root *, .asg-slider, .asg-slider:after, .asg-toast, .asg-acc-chev { transition: none !important; }
+    .asg-spin, .asg-flash-ok { animation: none !important; }
   }
 </style>
 <div id="asg-root">
-  <div class="asg-card">
-    <div class="asg-head-row">
-      <span class="asg-title">Распределение тикетов</span>
-      <span id="asg-badge" class="asg-badge" role="status" aria-live="polite"><span class="asg-dot"></span><span id="asg-badge-text">загрузка…</span></span>
-      <button id="asg-refresh" type="button" title="Обновить" aria-label="Обновить">⟳</button>
-      <span id="asg-updated"></span>
-    </div>
-    <div id="asg-summary" class="asg-summary"></div>
-  </div>
-
-  <div class="asg-card">
-    <div class="asg-settings">
-      <span class="asg-label">Режим:</span>
-      <div class="asg-seg" id="asg-seg" role="radiogroup" aria-label="Режим распределения">
-        <button type="button" role="radio" data-alg="round_robin">Вариант 1 — очередь</button>
-        <button type="button" role="radio" data-alg="least_loaded">Вариант 2 — справедливость</button>
+  <header class="asg-topbar">
+    <div class="asg-topbar-inner">
+      <div class="asg-head-row">
+        <span class="asg-title">Распределение тикетов</span>
+        <span id="asg-badge" class="asg-badge" role="status" aria-live="polite"><span class="asg-dot"></span><span id="asg-badge-text">загрузка…</span></span>
+        <span class="asg-spacer"></span>
+        <span id="asg-updated"></span>
+        <button id="asg-refresh" type="button" title="Обновить данные" aria-label="Обновить данные"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
       </div>
-      <span class="asg-label">Лимит «в работе»:</span>
-      <input type="number" id="asg-limit" min="0" max="999" style="width:64px; padding:6px 8px; border:1px solid #d5dce0; border-radius:8px; font:inherit;">
-      <span class="asg-dim">0 — без лимита</span>
-      <label class="asg-switch"><input type="checkbox" id="asg-enabled"><span class="asg-slider"></span><span>Распределение включено</span></label>
+      <div id="asg-summary" class="asg-summary"></div>
     </div>
-    <div class="asg-hint asg-dim">Вариант 1 — новые тикеты раздаются по кругу, каждому по очереди · Вариант 2 — самому свободному (у кого меньше всего «в работе»)</div>
-    <div id="asg-stop-confirm">Остановить распределение и разбор очереди?
-      <button type="button" class="asg-btn asg-btn-danger" id="asg-stop-yes">Остановить</button>
-      <button type="button" class="asg-btn" id="asg-stop-no">Отмена</button>
-    </div>
-  </div>
+  </header>
 
-  <div class="asg-card">
-    <div class="asg-card-title">Расписание <span id="asg-sched-state" class="asg-dim" style="font-weight:400; font-size:12px;"></span></div>
-    <div class="asg-settings">
-      <label class="asg-switch" style="margin-left:0"><input type="checkbox" id="asg-sched-on"><span class="asg-slider"></span><span>Работать по расписанию</span></label>
-      <span id="asg-sched-days"></span>
-      <span class="asg-label">с</span>
-      <input type="time" id="asg-sched-start" style="padding:6px 8px; border:1px solid #d5dce0; border-radius:8px; font:inherit;">
-      <span class="asg-label">до</span>
-      <input type="time" id="asg-sched-end" style="padding:6px 8px; border:1px solid #d5dce0; border-radius:8px; font:inherit;">
-      <span class="asg-label">пояс</span>
-      <input type="text" id="asg-sched-tz" style="width:130px; padding:6px 8px; border:1px solid #d5dce0; border-radius:8px; font:inherit;">
-      <button type="button" class="asg-btn asg-btn-primary" id="asg-sched-save">Сохранить</button>
-    </div>
-    <div class="asg-hint asg-dim">Вне расписания эскалации пропускаются без назначения и без записи в журнал. Тумблер «Распределение включено» главнее: выключен — не работает ничего.</div>
-  </div>
+  <main class="asg-main">
+  <div class="asg-grid">
+   <div class="asg-col asg-col-left">
 
-  <div class="asg-card">
-    <div class="asg-card-title">Сотрудники
-      <button type="button" class="asg-btn" id="asg-load-btn" style="margin-left:8px; font-size:12px; padding:4px 10px; font-weight:400;">Обновить нагрузку</button>
-      <span id="asg-load-info" class="asg-dim" style="font-weight:400; font-size:12px;"></span>
-    </div>
-    <div class="asg-cand-row"><span class="asg-label">Не назначать:</span><span id="asg-exclude-chips"></span><button type="button" class="asg-add" id="asg-add-exclude" title="Добавить">+</button></div>
-    <div class="asg-cand-row"><span class="asg-label">Назначать только:</span><span id="asg-pilot-chips"></span><button type="button" class="asg-add" id="asg-add-pilot" title="Добавить">+</button><span id="asg-pilot-hint" class="asg-dim"></span></div>
-    <div id="asg-picker" style="display:none"></div>
-  </div>
+    <section class="asg-card">
+      <div class="asg-card-title">Режим распределения</div>
+      <div class="asg-seg" id="asg-seg" role="radiogroup" aria-label="Алгоритм распределения">
+        <button type="button" role="radio" data-alg="round_robin"><span class="asg-seg-t">Вариант 1</span><span class="asg-seg-sub">по очереди</span></button>
+        <button type="button" role="radio" data-alg="least_loaded"><span class="asg-seg-t">Вариант 2</span><span class="asg-seg-sub">справедливость</span></button>
+      </div>
+      <div class="asg-inline asg-limit-row">
+        <label class="asg-flabel" for="asg-limit">Лимит «в работе»</label>
+        <input type="number" id="asg-limit" min="0" max="999">
+        <span class="asg-dim" style="font-size:12px;">0 — без лимита</span>
+      </div>
+      <label class="asg-switch asg-main-toggle" id="asg-main-toggle">
+        <input type="checkbox" id="asg-enabled">
+        <span class="asg-slider asg-slider-lg"></span>
+        <span class="asg-main-txt">
+          <span class="asg-main-title" id="asg-main-title">Распределение</span>
+          <span class="asg-main-sub" id="asg-main-sub"></span>
+        </span>
+      </label>
+      <div id="asg-stop-confirm">
+        <div class="asg-confirm-title">Остановить раздачу тикетов?</div>
+        <div class="asg-dim" style="font-size:12px;margin-top:2px;">Новые эскалации будут копиться в очереди.</div>
+        <div class="asg-confirm-btns">
+          <button type="button" class="asg-btn asg-btn-danger" id="asg-stop-yes">Остановить</button>
+          <button type="button" class="asg-btn" id="asg-stop-no">Отмена</button>
+        </div>
+      </div>
+    </section>
 
-  <div id="asg-problems" class="asg-card asg-problems" role="alert" style="display:none"></div>
+    <details class="asg-card asg-acc">
+      <summary>
+        <span class="asg-acc-title">Расписание</span>
+        <span id="asg-sched-state" class="asg-dim asg-acc-sub"></span>
+        <svg class="asg-acc-chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </summary>
+      <div class="asg-acc-body">
+        <label class="asg-switch asg-sched-switch"><input type="checkbox" id="asg-sched-on"><span class="asg-slider"></span><span style="font-size:13px;font-weight:600;">Работать по расписанию</span></label>
+        <div class="asg-sched-fields" id="asg-sched-fields">
+          <div class="asg-field">
+            <span class="asg-flabel">Дни недели</span>
+            <span id="asg-sched-days" class="asg-days"></span>
+          </div>
+          <div class="asg-field">
+            <span class="asg-flabel">Время работы</span>
+            <div class="asg-inline"><span class="asg-label">с</span><input type="time" id="asg-sched-start"><span class="asg-label">до</span><input type="time" id="asg-sched-end"></div>
+          </div>
+          <div class="asg-field">
+            <span class="asg-flabel">Часовой пояс</span>
+            <div class="asg-inline asg-tz-row"><input type="text" id="asg-sched-tz"><button type="button" class="asg-btn asg-btn-primary" id="asg-sched-save">Сохранить</button></div>
+          </div>
+        </div>
+        <p class="asg-hint asg-dim">Вне расписания эскалации пропускаются без назначения и без записи в журнал. Тумблер «Распределение включено» главнее: выключен — не работает ничего.</p>
+      </div>
+    </details>
 
-  <div id="asg-queue-card" class="asg-card" style="display:none">
-    <div class="asg-card-title">Очередь ожидания (<span id="asg-queue-n"></span>)</div>
-    <div id="asg-queue"></div>
-  </div>
+    <section class="asg-card asg-rcard">
+      <div class="asg-card-title asg-title-row asg-rhead">
+        <span>Сотрудники <span id="asg-roster-hint" class="asg-dim asg-rhint"></span></span>
+      </div>
+      <div class="asg-rload">
+        <button type="button" class="asg-btn asg-btn-sm" id="asg-load-btn">Обновить статусы и нагрузку</button>
+        <span id="asg-load-info"></span>
+      </div>
+      <div id="asg-roster" class="asg-roster" role="list" aria-label="Сотрудники пула"></div>
+    </section>
 
-  <div class="asg-card">
-    <div class="asg-card-title">Журнал назначений</div>
-    <div id="asg-filters"></div>
-    <table id="asg-journal">
-      <thead><tr>
-        <th>Время</th><th>Тикет</th><th>Кому</th><th>Алгоритм</th><th>Результат</th><th>Причина</th>
-      </tr></thead>
-      <tbody></tbody>
-    </table>
-    <div id="asg-empty" class="asg-empty" style="display:none">Журнал пуст — записи появятся после первой эскалации.</div>
-    <div id="asg-pager" role="navigation" aria-label="Пагинация журнала" style="display:none"></div>
-  </div>
+   </div><!-- /col-left -->
+
+   <div class="asg-col asg-col-right">
+
+    <section id="asg-problems" class="asg-card asg-problems" role="alert" style="display:none"></section>
+
+    <section id="asg-queue-card" class="asg-card" style="display:none">
+      <div class="asg-card-title">Очередь ожидания (<span id="asg-queue-n"></span>)</div>
+      <div id="asg-queue" class="asg-queue-chips"></div>
+    </section>
+
+    <section class="asg-card asg-jcard">
+      <div class="asg-jhead">
+        <span class="asg-card-title">Журнал назначений</span>
+        <span id="asg-jcount" class="asg-dim" style="font-size:12px;"></span>
+      </div>
+      <div id="asg-filters" class="asg-filters"></div>
+      <div id="asg-journal" class="asg-jscroll">
+        <table class="asg-jtable">
+          <thead><tr>
+            <th>Время</th><th>Тикет</th><th>Кому</th><th>Алгоритм</th><th>Результат</th><th>Причина</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div id="asg-empty" class="asg-empty" style="display:none">Журнал пуст — записи появятся после первой эскалации.</div>
+      <div id="asg-pager" role="navigation" aria-label="Пагинация журнала"></div>
+    </section>
+
+   </div><!-- /col-right -->
+  </div><!-- /grid -->
+  </main>
 </div>
 <script>
 (function () {
@@ -321,123 +475,145 @@
   var ALG_RU = { round_robin: "Вариант 1", least_loaded: "Вариант 2" };
 
   var CAND = { exclude_users: [], pilot_users: [] }; // текущие списки (последний state)
-  var CAND_RU = { exclude_users: "Не назначать", pilot_users: "Назначать только" };
 
-  // Снимок нагрузки {userId: n}. null — снимка ещё не было (бейджи не показываются).
-  // Обновляется ТОЛЬКО явными действиями (кнопка / выбор Варианта 2) — фонового опроса нет.
+  // Снимки из HDE — ТОЛЬКО по явному клику (фонового опроса нет, инвариант проекта).
+  // STAFF: /panel/staff → [{id, name, status}], null — снимка ещё не было.
+  // LOADCOUNTS: /panel/load → {userId: n}, null — снимка ещё не было.
+  var STAFF = null;
   var LOADCOUNTS = null;
-  function countBadgeEl(id) { // span «· N в работе» или null, пока снимка нет
-    if (!LOADCOUNTS) return null;
-    var cnt = document.createElement("span");
-    cnt.className = "asg-count";
-    cnt.textContent = " · " + (LOADCOUNTS[id] || 0) + " в работе";
-    return cnt;
-  }
+  var STATUS_RU = { online: "онлайн", "on-hold": "в ожидании", offline: "офлайн" };
+  var STATUS_RANK = { online: 0, "on-hold": 1, offline: 2 };
 
-  function renderCand(settings) {
-    CAND.exclude_users = settings.exclude_users || [];
-    CAND.pilot_users = settings.pilot_users || [];
-    ["exclude_users", "pilot_users"].forEach(function (key) {
-      var box = $(key === "exclude_users" ? "asg-exclude-chips" : "asg-pilot-chips");
-      box.innerHTML = "";
-      CAND[key].forEach(function (u) {
-        var chip = document.createElement("span");
-        chip.className = "asg-chip";
-        chip.appendChild(document.createTextNode(u.name || ("id " + u.id)));
-        if (key === "pilot_users") { // exclude-чипы без бейджа: исключённые не участвуют в распределении
-          var cnt = countBadgeEl(u.id);
-          if (cnt) chip.appendChild(cnt);
-        }
-        var x = document.createElement("span");
-        x.className = "asg-chip-x"; x.textContent = "×"; x.title = "Убрать";
-        x.addEventListener("click", function () {
-          if (inFlight) return;
-          chip.classList.add("asg-pending"); // чип гаснет сразу; откат сделает load()
-          removeCand(key, u.id);
-        });
-        chip.appendChild(x);
-        box.appendChild(chip);
-      });
+  // Сводный список для ростера: снимок staff + люди из настроек, которых в снимке
+  // нет (уволены/сменили группу) — иначе с них нельзя снять роль.
+  function rosterItems() {
+    var byId = {}, items = [];
+    function add(id, name, status) {
+      id = String(id);
+      if (byId[id]) return;
+      var it = { id: id, name: name || ("id " + id), status: status };
+      byId[id] = it; items.push(it);
+    }
+    (STAFF || []).forEach(function (u) { add(u.id, u.name, u.status || (u.online ? "online" : "offline")); });
+    CAND.exclude_users.forEach(function (u) { add(u.id, u.name, null); });
+    CAND.pilot_users.forEach(function (u) { add(u.id, u.name, null); });
+    var ex = {}, pi = {};
+    CAND.exclude_users.forEach(function (u) { ex[String(u.id)] = true; });
+    CAND.pilot_users.forEach(function (u) { pi[String(u.id)] = true; });
+    items.forEach(function (it) { it.role = ex[it.id] ? "exclude" : pi[it.id] ? "pilot" : "normal"; });
+    items.sort(function (a, b) { // онлайн выше, внутри статуса — по алфавиту
+      var ra = it2rank(a), rb = it2rank(b);
+      return ra !== rb ? ra - rb : a.name.localeCompare(b.name, "ru");
     });
-    $("asg-pilot-hint").textContent = CAND.pilot_users.length ? "" : "список пуст — назначаются все";
+    function it2rank(it) { return it.status != null && STATUS_RANK[it.status] != null ? STATUS_RANK[it.status] : 3; }
+    return items;
   }
 
-  function patchCand(key, list, okMsg) {
-    // Списки — JSON-строкой: form-encoding прокси HDE теряет пустой массив,
-    // без этого очистка списка не доезжает до бекенда.
-    var body = {}; body[key] = JSON.stringify(list);
-    saveSettings(body, okMsg || "Сохранено", []);
-  }
-  function removeCand(key, id) {
-    patchCand(key, CAND[key].filter(function (u) { return u.id !== id; }),
-      "Список «" + (CAND_RU[key] || key) + "» обновлён");
+  // Эффективное состояние строки: участвует ли сотрудник в распределении.
+  function isAssigned(it, pilotActive) {
+    return it.role !== "exclude" && (!pilotActive || it.role === "pilot");
   }
 
-  function openPicker(key, trigger) {
-    var box = $("asg-picker");
-    var close = wirePicker(box, trigger);
-    box.style.display = "block";
-    showSkeleton(box, 5);
-    req("GET", "/panel/staff").then(function (r) {
-      var chosen = {};
-      CAND[key].forEach(function (u) { chosen[u.id] = true; });
-      box.innerHTML = '<div class="asg-card-title">' + esc(CAND_RU[key]) + ': выбор сотрудников</div>' +
-        '<div class="asg-pick-list"></div>' +
-        '<button type="button" class="asg-btn asg-btn-primary" id="asg-pick-save">Сохранить</button> ' +
-        '<button type="button" class="asg-btn" id="asg-pick-cancel">Отмена</button>';
-      var listEl = box.querySelector(".asg-pick-list");
-      var staff = r.staff || [];
-      // Люди из списка, которых нет в свежем staff (уволены/сменили группу) —
-      // показываем тоже, иначе их нельзя снять галочкой.
-      var known = {};
-      staff.forEach(function (u) { known[u.id] = true; });
-      var extra = CAND[key].filter(function (u) { return !known[u.id]; })
-        .map(function (u) { return { id: u.id, name: u.name || ("id " + u.id), online: false }; });
-      var all = staff.concat(extra);
-      function addRow(u) {
-        var label = document.createElement("label");
-        var cb = document.createElement("input");
-        cb.type = "checkbox"; cb.value = u.id; cb.checked = !!chosen[u.id];
-        cb.setAttribute("data-name", u.name);
-        label.appendChild(cb);
-        var dot = document.createElement("span");
-        dot.className = u.online ? "asg-online" : "asg-offline";
-        label.appendChild(dot);
-        label.appendChild(document.createTextNode(" " + (u.name || ("id " + u.id)) + " "));
-        var stx = document.createElement("span"); // статус текстом — не только цветом точки
-        stx.className = "asg-dim";
-        stx.textContent = u.online ? "· онлайн" : "· офлайн";
-        label.appendChild(stx);
-        var cnt = countBadgeEl(u.id);
-        if (cnt) label.appendChild(cnt);
-        listEl.appendChild(label);
-      }
-      all.forEach(addRow);
-      box.querySelector("#asg-pick-save").addEventListener("click", function () {
-        var next = [], seen = {};
-        listEl.querySelectorAll("input:checked").forEach(function (cb) {
-          if (seen[cb.value]) return;
-          seen[cb.value] = true;
-          next.push({ id: cb.value, name: cb.getAttribute("data-name") || "" });
-        });
-        close();
-        patchCand(key, next, "Список «" + (CAND_RU[key] || key) + "» обновлён");
+  // Тумблер «назначается/выключен». Оба списка пересобираются из видимого состояния
+  // ВСЕХ строк, а не точечной правкой: пустой pilot-список у бекенда значит
+  // «назначаются все», и удаление последнего пилотного иначе молча включило бы
+  // остальных. Пересборка фиксирует состояние каждого явно. Один PATCH — атомарно;
+  // при ошибке load() внутри saveSettings откатит UI к серверному состоянию.
+  function setAssigned(item, on) {
+    var pilotActive = CAND.pilot_users.length > 0;
+    // Без снимка staff ростер видит только людей из списков: выключение последнего
+    // включённого опустошило бы pilot-список и молча включило бы НЕизвестных сотрудников.
+    if (!on && pilotActive && !STAFF &&
+        CAND.pilot_users.length === 1 && String(CAND.pilot_users[0].id) === item.id) {
+      toast("err", "Сначала нажмите «Обновить статусы и нагрузку» — без полного списка нельзя выключить последнего включённого");
+      return false;
+    }
+    var ex = [], pi = [];
+    rosterItems().forEach(function (o) {
+      var oOn = o.id === item.id ? on : isAssigned(o, pilotActive);
+      // Списки — JSON-строкой: form-encoding прокси HDE теряет пустой массив,
+      // без этого очистка списка не доезжает до бекенда.
+      if (!oOn) ex.push({ id: o.id, name: o.name });
+      else if (pilotActive) pi.push({ id: o.id, name: o.name });
+    });
+    saveSettings(
+      { exclude_users: JSON.stringify(ex), pilot_users: JSON.stringify(pi) },
+      item.name + (on ? " — назначается" : " — выключен"), []
+    );
+    return true;
+  }
+
+  function renderRoster(settings) {
+    if (settings) {
+      CAND.exclude_users = settings.exclude_users || [];
+      CAND.pilot_users = settings.pilot_users || [];
+    }
+    var pilotActive = CAND.pilot_users.length > 0;
+    var box = $("asg-roster");
+    box.innerHTML = "";
+    var items = rosterItems();
+    var nOn = items.filter(function (it) { return isAssigned(it, pilotActive); }).length;
+    $("asg-roster-hint").textContent = items.length
+      ? "· включено " + nOn + " · выключено " + (items.length - nOn)
+      : "";
+    if (!items.length) {
+      var em = document.createElement("div");
+      em.className = "asg-empty";
+      em.textContent = "Нажмите «Обновить статусы и нагрузку» — список загрузится из HDE.";
+      box.appendChild(em);
+      return;
+    }
+    items.forEach(function (it) {
+      var assigned = isAssigned(it, pilotActive);
+      var row = document.createElement("div");
+      row.className = "asg-ros-row" + (assigned ? "" : " asg-ros-dim");
+      row.setAttribute("role", "listitem");
+      var dot = document.createElement("span");
+      dot.className = "asg-st-dot" +
+        (it.status === "online" ? " asg-st-online" : it.status === "on-hold" ? " asg-st-hold" : it.status == null ? " asg-st-unknown" : "");
+      row.appendChild(dot);
+      var stx = document.createElement("span"); // статус текстом — не только цветом точки
+      stx.className = "asg-ros-status";
+      stx.textContent = it.status == null ? "—" : (STATUS_RU[it.status] || it.status);
+      row.appendChild(stx);
+      var nm = document.createElement("span");
+      nm.className = "asg-ros-name"; nm.textContent = it.name; nm.title = it.name + " · id " + it.id;
+      row.appendChild(nm);
+      var ld = document.createElement("span");
+      var cnt = LOADCOUNTS ? (LOADCOUNTS[it.id] || 0) : null;
+      ld.className = "asg-ros-load" + (cnt ? "" : " asg-ros-load-zero");
+      ld.title = "тикетов «в работе»";
+      ld.textContent = cnt == null ? "" : String(cnt);
+      row.appendChild(ld);
+      var sw = document.createElement("label");
+      sw.className = "asg-switch asg-ros-sw";
+      sw.title = assigned ? "Назначается — нажмите, чтобы выключить" : "Выключен — нажмите, чтобы включить";
+      var cb = document.createElement("input");
+      cb.type = "checkbox"; cb.checked = assigned;
+      cb.setAttribute("aria-label", "Назначать: " + it.name);
+      var sl = document.createElement("span");
+      sl.className = "asg-slider";
+      sw.appendChild(cb); sw.appendChild(sl);
+      cb.addEventListener("change", function () {
+        if (inFlight) { cb.checked = !cb.checked; return; } // идёт другое сохранение — откат
+        if (!setAssigned(it, cb.checked)) { cb.checked = !cb.checked; return; }
+        row.classList.add("asg-pending"); // строка гаснет; итог сверит load()
       });
-      box.querySelector("#asg-pick-cancel").addEventListener("click", close);
-      var firstCb = listEl.querySelector("input");
-      if (firstCb) firstCb.focus(); // фокус в список — Tab/Space работают сразу
-      load(); // бекенд подтянул имена в списки при /panel/staff — обновляем чипы
-    }).catch(function (e) {
-      var msg = e && e.message ? String(e.message) : String(e);
-      box.textContent = msg.indexOf("budget") >= 0 || msg.indexOf("503") >= 0
-        ? "лимит запросов HDE — попробуйте позже"
-        : "ошибка загрузки сотрудников: " + msg;
+      row.appendChild(sw);
+      box.appendChild(row);
     });
   }
 
   function setBadge(cls, text) {
     $("asg-badge").className = "asg-badge" + (cls ? " " + cls : "");
     $("asg-badge-text").textContent = text;
+  }
+
+  // Главный тумблер: акцентный бокс + заголовок/подпись по состоянию.
+  function setMainToggleUI(on) {
+    var box = $("asg-main-toggle"); if (box) box.classList.toggle("asg-on", !!on);
+    var t = $("asg-main-title"); if (t) t.textContent = on ? "Распределение включено" : "Распределение выключено";
+    var s = $("asg-main-sub"); if (s) s.textContent = on ? "эскалированные тикеты раздаются автоматически" : "новые эскалации копятся в очереди";
   }
 
   function fmtRel(ts) { // «5 мин назад»; полная дата — в title ячейки
@@ -470,34 +646,13 @@
   function markFresh() {
     var u = $("asg-updated");
     u.classList.remove("asg-stale");
-    u.textContent = "обновлено " + new Date().toLocaleTimeString();
+    u.innerHTML = "обновлено <b>" + esc(new Date().toLocaleTimeString()) + "</b>";
     if (staleTimer) clearTimeout(staleTimer);
     staleTimer = setTimeout(function () {
       u.classList.add("asg-stale");
-      u.textContent += " — данные могли устареть, нажмите ⟳";
+      u.innerHTML += " — данные могли устареть";
     }, 10 * 60 * 1000);
   }
-  function showSkeleton(box, n) {
-    box.innerHTML = "";
-    for (var i = 0; i < n; i++) {
-      var s = document.createElement("div");
-      s.className = "asg-skel";
-      s.style.width = (55 + (i * 17) % 35) + "%";
-      box.appendChild(s);
-    }
-  }
-  // Общее поведение пикеров: Esc закрывает, фокус возвращается на кнопку-триггер.
-  function wirePicker(box, trigger) {
-    function close() {
-      box.style.display = "none";
-      if (trigger && trigger.focus) trigger.focus();
-    }
-    box.onkeydown = function (ev) {
-      if (ev.key === "Escape" || ev.key === "Esc") { ev.stopPropagation(); close(); }
-    };
-    return close;
-  }
-
   // Фильтры журнала — чисто клиентские, повторно используют уже загруженный state.
   var LAST = null;
   var JFILTER = "all";
@@ -521,7 +676,12 @@
       var b = document.createElement("button");
       b.type = "button";
       b.className = "asg-filter" + (JFILTER === d[0] ? " active" : "");
-      b.textContent = d[1] + " " + counts[d[0]];
+      b.setAttribute("aria-pressed", JFILTER === d[0] ? "true" : "false");
+      b.appendChild(document.createTextNode(d[1] + " "));
+      var n = document.createElement("span");
+      n.className = "asg-filter-n";
+      n.textContent = counts[d[0]];
+      b.appendChild(n);
       b.addEventListener("click", function () {
         JFILTER = d[0];
         JPAGE = 1; // смена фильтра — с первой страницы
@@ -531,7 +691,7 @@
     });
   }
   // Пагинация — клиентская, поверх фильтра; пейджер виден только при >1 странице.
-  var JPAGE = 1, JPER = 10;
+  var JPAGE = 1, JPER = 15;
   function renderPager(total, pages) {
     var box = $("asg-pager");
     box.innerHTML = "";
@@ -543,7 +703,7 @@
     prev.addEventListener("click", function () { JPAGE--; renderJournal(LAST.journal); });
     var info = document.createElement("span");
     info.className = "asg-dim";
-    info.textContent = "стр. " + JPAGE + " из " + pages + " · записей: " + total;
+    info.innerHTML = "стр. <b>" + JPAGE + "</b> из " + pages + " · записей: " + total;
     var next = document.createElement("button");
     next.type = "button"; next.className = "asg-btn"; next.textContent = "Вперёд →";
     next.disabled = JPAGE >= pages;
@@ -564,12 +724,12 @@
         "<td>" + esc(r.user_name || "—") + "</td>" +
         "<td>" + esc(ALG_RU[r.algorithm] || r.algorithm || "—") + "</td>" +
         '<td><span class="asg-pill ' + cls + '">' + esc(RESULT_RU[r.result] || r.result) + "</span></td>" +
-        '<td class="asg-dim">' + esc(r.reason || "") + "</td>" +
+        "<td>" + esc(r.reason || "—") + "</td>" +
         "</tr>";
     }).join("");
     $("asg-empty").style.display = rows.length ? "none" : "block";
     $("asg-empty").textContent = journal.length
-      ? "Нет записей с выбранным фильтром."
+      ? "Нет событий с таким фильтром."
       : "Журнал пуст — записи появятся после первой эскалации.";
     renderPager(rows.length, pages);
   }
@@ -582,12 +742,13 @@
     markFresh();
 
     var p = st.problems;
-    var sep = '<span class="asg-sep">·</span>';
+    var div = '<span class="asg-sep" aria-hidden="true"></span>';
     $("asg-summary").innerHTML =
-      "Очередь: <b>" + esc(st.queue.length) + "</b>" + sep +
-      "Бюджет: <b>" + esc(p.budget.minuteWindow) + "/" + esc(p.budget.perMin) + "</b>" + bar(p.budget.minuteWindow, p.budget.perMin) + "в мин, <b>" +
-      esc(p.budget.dayCount) + "/" + esc(p.budget.perDay) + "</b>" + bar(p.budget.dayCount, p.budget.perDay) + "в сутки" + sep +
-      "Последний вызов HDE: <b>" + esc(fmtT(p.lastOkTs)) + "</b>";
+      '<span class="asg-metric">Очередь: <b>' + esc(st.queue.length) + '</b></span>' + div +
+      '<span class="asg-metric">Бюджет: <b>' + esc(p.budget.minuteWindow) + '/' + esc(p.budget.perMin) + '</b>' + bar(p.budget.minuteWindow, p.budget.perMin) + 'в мин</span>' +
+      '<span class="asg-metric"><b>' + esc(p.budget.dayCount) + '/' + esc(p.budget.perDay) + '</b>' + bar(p.budget.dayCount, p.budget.perDay) + 'в сутки</span>' + div +
+      '<span class="asg-metric">Последний вызов HDE: <b>' + esc(fmtT(p.lastOkTs)) + '</b></span>';
+    $("asg-jcount").textContent = "последних событий: " + st.journal.length;
 
     var segEls = $("asg-seg").querySelectorAll("button");
     for (var i = 0; i < segEls.length; i++) {
@@ -598,8 +759,9 @@
     }
     $("asg-stop-confirm").style.display = "none"; // свежий state — незакрытое подтверждение неактуально
     $("asg-enabled").checked = st.settings.enabled;
+    setMainToggleUI(st.settings.enabled);
     $("asg-limit").value = st.settings.max_in_work;
-    renderCand(st.settings);
+    renderRoster(st.settings);
     renderSchedule(st);
 
     var parts = [];
@@ -607,10 +769,12 @@
     if (p.lastError) parts.push("<b>Последняя ошибка HDE:</b> " + esc(p.lastError.message) + " (" + fmt(p.lastError.ts) + ")");
     if (p.cooldownUntil * 1000 > Date.now()) parts.push("<b>Cooldown после 429 до:</b> " + fmt(p.cooldownUntil));
     var probBox = $("asg-problems");
-    probBox.innerHTML = parts.join("<br>");
+    probBox.innerHTML = parts.length
+      ? '<div class="asg-card-title" style="color:var(--asg-danger-deep);">Проблемы</div>' + parts.join("<br>")
+      : "";
     if (parts.length) { // «Скопировать» — чтобы админ мог переслать ошибку разработчику текстом
       var cp = document.createElement("button");
-      cp.type = "button"; cp.className = "asg-btn"; cp.style.cssText = "display:block;margin-top:8px;";
+      cp.type = "button"; cp.className = "asg-btn asg-btn-sm"; cp.style.cssText = "margin-top:12px;";
       cp.textContent = "Скопировать";
       cp.addEventListener("click", function () {
         var txt = probBox.innerText.replace(/\s*Скопировать\s*$/, "");
@@ -644,7 +808,13 @@
     });
   }
 
-  // Снимок нагрузки: цифры «N в работе» на момент запроса, сами не обновляются.
+  function hdeErr(e) {
+    var msg = e && e.message ? String(e.message) : String(e);
+    return (msg.indexOf("budget") >= 0 || msg.indexOf("503") >= 0)
+      ? "лимит запросов HDE — попробуйте позже" : msg;
+  }
+  // Снимок нагрузки (/panel/load): цифры «N в работе», сами не обновляются.
+  // Отдельно от статусов: выбор Варианта 2 тянет только нагрузку (бюджет HDE).
   function loadCounts() {
     var b = $("asg-load-btn");
     if (b.disabled) return;
@@ -653,15 +823,37 @@
     return req("GET", "/panel/load").then(function (r) {
       LOADCOUNTS = r.counts || {};
       $("asg-load-info").textContent = "нагрузка на " + new Date().toLocaleTimeString();
-      renderCand({ exclude_users: CAND.exclude_users, pilot_users: CAND.pilot_users });
     }).catch(function (e) {
-      var msg = e && e.message ? String(e.message) : String(e);
-      $("asg-load-info").textContent = (msg.indexOf("budget") >= 0 || msg.indexOf("503") >= 0)
-        ? "лимит запросов HDE — попробуйте позже"
-        : "нагрузка не загрузилась: " + msg;
-    }).then(function () { b.disabled = false; b.classList.remove("asg-pending"); });
+      $("asg-load-info").textContent = "нагрузка не загрузилась: " + hdeErr(e);
+    }).then(function () {
+      renderRoster();
+      b.disabled = false; b.classList.remove("asg-pending");
+    });
   }
-  $("asg-load-btn").addEventListener("click", loadCounts);
+  // Кнопка «Обновить статусы и нагрузку»: /panel/staff (статусы + имена) и /panel/load.
+  // Единственные места, где панель зовёт HDE, — по явному клику, фонового опроса нет.
+  function fetchRoster() {
+    var b = $("asg-load-btn");
+    if (b.disabled) return;
+    b.disabled = true; b.classList.add("asg-pending");
+    $("asg-load-info").textContent = "загрузка…";
+    req("GET", "/panel/staff").then(function (r) {
+      STAFF = r.staff || [];
+      return req("GET", "/panel/load").then(function (lr) {
+        LOADCOUNTS = lr.counts || {};
+        $("asg-load-info").textContent = "снимок на " + new Date().toLocaleTimeString();
+      }, function (e) { // статусы уже есть — показываем их, нагрузка отдельной ошибкой
+        $("asg-load-info").textContent = "статусы на " + new Date().toLocaleTimeString() + " · нагрузка: " + hdeErr(e);
+      });
+    }, function (e) {
+      $("asg-load-info").textContent = "не загрузилось: " + hdeErr(e);
+    }).then(function () {
+      renderRoster();
+      b.disabled = false; b.classList.remove("asg-pending");
+      load(); // /panel/staff подтянул имена в списки настроек (backfill) — освежаем state
+    });
+  }
+  $("asg-load-btn").addEventListener("click", fetchRoster);
 
   // Только ручное обновление и явные действия — никакого фонового опроса (урок таймера).
   $("asg-refresh").addEventListener("click", function () {
@@ -679,6 +871,7 @@
       segBtns[j].tabIndex = on ? 0 : -1;
     }
   }
+  function segLabel(btn) { var t = btn.querySelector(".asg-seg-t"); return t ? t.textContent : btn.textContent; }
   for (var i = 0; i < segBtns.length; i++) {
     (function (btn) {
       btn.addEventListener("click", function () {
@@ -686,7 +879,7 @@
         // Оптимистично: подсветка сразу; при ошибке load() вернёт серверное состояние.
         setSegActive(btn);
         var alg = btn.getAttribute("data-alg");
-        saveSettings({ algorithm: alg }, "Режим: " + btn.textContent, [$("asg-seg")],
+        saveSettings({ algorithm: alg }, "Режим: " + segLabel(btn), [$("asg-seg")],
           alg === "least_loaded" ? loadCounts : null);
       });
     })(segBtns[i]);
@@ -705,27 +898,32 @@
       // Аварийный тормоз: выключение только через подтверждение —
       // случайный клик не должен гасить распределение и разбор очереди.
       $("asg-enabled").checked = true;
+      setMainToggleUI(true);
       $("asg-stop-confirm").style.display = "block";
       $("asg-stop-no").focus(); // безопасный дефолт — «Отмена»
       return;
     }
     $("asg-stop-confirm").style.display = "none";
-    saveSettings({ enabled: true }, "Распределение включено", [$("asg-enabled").parentNode]);
+    setMainToggleUI(true);
+    saveSettings({ enabled: true }, "Распределение включено", [$("asg-main-toggle")]);
   });
   $("asg-stop-yes").addEventListener("click", function () {
     if (inFlight) return;
     $("asg-stop-confirm").style.display = "none";
     $("asg-enabled").checked = false;
-    saveSettings({ enabled: false }, "Распределение остановлено", [$("asg-enabled").parentNode]);
+    setMainToggleUI(false);
+    saveSettings({ enabled: false }, "Распределение остановлено", [$("asg-main-toggle")]);
   });
   $("asg-stop-no").addEventListener("click", function () {
     $("asg-stop-confirm").style.display = "none";
     $("asg-enabled").checked = true;
+    setMainToggleUI(true);
   });
   $("asg-stop-confirm").addEventListener("keydown", function (ev) {
     if (ev.key === "Escape" || ev.key === "Esc") {
       $("asg-stop-confirm").style.display = "none";
       $("asg-enabled").checked = true;
+      setMainToggleUI(true);
     }
   });
   $("asg-limit").addEventListener("change", function () {
@@ -735,13 +933,17 @@
       "Лимит «в работе»: " + (String(el.value) === "0" ? "без лимита" : el.value), [el],
       function () { // зелёная вспышка рамки — точечное «сохранилось» у самого поля
         el.classList.add("asg-flash-ok");
-        setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 800);
+        setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
       });
   });
   // — Расписание: рендер из state, сохранение одной кнопкой (полей много,
   //   PATCH на каждое изменение спамил бы запросами и тостами) —
   var DAYS_RU = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]; // индекс i → ISO-день i+1
   var SCHED_DEF = { enabled: false, tz: "Asia/Almaty", days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" };
+  function syncSchedFields() { // поля тускнеют и не кликаются, пока расписание выключено
+    var f = $("asg-sched-fields");
+    if (f) f.classList.toggle("asg-off", !$("asg-sched-on").checked);
+  }
   function renderSchedule(st) {
     var s = st.settings.schedule || SCHED_DEF;
     $("asg-sched-on").checked = !!s.enabled;
@@ -763,7 +965,9 @@
     $("asg-sched-state").textContent = !s.enabled ? "· выключено — работа 24/7"
       : st.withinSchedule ? "· сейчас в окне — распределение работает"
       : "· сейчас вне окна — эскалации пропускаются";
+    syncSchedFields();
   }
+  $("asg-sched-on").addEventListener("change", syncSchedFields);
   $("asg-sched-save").addEventListener("click", function () {
     if (inFlight) return;
     var days = [];
@@ -781,9 +985,6 @@
     // JSON-строкой: form-encoding прокси HDE ломает вложенные объекты (как списки).
     saveSettings({ schedule: JSON.stringify(s) }, "Расписание сохранено", [$("asg-sched-save")]);
   });
-  $("asg-add-exclude").addEventListener("click", function () { openPicker("exclude_users", this); });
-  $("asg-add-pilot").addEventListener("click", function () { openPicker("pilot_users", this); });
-
   load(); // одна загрузка при открытии страницы плагина
   }
 })();
