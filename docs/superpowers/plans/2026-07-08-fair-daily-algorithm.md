@@ -185,7 +185,7 @@ git commit -m "feat(db): assignedCountsSince — счётчик назначен
   `pickRoundRobin`/`pickLeastLoaded`, `lastAssignedMap`, `getSetting`.
 - Produces: при `algorithm === "fair_daily"` engine выбирает через `pickFairDaily`;
   жёсткий порог берётся из `fair_max_in_work` (дефолт `10`); окно счётчика — из
-  `fair_window_sec` (`0` = календарный день локального времени сервера); кулдаун — из `fair_cooldown_sec`.
+  `fair_window_sec` (`0` = календарный день локального времени сервера); кулдаун — из `fair_cooldown_sec` (дефолт `120` — защита от «бурста на вернувшегося»).
 
 - [ ] **Step 1: Написать падающие тесты**
 
@@ -247,14 +247,16 @@ test("fair_daily: скользящее окно — старые назначе�
   setSetting(db, "algorithm", "fair_daily");
   setSetting(db, "fair_max_in_work", "0");   // без вызова HDE
   setSetting(db, "fair_window_sec", "100");  // now=1000 → since=900
-  logResult(db, { ticketId: "o1", userId: "1", result: "assigned" }, 800); // Анна вне окна
-  logResult(db, { ticketId: "o2", userId: "1", result: "assigned" }, 850); // Анна вне окна
-  logResult(db, { ticketId: "n1", userId: "2", result: "assigned" }, 950); // Борис в окне
+  logResult(db, { ticketId: "o1", userId: "2", result: "assigned" }, 800); // Борис вне окна
+  logResult(db, { ticketId: "o2", userId: "2", result: "assigned" }, 850); // Борис вне окна
+  logResult(db, { ticketId: "n1", userId: "1", result: "assigned" }, 950); // Анна в окне
   const hde = mockHde({ staff: ONLINE });
   const e = makeEngine(db, hde);
   e.submit("42");
   await e.idle();
-  assert.deepEqual(hde.calls.assignTicket, [["42", "1"]]); // Анна: 0 в окне, Борис: 1
+  // Борис: 0 в окне (старые не считаются), Анна: 1 → Борис. Старый round_robin-фолбэк
+  // выбрал бы Анну (тай по id) — тест падает до реализации.
+  assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]);
 });
 
 test("fair_daily: кулдаун — недавно получивший уступает, поток не блокируется", async () => {
@@ -274,7 +276,7 @@ test("fair_daily: кулдаун — недавно получивший уст�
 - [ ] **Step 2: Запустить тесты — убедиться, что падают**
 
 Run: `node --experimental-sqlite --test test/engine.test.js`
-Expected: FAIL — новые `fair_daily` тесты падают (алгоритм неизвестен → идёт по ветке round_robin, выбирает "1" вместо ожидаемого). Старые тесты — PASS.
+Expected: FAIL — падают тесты «раскладывает по дневному счётчику», «превысившие порог отфильтрованы», «все выше порога → queued», «скользящее окно» (неизвестный алгоритм уходит в round_robin-фолбэк). Тесты «fair_max_in_work=0» и «кулдаун» до реализации совпадают с фолбэком и проходят — это guard-тесты, их ценность появляется после реализации. Старые тесты — PASS.
 
 - [ ] **Step 3: Реализовать ветку `fair_daily` в engine**
 
@@ -319,7 +321,7 @@ function windowStartTs(nowSec, windowSec) {
   function pickCandidate(algorithm, candidates, counts, lastMap) {
     if (algorithm === "fair_daily") {
       const windowSec = Math.max(0, Number(getSetting(db, "fair_window_sec", "0")) || 0);
-      const cooldownSec = Math.max(0, Number(getSetting(db, "fair_cooldown_sec", "0")) || 0);
+      const cooldownSec = Math.max(0, Number(getSetting(db, "fair_cooldown_sec", "120")) || 0);
       const dayCounts = assignedCountsSince(db, windowStartTs(now(), windowSec));
       return pickFairDaily(candidates, dayCounts, lastMap, { cooldownSec, now: now() });
     }
@@ -432,7 +434,7 @@ test("panel/settings: state отдаёт дефолты fair_* при пусто
   const app = makeApp(db);
   const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
   assert.equal(st.body.settings.fair_max_in_work, 10);
-  assert.equal(st.body.settings.fair_cooldown_sec, 0);
+  assert.equal(st.body.settings.fair_cooldown_sec, 120); // дефолт: защита от «бурста на вернувшегося»
   assert.equal(st.body.settings.fair_window_sec, 0);
 });
 
@@ -469,7 +471,7 @@ Expected: FAIL — `fair_daily` даёт 400 (invalid algorithm); `fair_*` в st
 
 ```js
       fair_max_in_work: Number(getSetting(db, "fair_max_in_work", "10")),
-      fair_cooldown_sec: Number(getSetting(db, "fair_cooldown_sec", "0")),
+      fair_cooldown_sec: Number(getSetting(db, "fair_cooldown_sec", "120")),
       fair_window_sec: Number(getSetting(db, "fair_window_sec", "0")),
 ```
 
@@ -605,7 +607,7 @@ git commit -m "feat(app): валидация fair_daily и настроек Ва
     updateAlgSections(st.settings.algorithm);
 ```
 
-Добавить функцию `updateAlgSections` рядом с другими хелперами рендера (например, сразу перед функцией, где идёт `$("asg-limit").value` — то есть в теле того же модуля, до её вызова в render). Разместить перед строкой 744 (`var p = st.problems;`) её нельзя (она внутри render); объявить как отдельную функцию верхнего уровня модуля, например сразу после объявления `CAND` (после строки 476):
+Объявить `updateAlgSections` как функцию верхнего уровня модуля, сразу после объявления `CAND` (после строки 476):
 
 ```js
   function updateAlgSections(alg) {
@@ -695,8 +697,9 @@ Expected: PASS — все файлы (picker, db, engine, app, stats, schedule, 
 В разделе «Инварианты» добавить пункт про Вариант 3 (кратко): третий алгоритм
 `fair_daily`, выбор по числу назначений за окно (`fair_window_sec`, 0=календарный
 день) + давность + мягкий кулдаун (`fair_cooldown_sec`); жёсткий порог из
-`fair_max_in_work` (дефолт 10, 0=выкл и тогда 0 вызовов `countInWork`); дневной
-счётчик — локальный `assignedCountsSince`, ноль новых вызовов HDE; Варианты 1/2 не тронуты.
+`fair_max_in_work` (дефолт 10, 0=выкл и тогда 0 вызовов `countInWork`); кулдаун
+дефолт 120с (анти-бурст на догоняющего); дневной счётчик — локальный
+`assignedCountsSince`, ноль новых вызовов HDE; Варианты 1/2 не тронуты.
 
 - [ ] **Step 3: Обновить README.md**
 
@@ -727,4 +730,4 @@ git commit -m "docs: Вариант 3 fair_daily — инвариант и оп�
 
 **Placeholder scan:** плейсхолдеров нет — весь код приведён дословно.
 
-**Type consistency:** `pickFairDaily(candidates, dayCounts, lastMap, opts)` — одинаково в Task 1 (определение), Task 3 (вызов через `pickCandidate`). `assignedCountsSince(db, sinceTs)` — Task 2 (определение), Task 3 (вызов). `effectiveLimit(algorithm)` и `pickCandidate(algorithm, candidates, counts, lastMap)` используются согласованно в `tryAssign` и `runQueue`. Ключи настроек (`fair_max_in_work`/`fair_cooldown_sec`/`fair_window_sec`) и дефолты (10/0/0) одинаковы в engine (Task 3), app payload и валидации (Task 4), панели (Task 5).
+**Type consistency:** `pickFairDaily(candidates, dayCounts, lastMap, opts)` — одинаково в Task 1 (определение), Task 3 (вызов через `pickCandidate`). `assignedCountsSince(db, sinceTs)` — Task 2 (определение), Task 3 (вызов). `effectiveLimit(algorithm)` и `pickCandidate(algorithm, candidates, counts, lastMap)` используются согласованно в `tryAssign` и `runQueue`. Ключи настроек (`fair_max_in_work`/`fair_cooldown_sec`/`fair_window_sec`) и дефолты (10/120/0) одинаковы в engine (Task 3), app payload и валидации (Task 4), панели (Task 5).
