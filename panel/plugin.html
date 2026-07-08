@@ -246,11 +246,29 @@
       <div class="asg-seg" id="asg-seg" role="radiogroup" aria-label="Алгоритм распределения">
         <button type="button" role="radio" data-alg="round_robin"><span class="asg-seg-t">Вариант 1</span><span class="asg-seg-sub">по очереди</span></button>
         <button type="button" role="radio" data-alg="least_loaded"><span class="asg-seg-t">Вариант 2</span><span class="asg-seg-sub">справедливость</span></button>
+        <button type="button" role="radio" data-alg="fair_daily"><span class="asg-seg-t">Вариант 3</span><span class="asg-seg-sub">поровну за день</span></button>
       </div>
-      <div class="asg-inline asg-limit-row">
+      <div class="asg-inline asg-limit-row" id="asg-limit-row">
         <label class="asg-flabel" for="asg-limit">Лимит «в работе»</label>
         <input type="number" id="asg-limit" min="0" max="999">
         <span class="asg-dim" style="font-size:12px;">0 — без лимита</span>
+      </div>
+      <div id="asg-fair-block" style="display:none;">
+        <div class="asg-inline asg-limit-row">
+          <label class="asg-flabel" for="asg-fair-max">Лимит «в работе»</label>
+          <input type="number" id="asg-fair-max" min="0" max="1000">
+          <span class="asg-dim" style="font-size:12px;">0 — без лимита</span>
+        </div>
+        <div class="asg-inline asg-limit-row">
+          <label class="asg-flabel" for="asg-fair-cooldown">Пауза после выдачи, сек</label>
+          <input type="number" id="asg-fair-cooldown" min="0" max="86400">
+          <span class="asg-dim" style="font-size:12px;">0 — выкл</span>
+        </div>
+        <div class="asg-inline asg-limit-row">
+          <label class="asg-flabel" for="asg-fair-window">Окно счётчика, сек</label>
+          <input type="number" id="asg-fair-window" min="0" max="604800">
+          <span class="asg-dim" style="font-size:12px;">0 — календарный день</span>
+        </div>
       </div>
       <label class="asg-switch asg-main-toggle" id="asg-main-toggle">
         <input type="checkbox" id="asg-enabled">
@@ -472,9 +490,15 @@
     assigned: "asg-r-assigned", queued: "asg-r-queued", failed: "asg-r-failed",
     skipped_has_owner: "asg-r-skip", skipped_duplicate: "asg-r-skip",
   };
-  var ALG_RU = { round_robin: "Вариант 1", least_loaded: "Вариант 2" };
+  var ALG_RU = { round_robin: "Вариант 1", least_loaded: "Вариант 2", fair_daily: "Вариант 3" };
 
   var CAND = { exclude_users: [], pilot_users: [] }; // текущие списки (последний state)
+
+  function updateAlgSections(alg) {
+    var fair = alg === "fair_daily";
+    $("asg-fair-block").style.display = fair ? "" : "none";
+    $("asg-limit-row").style.display = fair ? "none" : "";
+  }
 
   // Снимки из HDE — ТОЛЬКО по явному клику (фонового опроса нет, инвариант проекта).
   // STAFF: /panel/staff → [{id, name, status}], null — снимка ещё не было.
@@ -761,6 +785,10 @@
     $("asg-enabled").checked = st.settings.enabled;
     setMainToggleUI(st.settings.enabled);
     $("asg-limit").value = st.settings.max_in_work;
+    $("asg-fair-max").value = st.settings.fair_max_in_work;
+    $("asg-fair-cooldown").value = st.settings.fair_cooldown_sec;
+    $("asg-fair-window").value = st.settings.fair_window_sec;
+    updateAlgSections(st.settings.algorithm);
     renderRoster(st.settings);
     renderSchedule(st);
 
@@ -879,6 +907,7 @@
         // Оптимистично: подсветка сразу; при ошибке load() вернёт серверное состояние.
         setSegActive(btn);
         var alg = btn.getAttribute("data-alg");
+        updateAlgSections(alg);
         saveSettings({ algorithm: alg }, "Режим: " + segLabel(btn), [$("asg-seg")],
           alg === "least_loaded" ? loadCounts : null);
       });
@@ -935,6 +964,23 @@
         el.classList.add("asg-flash-ok");
         setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
       });
+  });
+  $("asg-fair-max").addEventListener("change", function () {
+    var el = $("asg-fair-max");
+    if (inFlight) return;
+    saveSettings({ fair_max_in_work: el.value },
+      "Лимит В3: " + (String(el.value) === "0" ? "без лимита" : el.value), [el]);
+  });
+  $("asg-fair-cooldown").addEventListener("change", function () {
+    var el = $("asg-fair-cooldown");
+    if (inFlight) return;
+    saveSettings({ fair_cooldown_sec: el.value }, "Пауза В3: " + el.value + "с", [el]);
+  });
+  $("asg-fair-window").addEventListener("change", function () {
+    var el = $("asg-fair-window");
+    if (inFlight) return;
+    saveSettings({ fair_window_sec: el.value },
+      "Окно В3: " + (String(el.value) === "0" ? "день" : el.value + "с"), [el]);
   });
   // — Расписание: рендер из state, сохранение одной кнопкой (полей много,
   //   PATCH на каждое изменение спамил бы запросами и тостами) —
