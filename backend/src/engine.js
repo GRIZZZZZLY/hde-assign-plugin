@@ -1,9 +1,19 @@
 import {
   getSetting, setSetting, addTask, pendingTasks, finishTask, touchOperator, lastAssignedMap,
   logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, logError, pruneOld,
+  assignedCountsSince,
 } from "./db.js";
-import { pickRoundRobin, pickLeastLoaded } from "./picker.js";
+import { pickRoundRobin, pickLeastLoaded, pickFairDaily } from "./picker.js";
 import { parseSchedule, withinSchedule } from "./schedule.js";
+
+// Начало окна дневного счётчика Варианта 3. windowSec>0 → скользящее окно;
+// 0 → полночь текущего дня в локальном времени сервера.
+function windowStartTs(nowSec, windowSec) {
+  if (windowSec > 0) return nowSec - windowSec;
+  const d = new Date(nowSec * 1000);
+  d.setHours(0, 0, 0, 0);
+  return Math.floor(d.getTime() / 1000);
+}
 
 // Вся обработка — последовательная цепочка promise'ов: одновременные вебхуки не
 // гоняются за одним кандидатом. Persist-first: submit пишет задачу в SQLite синхронно
@@ -37,6 +47,27 @@ export function createEngine({
       setSetting(db, "last_cleanup_ts", t);
       pruneOld(db, t - retentionSec);
     } catch { /* никогда не роняем вызывающий путь */ }
+  }
+
+  // Источник жёсткого лимита «в работе» зависит от алгоритма: Вариант 3 использует
+  // свой fair_max_in_work (дефолт 10), Варианты 1/2 — общий max_in_work (дефолт 0).
+  function effectiveLimit(algorithm) {
+    const key = algorithm === "fair_daily" ? "fair_max_in_work" : "max_in_work";
+    const def = algorithm === "fair_daily" ? "10" : "0";
+    return Math.max(0, Number(getSetting(db, key, def)) || 0);
+  }
+
+  // Выбор кандидата по алгоритму. counts (нагрузка HDE) нужен только Варианту 2
+  // и порогу; Вариант 3 сортирует по дневному счётчику из локального журнала.
+  function pickCandidate(algorithm, candidates, counts, lastMap) {
+    if (algorithm === "fair_daily") {
+      const windowSec = Math.max(0, Number(getSetting(db, "fair_window_sec", "0")) || 0);
+      const cooldownSec = Math.max(0, Number(getSetting(db, "fair_cooldown_sec", "120")) || 0);
+      const dayCounts = assignedCountsSince(db, windowStartTs(now(), windowSec));
+      return pickFairDaily(candidates, dayCounts, lastMap, { cooldownSec, now: now() });
+    }
+    if (algorithm === "least_loaded") return pickLeastLoaded(candidates, counts, lastMap);
+    return pickRoundRobin(candidates, lastMap);
   }
 
   function submit(ticketId) {
@@ -90,9 +121,9 @@ export function createEngine({
       return { status: "no_candidates" };
     }
     const algorithm = getSetting(db, "algorithm", "round_robin");
-    // Лимит «в работе»: 0 = выключен. Нагрузка нужна и для лимита, и для least_loaded —
-    // но round_robin без лимита не должен платить лишним вызовом HDE.
-    const limit = Math.max(0, Number(getSetting(db, "max_in_work", "0")) || 0);
+    // Лимит «в работе»: 0 = выключен. Нагрузка нужна для лимита и least_loaded —
+    // но round_robin/fair_daily без лимита не должны платить лишним вызовом HDE.
+    const limit = effectiveLimit(algorithm);
     const counts = (algorithm === "least_loaded" || limit > 0)
       ? (ctx.counts || (await hde.countInWork()))
       : null;
@@ -109,9 +140,7 @@ export function createEngine({
       }
     }
     const lastMap = lastAssignedMap(db);
-    const picked = algorithm === "least_loaded"
-      ? pickLeastLoaded(candidates, counts, lastMap)
-      : pickRoundRobin(candidates, lastMap);
+    const picked = pickCandidate(algorithm, candidates, counts, lastMap);
     await assignWithRetry(ticketId, picked.id);
     // Отражаем назначение в кэше нагрузки hde (если включён TTL): следующий тикет
     // в окне кэша увидит +1 у этого оператора и уйдёт другому. No-op без кэша.
@@ -161,7 +190,7 @@ export function createEngine({
       const online = staff.filter((s) => s.online);
       if (online.length) {
         const algorithm = getSetting(db, "algorithm", "round_robin");
-        const limit = Math.max(0, Number(getSetting(db, "max_in_work", "0")) || 0);
+        const limit = effectiveLimit(algorithm);
         const counts = (algorithm === "least_loaded" || limit > 0) ? await hde.countInWork() : null;
         for (const item of items) {
           try {

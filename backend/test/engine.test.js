@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openDb, setSetting, getSetting, queueList, queuePush, queueRemove, recentResults, recentErrors, pendingTasks, addTask, lastAssignedMap, inQueue, logResult, logError } from "../src/db.js";
+import { openDb, setSetting, getSetting, queueList, queuePush, queueRemove, recentResults, recentErrors, pendingTasks, addTask, lastAssignedMap, inQueue, logResult, logError, touchOperator } from "../src/db.js";
 import { createEngine } from "../src/engine.js";
 
 // Мок hde: программируемые ответы, счётчик вызовов.
@@ -406,4 +406,84 @@ test("ретенция: maybePrune навешен на runQueue, пустая о
   await e.runQueueNow();
   assert.equal(recentResults(db, 10).length, 0); // удалён через runQueue
   assert.equal(hde.calls.getTicket, 0);          // пустая очередь + чистка не зовут HDE
+});
+
+test("fair_daily: раскладывает по дневному счётчику из журнала", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_daily");
+  // Анна уже получила 2 (ts=1000 = «сегодня» при now=1000), Борис — 0 → Борис
+  logResult(db, { ticketId: "a", userId: "1", result: "assigned" }, 1000);
+  logResult(db, { ticketId: "b", userId: "1", result: "assigned" }, 1000);
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde); // now=1000, fair_window_sec=0 → календарный день
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]);
+});
+
+test("fair_daily: fair_max_in_work=0 → countInWork не зовётся", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_daily");
+  setSetting(db, "fair_max_in_work", "0"); // дефолт 10 → явно выключаем порог
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.countInWork, 0);
+  assert.equal(hde.calls.assignTicket.length, 1);
+});
+
+test("fair_daily: превысившие порог fair_max_in_work отфильтрованы", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_daily");
+  setSetting(db, "fair_max_in_work", "3");
+  const hde = mockHde({ staff: ONLINE, counts: { 1: 3, 2: 1 } }); // Анна на пороге
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]);
+  assert.equal(hde.calls.countInWork, 1);
+});
+
+test("fair_daily: все выше порога → queued", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_daily");
+  setSetting(db, "fair_max_in_work", "2");
+  const hde = mockHde({ staff: ONLINE, counts: { 1: 2, 2: 5 } });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.assignTicket.length, 0);
+  assert.equal(recentResults(db, 1)[0].result, "queued");
+  assert.equal(queueList(db).length, 1);
+});
+
+test("fair_daily: скользящее окно — старые назначения вне окна не считаются", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_daily");
+  setSetting(db, "fair_max_in_work", "0");   // без вызова HDE
+  setSetting(db, "fair_window_sec", "100");  // now=1000 → since=900
+  logResult(db, { ticketId: "o1", userId: "2", result: "assigned" }, 800); // Борис вне окна
+  logResult(db, { ticketId: "o2", userId: "2", result: "assigned" }, 850); // Борис вне окна
+  logResult(db, { ticketId: "n1", userId: "1", result: "assigned" }, 950); // Анна в окне
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  // Борис: 0 в окне (старые не считаются), Анна: 1 → Борис. Старый round_robin-фолбэк
+  // выбрал бы Анну (тай по id) — тест падает до реализации.
+  assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]);
+});
+
+test("fair_daily: кулдаун — недавно получивший уступает, поток не блокируется", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_daily");
+  setSetting(db, "fair_max_in_work", "0");
+  setSetting(db, "fair_cooldown_sec", "300");
+  touchOperator(db, "2", "Борис", 900); // now=1000, 100с назад < 300 → Борис в кулдауне
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "1"]]); // Анна не в кулдауне
 });
