@@ -117,6 +117,9 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
       exclude_users: getListSetting(db, "exclude_users"),
       pilot_users: getListSetting(db, "pilot_users"),
       max_in_work: Number(getSetting(db, "max_in_work", "0")),
+      fair_max_in_work: Number(getSetting(db, "fair_max_in_work", "10")),
+      fair_cooldown_sec: Number(getSetting(db, "fair_cooldown_sec", "120")),
+      fair_window_sec: Number(getSetting(db, "fair_window_sec", "0")),
       department_ids: getListSetting(db, "department_ids"),
       schedule: storedSchedule(),
     };
@@ -216,7 +219,8 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
 
   app.patch("/panel/settings", (req, res) => {
     const { algorithm, enabled } = req.body || {};
-    if (algorithm !== undefined && algorithm !== "round_robin" && algorithm !== "least_loaded") {
+    if (algorithm !== undefined
+      && algorithm !== "round_robin" && algorithm !== "least_loaded" && algorithm !== "fair_daily") {
       return res.status(400).json({ error: "invalid algorithm" });
     }
     // Валидируем ВСЁ до первой записи: частичная запись при мусоре в одном из
@@ -239,6 +243,16 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
       if (!Number.isInteger(n) || n < 0 || n > 999) return res.status(400).json({ error: "invalid max_in_work" });
       maxInWork = n;
     }
+    // Настройки Варианта 3: целые в своих диапазонах, 0 = выкл. Прокси HDE шлёт строки.
+    // Валидируем до первой записи (как остальные ключи).
+    const fair = {};
+    for (const [key, max] of [["fair_max_in_work", 1000], ["fair_cooldown_sec", 86400], ["fair_window_sec", 604800]]) {
+      if (req.body && req.body[key] !== undefined) {
+        const n = Number(req.body[key]);
+        if (!Number.isInteger(n) || n < 0 || n > max) return res.status(400).json({ error: `invalid ${key}` });
+        fair[key] = n;
+      }
+    }
     // Расписание: валидируется целиком до записи, как остальные ключи.
     let schedule;
     if (req.body && req.body.schedule !== undefined) {
@@ -254,6 +268,7 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     }
     for (const [key, value] of Object.entries(lists)) setSetting(db, key, JSON.stringify(value));
     if (maxInWork !== undefined) setSetting(db, "max_in_work", String(maxInWork));
+    for (const [key, value] of Object.entries(fair)) setSetting(db, key, String(value));
     if (schedule !== undefined) setSetting(db, "schedule", JSON.stringify(schedule));
     res.json({ now: now(), ok: true, settings: settingsPayload() });
   });

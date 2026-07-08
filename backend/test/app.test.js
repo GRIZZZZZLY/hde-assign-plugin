@@ -313,3 +313,41 @@ test("panel/state: withinSchedule — true без расписания, false в
   st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
   assert.equal(st.body.withinSchedule, false);
 });
+
+test("panel/settings: algorithm fair_daily принимается", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ algorithm: "fair_daily" }).expect(200);
+  assert.equal(res.body.settings.algorithm, "fair_daily");
+});
+
+test("panel/settings: state отдаёт дефолты fair_* при пустой БД", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(st.body.settings.fair_max_in_work, 10);
+  assert.equal(st.body.settings.fair_cooldown_sec, 120); // дефолт: защита от «бурста на вернувшегося»
+  assert.equal(st.body.settings.fair_window_sec, 0);
+});
+
+test("panel/settings: fair_* — валидация, строки от прокси, отдача в state", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ fair_max_in_work: 8, fair_cooldown_sec: 120, fair_window_sec: 43200 }).expect(200);
+  assert.equal(res.body.settings.fair_max_in_work, 8);
+  assert.equal(res.body.settings.fair_cooldown_sec, 120);
+  assert.equal(res.body.settings.fair_window_sec, 43200);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .type("form").send("fair_max_in_work=5&fair_cooldown_sec=0&fair_window_sec=0").expect(200); // строки прокси HDE
+  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(st.body.settings.fair_max_in_work, 5);
+  for (const bad of [
+    { fair_max_in_work: -1 }, { fair_max_in_work: 1001 }, { fair_max_in_work: "abc" },
+    { fair_cooldown_sec: -1 }, { fair_cooldown_sec: 86401 },
+    { fair_window_sec: -1 }, { fair_window_sec: 604801 }, { fair_window_sec: 1.5 },
+  ]) {
+    await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET).send(bad).expect(400);
+  }
+});
