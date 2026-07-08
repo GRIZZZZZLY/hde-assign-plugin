@@ -118,3 +118,9 @@ test("pruneOld: удаляет старое из обеих таблиц, све
   assert.equal(errs.length, 1);
   assert.equal(errs[0].message, "свежая ошибка");
 });
+
+test("recentResults: дефолтный лимит покрывает свыше 50 записей", () => {
+  const db = openDb(":memory:");
+  for (let i = 0; i < 60; i++) logResult(db, { ticketId: String(i), result: "assigned" }, 100 + i);
+  assert.equal(recentResults(db).length, 60); // дефолт ≥ 500, а не 50
+});

@@ -139,7 +139,7 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
   app.get("/panel/state", (req, res) => {
     const hdeSnap = hde.snapshot();
     const queue = queueList(db);
-    const journal = recentResults(db, 50);
+    const journal = recentResults(db, 500);
     const failed = journal.filter((r) => r.result === "failed");
     // Бейдж агрегирует здоровье: error > warn > ok.
     let badge = "ok";

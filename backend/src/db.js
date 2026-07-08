@@ -100,7 +100,7 @@ export function logResult(db, { ticketId, userId = "", userName = "", algorithm 
   db.prepare("INSERT INTO assignments(ticket_id, user_id, user_name, algorithm, result, reason, ts) VALUES(?, ?, ?, ?, ?, ?, ?)")
     .run(String(ticketId), String(userId), userName, algorithm, result, reason, ts);
 }
-export function recentResults(db, limit = 50) {
+export function recentResults(db, limit = 500) {
   return db.prepare("SELECT * FROM assignments ORDER BY id DESC LIMIT ?").all(limit);
 }
 // Дедуп смотрит только на реальные исходы (assigned/queued): скипы не «обработка» —
