@@ -29,10 +29,14 @@ export function createEngine({
   // last_cleanup_ts в settings — не чаще раза в cleanupThrottleSec. Метку ставим ДО
   // чистки, чтобы не долбить при частой активности; ошибку чистки глотаем (не критично).
   function maybePrune() {
-    const t = now();
-    if (t - (Number(getSetting(db, "last_cleanup_ts", "0")) || 0) < cleanupThrottleSec) return;
-    setSetting(db, "last_cleanup_ts", t);
-    try { pruneOld(db, t - retentionSec); } catch { /* чистка не критична — обработку не роняем */ }
+    // Чистка не критична: любой сбой (в т.ч. SQLITE_FULL при setSetting) не должен
+    // ронять обработку тикета или разбор очереди (scheduleQueue после вызова в runQueue).
+    try {
+      const t = now();
+      if (t - (Number(getSetting(db, "last_cleanup_ts", "0")) || 0) < cleanupThrottleSec) return;
+      setSetting(db, "last_cleanup_ts", t);
+      pruneOld(db, t - retentionSec);
+    } catch { /* никогда не роняем вызывающий путь */ }
   }
 
   function submit(ticketId) {

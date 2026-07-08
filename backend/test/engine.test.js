@@ -363,3 +363,37 @@ test("ретенция: троттл — повторный триггер в о
   e.recover();
   assert.equal(recentResults(db, 10).length, 0);
 });
+
+test("ретенция: maybePrune навешен на processTask, без вызовов HDE", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "enabled", "0");
+  let clock = 1000;
+  const hde = mockHde({ staff: ONLINE });
+  const e = createEngine({
+    db, hde, now: () => clock, retentionSec: 100, cleanupThrottleSec: 50,
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+  e.recover();                                   // clock=1000 → чистка, last=1000
+  logResult(db, { ticketId: "old", result: "assigned" }, 800);
+  clock = 1200;                                  // вне окна троттла
+  e.submit("42");
+  await e.idle();
+  assert.equal(recentResults(db, 10).length, 0); // 800 < 1200-100=1100 → удалён через processTask
+  assert.equal(hde.calls.getTicket, 0);          // enabled=0 + чистка не зовут HDE
+});
+
+test("ретенция: maybePrune навешен на runQueue, пустая очередь без HDE", async () => {
+  const db = openDb(":memory:");
+  let clock = 1000;
+  const hde = mockHde({ staff: ONLINE });
+  const e = createEngine({
+    db, hde, now: () => clock, retentionSec: 100, cleanupThrottleSec: 50,
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+  e.recover();                                   // clock=1000 → last=1000
+  logResult(db, { ticketId: "old", result: "assigned" }, 800);
+  clock = 1200;
+  await e.runQueueNow();
+  assert.equal(recentResults(db, 10).length, 0); // удалён через runQueue
+  assert.equal(hde.calls.getTicket, 0);          // пустая очередь + чистка не зовут HDE
+});
