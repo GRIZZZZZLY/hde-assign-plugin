@@ -343,6 +343,16 @@ test("panel/settings: fair_* — валидация, строки от прок�
     .type("form").send("fair_max_in_work=5&fair_cooldown_sec=0&fair_window_sec=0").expect(200); // строки прокси HDE
   const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
   assert.equal(st.body.settings.fair_max_in_work, 5);
+  // граничные значения — верхние пределы должны приниматься
+  const boundary = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ fair_max_in_work: 1000, fair_cooldown_sec: 86400, fair_window_sec: 604800 }).expect(200);
+  assert.equal(boundary.body.settings.fair_max_in_work, 1000);
+  assert.equal(boundary.body.settings.fair_cooldown_sec, 86400);
+  assert.equal(boundary.body.settings.fair_window_sec, 604800);
+  // fair_max_in_work=0 — валидное значение
+  const zeroMax = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ fair_max_in_work: 0 }).expect(200);
+  assert.equal(zeroMax.body.settings.fair_max_in_work, 0);
   for (const bad of [
     { fair_max_in_work: -1 }, { fair_max_in_work: 1001 }, { fair_max_in_work: "abc" },
     { fair_cooldown_sec: -1 }, { fair_cooldown_sec: 86401 },

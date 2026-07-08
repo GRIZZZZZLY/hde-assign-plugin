@@ -913,7 +913,7 @@
       });
     })(segBtns[i]);
   }
-  $("asg-seg").addEventListener("keydown", function (ev) { // ←/→ переключают режим (два варианта)
+  $("asg-seg").addEventListener("keydown", function (ev) { // ←/→ переключают режим (три варианта)
     if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
     ev.preventDefault();
     for (var k = 0; k < segBtns.length; k++) {
