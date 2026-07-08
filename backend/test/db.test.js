@@ -7,7 +7,7 @@ import {
   openDb, getSetting, setSetting, addTask, pendingTasks, finishTask,
   touchOperator, lastAssignedMap, logResult, recentResults, handledRecently,
   queuePush, queueList, queueRemove, queueInc, inQueue, logError, recentErrors,
-  getListSetting, seedListSetting,
+  getListSetting, seedListSetting, pruneOld,
 } from "../src/db.js";
 
 test("settings: дефолт и запись", () => {
@@ -99,4 +99,22 @@ test("listSetting: нет ключа или битый JSON → []", () => {
   assert.deepEqual(getListSetting(db, "pilot_users"), []);
   setSetting(db, "pilot_users", "{oops");
   assert.deepEqual(getListSetting(db, "pilot_users"), []);
+});
+
+test("pruneOld: удаляет старое из обеих таблиц, свежее оставляет", () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "old", result: "assigned" }, 800);
+  logResult(db, { ticketId: "fresh", result: "assigned" }, 950);
+  logError(db, "task", "старая ошибка", 800);
+  logError(db, "task", "свежая ошибка", 960);
+
+  const removed = pruneOld(db, 900);
+
+  assert.deepEqual(removed, { assignments: 1, errors: 1 });
+  const journal = recentResults(db, 10);
+  assert.equal(journal.length, 1);
+  assert.equal(journal[0].ticket_id, "fresh");
+  const errs = recentErrors(db, 10);
+  assert.equal(errs.length, 1);
+  assert.equal(errs[0].message, "свежая ошибка");
 });

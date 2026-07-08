@@ -131,3 +131,12 @@ export function logError(db, kind, message, ts) {
 export function recentErrors(db, limit = 10) {
   return db.prepare("SELECT * FROM errors ORDER BY id DESC LIMIT ?").all(limit);
 }
+
+// Ретенция: чистим журнал и ошибки старше окна. Локальный DELETE, HDE не трогаем.
+// Дедуп (handledRecently, окно dedupSec=600с) смотрит записи максимум за 10 мин —
+// 7 дней >> 10 мин, поэтому чистка никогда не удаляет записи, релевантные дедупу.
+export function pruneOld(db, olderThanTs) {
+  const assignments = db.prepare("DELETE FROM assignments WHERE ts < ?").run(olderThanTs).changes;
+  const errors = db.prepare("DELETE FROM errors WHERE ts < ?").run(olderThanTs).changes;
+  return { assignments, errors };
+}
