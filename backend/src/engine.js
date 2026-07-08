@@ -1,6 +1,6 @@
 import {
-  getSetting, addTask, pendingTasks, finishTask, touchOperator, lastAssignedMap,
-  logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, logError,
+  getSetting, setSetting, addTask, pendingTasks, finishTask, touchOperator, lastAssignedMap,
+  logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, logError, pruneOld,
 } from "./db.js";
 import { pickRoundRobin, pickLeastLoaded } from "./picker.js";
 import { parseSchedule, withinSchedule } from "./schedule.js";
@@ -11,6 +11,7 @@ import { parseSchedule, withinSchedule } from "./schedule.js";
 export function createEngine({
   db, hde, now = () => Math.floor(Date.now() / 1000),
   dedupSec = 600, maxAttempts = 5, retries = 3,
+  retentionSec = 604800, cleanupThrottleSec = 86400,
   baseIntervalMs = 120000, maxIntervalMs = 900000,
   setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout,
 }) {
@@ -24,6 +25,16 @@ export function createEngine({
     return withinSchedule(parseSchedule(getSetting(db, "schedule", null)), now());
   }
 
+  // Ретенция журнала/ошибок: локальный DELETE (HDE не трогаем), троттл через метку
+  // last_cleanup_ts в settings — не чаще раза в cleanupThrottleSec. Метку ставим ДО
+  // чистки, чтобы не долбить при частой активности; ошибку чистки глотаем (не критично).
+  function maybePrune() {
+    const t = now();
+    if (t - (Number(getSetting(db, "last_cleanup_ts", "0")) || 0) < cleanupThrottleSec) return;
+    setSetting(db, "last_cleanup_ts", t);
+    try { pruneOld(db, t - retentionSec); } catch { /* чистка не критична — обработку не роняем */ }
+  }
+
   function submit(ticketId) {
     const taskId = addTask(db, ticketId, now());
     chain = chain.then(() => processTask(taskId, ticketId)).catch(() => {});
@@ -32,6 +43,7 @@ export function createEngine({
 
   async function processTask(taskId, ticketId) {
     try {
+      maybePrune();
       if (inQueue(db, ticketId) || handledRecently(db, ticketId, now() - dedupSec)) {
         logResult(db, { ticketId, result: "skipped_duplicate", reason: "уже в очереди или обработан недавно" }, now());
       } else if (getSetting(db, "enabled", "1") !== "1") {
@@ -132,6 +144,7 @@ export function createEngine({
   // Один проход очереди: один запрос сотрудников (+один запрос нагрузки для
   // least_loaded) — назначаем все возможные тикеты FIFO за этот набор данных.
   async function runQueue() {
+    maybePrune();
     let assignedAny = false;
     try {
       const items = queueList(db);
@@ -170,6 +183,7 @@ export function createEngine({
   }
 
   function recover() {
+    maybePrune();
     for (const t of pendingTasks(db)) {
       chain = chain.then(() => processTask(t.id, t.ticket_id)).catch(() => {});
     }

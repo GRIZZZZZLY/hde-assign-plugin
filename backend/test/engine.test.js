@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openDb, setSetting, queueList, queuePush, queueRemove, recentResults, pendingTasks, addTask, lastAssignedMap, inQueue } from "../src/db.js";
+import { openDb, setSetting, getSetting, queueList, queuePush, queueRemove, recentResults, recentErrors, pendingTasks, addTask, lastAssignedMap, inQueue, logResult, logError } from "../src/db.js";
 import { createEngine } from "../src/engine.js";
 
 // Мок hde: программируемые ответы, счётчик вызовов.
@@ -321,4 +321,45 @@ test("расписание: вне окна разбор очереди не з�
   await e.runQueueNow();
   assert.equal(hde.calls.listSupportStaff, 0);
   assert.equal(queueList(db).length, 1);
+});
+
+test("ретенция: чистка на recover удаляет старьё из обеих таблиц", () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "old", result: "assigned" }, 800);
+  logResult(db, { ticketId: "fresh", result: "assigned" }, 950);
+  logError(db, "task", "старая", 800);
+  logError(db, "task", "свежая", 960);
+  const e = createEngine({
+    db, hde: mockHde({ staff: ONLINE }), now: () => 1000,
+    retentionSec: 100, cleanupThrottleSec: 50,
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+
+  e.recover(); // cutoff = 1000 - 100 = 900
+
+  assert.equal(recentResults(db, 10).length, 1);
+  assert.equal(recentResults(db, 10)[0].ticket_id, "fresh");
+  assert.equal(recentErrors(db, 10).length, 1);
+  assert.equal(getSetting(db, "last_cleanup_ts", "0"), "1000");
+});
+
+test("ретенция: троттл — повторный триггер в окне не чистит, вне окна чистит", () => {
+  const db = openDb(":memory:");
+  let clock = 1000;
+  const e = createEngine({
+    db, hde: mockHde({ staff: ONLINE }), now: () => clock,
+    retentionSec: 100, cleanupThrottleSec: 50,
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {},
+  });
+
+  e.recover();                       // clock=1000 → чистит, last_cleanup_ts=1000
+  logResult(db, { ticketId: "x", result: "assigned" }, 800); // старое относительно будущих cutoff
+
+  clock = 1030;                      // 1030-1000=30 < 50 → троттл
+  e.recover();
+  assert.equal(recentResults(db, 10).length, 1); // "x" ещё жив
+
+  clock = 1060;                      // 1060-1000=60 ≥ 50 → чистит, cutoff=960 → 800 удалён
+  e.recover();
+  assert.equal(recentResults(db, 10).length, 0);
 });
