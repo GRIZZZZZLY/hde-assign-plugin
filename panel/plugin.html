@@ -115,23 +115,6 @@
   .asg-confirm-title { font-size: 13px; font-weight: 600; color: var(--asg-danger-deep); }
   .asg-confirm-btns { display: flex; gap: 8px; margin-top: 10px; }
 
-  /* ——— Аккордеон «Расписание» ——— */
-  details.asg-acc { padding: 0; overflow: hidden; }
-  .asg-acc > summary { list-style: none; display: flex; align-items: center; gap: 10px; width: 100%; padding: 16px 20px; cursor: pointer; }
-  .asg-acc > summary::-webkit-details-marker { display: none; }
-  .asg-acc > summary:hover { background: #f7f9fa; }
-  .asg-acc-title { font-size: 14px; font-weight: 650; }
-  .asg-acc-sub { flex: 1; min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .asg-acc-chev { flex: none; color: var(--asg-muted); transition: transform var(--asg-dur); }
-  details[open] > summary .asg-acc-chev { transform: rotate(180deg); }
-  .asg-acc-body { padding: 4px 20px 20px; border-top: 1px solid var(--asg-row-line); }
-  .asg-sched-switch { padding: 12px 0; }
-  .asg-sched-fields { display: flex; flex-direction: column; gap: 14px; transition: opacity var(--asg-dur); }
-  .asg-sched-fields.asg-off { opacity: .45; pointer-events: none; }
-  .asg-days { display: flex; flex-wrap: wrap; gap: 6px; }
-  .asg-day { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 6px 10px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-radius-sm); font-size: 12px; font-weight: 600; cursor: pointer; transition: border-color var(--asg-dur), background var(--asg-dur); }
-  .asg-day:hover { border-color: var(--asg-accent); }
-  .asg-day input { accent-color: var(--asg-accent); width: 14px; height: 14px; margin: 0; }
 
   /* ——— Кнопки ——— */
   .asg-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 7px 14px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-radius-sm); background: var(--asg-card); color: var(--asg-text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background var(--asg-dur), border-color var(--asg-dur); }
@@ -286,30 +269,7 @@
       </div>
     </section>
 
-    <details class="asg-card asg-acc">
-      <summary>
-        <span class="asg-acc-title">Расписание</span>
-        <span id="asg-sched-state" class="asg-dim asg-acc-sub"></span>
-        <svg class="asg-acc-chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-      </summary>
-      <div class="asg-acc-body">
-        <label class="asg-switch asg-sched-switch"><input type="checkbox" id="asg-sched-on"><span class="asg-slider"></span><span style="font-size:13px;font-weight:600;">Работать по расписанию</span></label>
-        <div class="asg-sched-fields" id="asg-sched-fields">
-          <div class="asg-field">
-            <span class="asg-flabel">Дни недели</span>
-            <span id="asg-sched-days" class="asg-days"></span>
-          </div>
-          <div class="asg-field">
-            <span class="asg-flabel">Время работы</span>
-            <div class="asg-inline"><span class="asg-label">с</span><input type="time" id="asg-sched-start"><span class="asg-label">до</span><input type="time" id="asg-sched-end"></div>
-          </div>
-          <div class="asg-field">
-            <div class="asg-inline"><button type="button" class="asg-btn asg-btn-primary" id="asg-sched-save">Сохранить</button></div>
-          </div>
-        </div>
-        <p class="asg-hint asg-dim">Вне расписания эскалации пропускаются без назначения и без записи в журнал. Тумблер «Распределение включено» главнее: выключен — не работает ничего.</p>
-      </div>
-    </details>
+    <p class="asg-hint asg-dim">Рабочее окно распределения задаётся табелем смен — раздел «График смен» (отдельная страница плагина).</p>
 
     <section class="asg-card asg-rcard">
       <div class="asg-card-title asg-title-row asg-rhead">
@@ -787,7 +747,6 @@
     $("asg-fair-window").value = st.settings.fair_window_sec;
     updateAlgSections(st.settings.algorithm);
     renderRoster(st.settings);
-    renderSchedule(st);
 
     var parts = [];
     if (p.failed.length) parts.push("<b>Отказы:</b> " + p.failed.map(function (f) { return "#" + esc(f.ticket_id) + " — " + esc(f.reason); }).join("; "));
@@ -990,53 +949,6 @@
         el.classList.add("asg-flash-ok");
         setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
       });
-  });
-  // — Расписание: рендер из state, сохранение одной кнопкой (полей много,
-  //   PATCH на каждое изменение спамил бы запросами и тостами) —
-  var DAYS_RU = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]; // индекс i → ISO-день i+1
-  var SCHED_DEF = { enabled: false, days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" };
-  function syncSchedFields() { // поля тускнеют и не кликаются, пока расписание выключено
-    var f = $("asg-sched-fields");
-    if (f) f.classList.toggle("asg-off", !$("asg-sched-on").checked);
-  }
-  function renderSchedule(st) {
-    var s = st.settings.schedule || SCHED_DEF;
-    $("asg-sched-on").checked = !!s.enabled;
-    $("asg-sched-start").value = s.start || "09:00";
-    $("asg-sched-end").value = s.end || "18:00";
-    var box = $("asg-sched-days");
-    box.innerHTML = "";
-    DAYS_RU.forEach(function (name, i) {
-      var label = document.createElement("label");
-      label.className = "asg-day";
-      var cb = document.createElement("input");
-      cb.type = "checkbox"; cb.value = String(i + 1);
-      cb.checked = (s.days || []).indexOf(i + 1) >= 0;
-      label.appendChild(cb);
-      label.appendChild(document.createTextNode(name));
-      box.appendChild(label);
-    });
-    $("asg-sched-state").textContent = !s.enabled ? "· выключено — работа 24/7"
-      : st.withinSchedule ? "· сейчас в окне — распределение работает"
-      : "· сейчас вне окна — эскалации пропускаются";
-    syncSchedFields();
-  }
-  $("asg-sched-on").addEventListener("change", syncSchedFields);
-  $("asg-sched-save").addEventListener("click", function () {
-    if (inFlight) return;
-    var days = [];
-    $("asg-sched-days").querySelectorAll("input:checked").forEach(function (cb) { days.push(Number(cb.value)); });
-    var s = {
-      enabled: $("asg-sched-on").checked,
-      days: days,
-      start: $("asg-sched-start").value,
-      end: $("asg-sched-end").value,
-    };
-    // Дублируем ключевые проверки бекенда — понятная ошибка вместо голого 400.
-    if (!days.length) { toast("err", "не сохранилось: выберите хотя бы один день"); return; }
-    if (!s.start || !s.end || s.start >= s.end) { toast("err", "не сохранилось: время «с» должно быть раньше «до»"); return; }
-    // JSON-строкой: form-encoding прокси HDE ломает вложенные объекты (как списки).
-    saveSettings({ schedule: JSON.stringify(s) }, "Расписание сохранено", [$("asg-sched-save")]);
   });
   load(); // одна загрузка при открытии страницы плагина
   }
