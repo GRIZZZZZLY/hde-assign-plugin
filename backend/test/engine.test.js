@@ -421,6 +421,49 @@ test("fair_daily: раскладывает по дневному счётчик�
   assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]);
 });
 
+test("fair_daily: очередь — дневной счётчик учитывает назначения этого же прохода", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_daily");
+  setSetting(db, "fair_max_in_work", "0");   // без HDE-нагрузки
+  setSetting(db, "fair_cooldown_sec", "0");  // кулдаун не мешает раскладке
+  queuePush(db, "10", 900);
+  queuePush(db, "11", 901);
+  queuePush(db, "12", 902);
+  const hde = mockHde({ staff: ONLINE }); // Анна(1), Борис(2), оба с 0 назначений
+  const e = makeEngine(db, hde);
+  await e.runQueueNow();
+  // За один проход: 1-й → Анна (тай по id), 2-й должен увидеть Анну=1 → Борис,
+  // 3-й → Анна=1,Борис=1 → снова Анна. Раскладка 2/1, не 3/0.
+  const perUser = {};
+  for (const [, uid] of hde.calls.assignTicket) perUser[uid] = (perUser[uid] || 0) + 1;
+  assert.deepEqual(perUser, { "1": 2, "2": 1 });
+  assert.deepEqual(hde.calls.assignTicket.map((a) => a[1]), ["1", "2", "1"]);
+});
+
+test("fair_daily: очередь — счётчик стареет внутри прохода (запись выпала из окна)", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_daily");
+  setSetting(db, "fair_max_in_work", "0");
+  setSetting(db, "fair_cooldown_sec", "0");
+  setSetting(db, "fair_window_sec", "100");
+  // Борис получил 2 назначения на ts=950 — в окне при старте прохода (ws=900).
+  logResult(db, { ticketId: "s1", userId: "2", result: "assigned" }, 950);
+  logResult(db, { ticketId: "s2", userId: "2", result: "assigned" }, 950);
+  queuePush(db, "10", 900);
+  queuePush(db, "11", 901);
+  // Часы двигаются на +60с после каждого assignTicket: ко 2-му тикету ws=960 и оба seed(950) выпали.
+  let clock = 1000;
+  const hde = mockHde({ staff: ONLINE });
+  const realAssign = hde.assignTicket.bind(hde);
+  hde.assignTicket = async (t, u) => { await realAssign(t, u); clock += 60; };
+  const e = makeEngine(db, hde, { now: () => clock });
+  await e.runQueueNow();
+  // 1-й (ws=900): Борис=2,Анна=0 → Анна. clock→1060, Анна получает +1.
+  // 2-й (ws=960): оба seed выпали → Борис=0, Анна=1 → Борис.
+  // Устаревший снимок держал бы Бориса=2 → снова Анна (без тай-брейка, чистый счётчик).
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"], ["11", "2"]]);
+});
+
 test("fair_daily: fair_max_in_work=0 → countInWork не зовётся", async () => {
   const db = openDb(":memory:");
   setSetting(db, "algorithm", "fair_daily");

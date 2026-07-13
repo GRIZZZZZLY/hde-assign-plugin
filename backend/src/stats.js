@@ -4,18 +4,27 @@
 export function createStats(now = () => Math.floor(Date.now() / 1000)) {
   const startedTs = now();
   const events = []; // {ts, cat}, храним сутки
+  let head = 0;      // индекс первого «живого» события; протухшие слева не удаляем поштучно
   const totals = {};
   return {
     record(cat) {
       const ts = now();
       events.push({ ts, cat });
       totals[cat] = (totals[cat] || 0) + 1;
-      while (events.length && events[0].ts <= ts - 86400) events.shift();
+      // Протухшие события отсекаем сдвигом head (амортизированно O(1)), а не events.shift()
+      // (O(n) на вызов — бурст вебхуков при инциденте иначе блокирует событийный цикл на секунды).
+      while (head < events.length && events[head].ts <= ts - 86400) head++;
+      // Периодическая компакция: один slice, когда мёртвый префикс перевесил живой хвост.
+      if (head > 4096 && head * 2 > events.length) {
+        events.splice(0, head);
+        head = 0;
+      }
     },
     snapshot() {
       const ts = now();
       const hour = {}, day = {};
-      for (const e of events) {
+      for (let i = head; i < events.length; i++) {
+        const e = events[i];
         if (e.ts > ts - 86400) day[e.cat] = (day[e.cat] || 0) + 1;
         if (e.ts > ts - 3600) hour[e.cat] = (hour[e.cat] || 0) + 1;
       }

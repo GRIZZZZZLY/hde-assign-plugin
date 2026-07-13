@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   openDb, getSetting, setSetting, addTask, pendingTasks, finishTask,
-  touchOperator, lastAssignedMap, logResult, recentResults, handledRecently, assignedCountsSince,
-  queuePush, queueList, queueRemove, queueInc, inQueue, logError, recentErrors,
+  touchOperator, lastAssignedMap, logResult, recentResults, handledRecently, assignedCountsSince, assignedSince,
+  queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, recentErrors,
   getListSetting, seedListSetting, pruneOld,
 } from "../src/db.js";
 
@@ -23,6 +23,24 @@ test("tasks: persist-first жизненный цикл", () => {
   assert.equal(pendingTasks(db).length, 1);
   finishTask(db, id);
   assert.equal(pendingTasks(db).length, 0);
+});
+
+test("tasks: finishTask удаляет строку — таблица не растёт бесконечно", () => {
+  const db = openDb(":memory:");
+  const id = addTask(db, "42", 100);
+  finishTask(db, id);
+  // persist-first сохранён (pending восстанавливается), но завершённые не копятся:
+  // после finishTask строки в tasks не остаётся вовсе.
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM tasks").get().c, 0);
+});
+
+test("queueHasAny: пусто → false, после push → true", () => {
+  const db = openDb(":memory:");
+  assert.equal(queueHasAny(db), false);
+  queuePush(db, "1", 100);
+  assert.equal(queueHasAny(db), true);
+  queueRemove(db, "1");
+  assert.equal(queueHasAny(db), false);
 });
 
 test("operators: touch и карта последних назначений", () => {
@@ -133,4 +151,15 @@ test("assignedCountsSince: считает только assigned в окне, г�
   logResult(db, { ticketId: "4", userId: "7", result: "queued" }, 250);   // не assigned — игнор
   logResult(db, { ticketId: "5", userId: "9", result: "assigned" }, 50);  // до окна — игнор
   assert.deepEqual(assignedCountsSince(db, 100), { "7": 2, "8": 1 });
+});
+
+test("assignedSince: сырые assigned в окне, по возрастанию ts (для батча очереди)", () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "1", userId: "7", result: "assigned" }, 200);
+  logResult(db, { ticketId: "2", userId: "8", result: "assigned" }, 100);
+  logResult(db, { ticketId: "3", userId: "9", result: "queued" }, 150);   // не assigned — игнор
+  logResult(db, { ticketId: "4", userId: "7", result: "assigned" }, 50);   // до окна — игнор
+  assert.deepEqual(assignedSince(db, 100).map(({ user_id, ts }) => ({ user_id, ts })), [
+    { user_id: "8", ts: 100 }, { user_id: "7", ts: 200 },
+  ]);
 });

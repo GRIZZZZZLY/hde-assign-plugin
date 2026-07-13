@@ -1,7 +1,7 @@
 import {
   getSetting, setSetting, addTask, pendingTasks, finishTask, touchOperator, lastAssignedMap,
-  logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, logError, pruneOld,
-  assignedCountsSince,
+  logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, pruneOld,
+  assignedCountsSince, assignedSince,
 } from "./db.js";
 import { pickRoundRobin, pickLeastLoaded, pickFairDaily } from "./picker.js";
 import { parseSchedule, withinSchedule } from "./schedule.js";
@@ -15,6 +15,21 @@ function windowStartTs(nowSec, windowSec) {
   if (windowSec > 0) return nowSec - windowSec;
   // Полночь текущих суток по МСК: сдвигаем в МСК, режем до суток, сдвигаем обратно.
   return Math.floor((nowSec + MSK_OFFSET_SEC) / 86400) * 86400 - MSK_OFFSET_SEC;
+}
+
+// Стареющий дневной счётчик Варианта 3 для одного прохода очереди. rows — сырые
+// assigned-записи (по возрастанию ts), попадавшие в окно на старте прохода. advance(ws)
+// выкидывает записи, вышедшие из окна за время прохода (движение окна / полночь МСК);
+// add дописывает успешные назначения. Точность как у пересчёта на тикет, но без O(Q) SELECT.
+function createFairCounter(rows) {
+  const counts = {};
+  for (const r of rows) counts[r.user_id] = (counts[r.user_id] || 0) + 1;
+  let i = 0; // указатель на самую старую ещё учтённую запись
+  return {
+    counts,
+    advance(ws) { while (i < rows.length && rows[i].ts < ws) { counts[rows[i].user_id]--; i++; } },
+    add(userId, ts) { const u = String(userId); rows.push({ user_id: u, ts }); counts[u] = (counts[u] || 0) + 1; },
+  };
 }
 
 // Вся обработка — последовательная цепочка promise'ов: одновременные вебхуки не
@@ -59,14 +74,21 @@ export function createEngine({
     return Math.max(0, Number(getSetting(db, key, def)) || 0);
   }
 
+  function fairWindowSec() {
+    return Math.max(0, Number(getSetting(db, "fair_window_sec", "0")) || 0);
+  }
+  // Дневной счётчик Варианта 3 из локального журнала (один SELECT) для пути вебхука.
+  function fairDayCounts() {
+    return assignedCountsSince(db, windowStartTs(now(), fairWindowSec()));
+  }
+
   // Выбор кандидата по алгоритму. counts (нагрузка HDE) нужен только Варианту 2
   // и порогу; Вариант 3 сортирует по дневному счётчику из локального журнала.
-  function pickCandidate(algorithm, candidates, counts, lastMap) {
+  // dayCounts инъектируется при разборе очереди (батч на проход); иначе считается тут.
+  function pickCandidate(algorithm, candidates, counts, lastMap, dayCounts) {
     if (algorithm === "fair_daily") {
-      const windowSec = Math.max(0, Number(getSetting(db, "fair_window_sec", "0")) || 0);
       const cooldownSec = Math.max(0, Number(getSetting(db, "fair_cooldown_sec", "120")) || 0);
-      const dayCounts = assignedCountsSince(db, windowStartTs(now(), windowSec));
-      return pickFairDaily(candidates, dayCounts, lastMap, { cooldownSec, now: now() });
+      return pickFairDaily(candidates, dayCounts || fairDayCounts(), lastMap, { cooldownSec, now: now() });
     }
     if (algorithm === "least_loaded") return pickLeastLoaded(candidates, counts, lastMap);
     return pickRoundRobin(candidates, lastMap);
@@ -142,15 +164,19 @@ export function createEngine({
       }
     }
     const lastMap = lastAssignedMap(db);
-    const picked = pickCandidate(algorithm, candidates, counts, lastMap);
+    const picked = pickCandidate(algorithm, candidates, counts, lastMap, ctx.dayCounts);
     await assignWithRetry(ticketId, picked.id);
     // Отражаем назначение в кэше нагрузки hde (если включён TTL): следующий тикет
     // в окне кэша увидит +1 у этого оператора и уйдёт другому. No-op без кэша.
     hde.bumpInWork?.(picked.id);
-    touchOperator(db, picked.id, picked.name, now());
-    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned" }, now());
+    // Одна метка времени на назначение: touchOperator/logResult и локальный счётчик
+    // Варианта 3 (fair.add) используют её же — иначе на переходе секунды локальный
+    // ts мог бы разойтись с журналом на самой границе окна.
+    const assignedTs = now();
+    touchOperator(db, picked.id, picked.name, assignedTs);
+    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned" }, assignedTs);
     queueRemove(db, ticketId);
-    return { status: "assigned", picked };
+    return { status: "assigned", picked, assignedTs };
   }
 
   async function assignWithRetry(ticketId, userId) {
@@ -172,7 +198,7 @@ export function createEngine({
   // очереди и submit() могли бы выполнять await hde.* параллельно и выбрать
   // одного кандидата для двух разных тикетов — защита от гонки за кандидата.
   function scheduleQueue() {
-    if (queueTimer !== null || !queueList(db).length) return;
+    if (queueTimer !== null || !queueHasAny(db)) return;
     queueTimer = setTimeoutImpl(() => {
       queueTimer = null;
       chain = chain.then(() => runQueue()).catch(() => {});
@@ -194,12 +220,21 @@ export function createEngine({
         const algorithm = getSetting(db, "algorithm", "round_robin");
         const limit = effectiveLimit(algorithm);
         const counts = (algorithm === "least_loaded" || limit > 0) ? await hde.countInWork() : null;
+        // Вариант 3: сырые assigned грузим один раз на проход; окно двигается по ходу
+        // (advance) — записи, выпавшие за время прохода, перестают считаться (симметрично
+        // пересчёту на тикет), без O(Q) SELECT. windowSec фиксируем на проход, ws — по now().
+        const windowSec = algorithm === "fair_daily" ? fairWindowSec() : 0;
+        const fair = algorithm === "fair_daily"
+          ? createFairCounter(assignedSince(db, windowStartTs(now(), windowSec)))
+          : null;
         for (const item of items) {
           try {
-            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts });
+            if (fair) fair.advance(windowStartTs(now(), windowSec));
+            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts, dayCounts: fair ? fair.counts : null });
             if (r.status === "assigned") {
               assignedAny = true;
               if (counts) counts[r.picked.id] = (counts[r.picked.id] || 0) + 1; // батч остаётся честным
+              if (fair) fair.add(r.picked.id, r.assignedTs); // та же метка, что ушла в журнал
             }
             if (r.status === "no_candidates") break;
           } catch (e) {

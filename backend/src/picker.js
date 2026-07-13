@@ -1,21 +1,29 @@
-// Оба алгоритма — чистые функции над списком онлайн-кандидатов.
+// Все три алгоритма — чистые функции над списком онлайн-кандидатов.
 // Финальный тай-брейк по id — чтобы выбор был детерминированным в тестах и в проде.
+// Вместо копии+сортировки (O(n log n) ради одного минимума) — линейный проход (O(n), 0 доп. памяти).
+
+// Выбирает элемент с минимальным ключом cmp (a,b)<0 ⇔ a раньше b.
+function pickMin(candidates, cmp) {
+  if (!candidates.length) return null;
+  let best = candidates[0];
+  for (let i = 1; i < candidates.length; i++) {
+    if (cmp(candidates[i], best) < 0) best = candidates[i];
+  }
+  return best;
+}
 
 export function pickRoundRobin(candidates, lastMap) {
-  if (!candidates.length) return null;
-  return [...candidates].sort(
-    (a, b) => (lastMap[a.id] || 0) - (lastMap[b.id] || 0) || String(a.id).localeCompare(String(b.id))
-  )[0];
+  return pickMin(candidates, (a, b) =>
+    (lastMap[a.id] || 0) - (lastMap[b.id] || 0) || String(a.id).localeCompare(String(b.id))
+  );
 }
 
 export function pickLeastLoaded(candidates, counts, lastMap) {
-  if (!candidates.length) return null;
-  return [...candidates].sort(
-    (a, b) =>
-      (counts[a.id] || 0) - (counts[b.id] || 0) ||
-      (lastMap[a.id] || 0) - (lastMap[b.id] || 0) ||
-      String(a.id).localeCompare(String(b.id))
-  )[0];
+  return pickMin(candidates, (a, b) =>
+    (counts[a.id] || 0) - (counts[b.id] || 0) ||
+    (lastMap[a.id] || 0) - (lastMap[b.id] || 0) ||
+    String(a.id).localeCompare(String(b.id))
+  );
 }
 
 // Вариант 3: справедливость по числу назначений за окно (не по «в работе»).
@@ -29,10 +37,9 @@ export function pickFairDaily(candidates, dayCounts, lastMap, opts = {}) {
     const fresh = candidates.filter((c) => now - (lastMap[c.id] || 0) >= cooldownSec);
     if (fresh.length) pool = fresh;
   }
-  return [...pool].sort(
-    (a, b) =>
-      (dayCounts[a.id] || 0) - (dayCounts[b.id] || 0) ||
-      (lastMap[a.id] || 0) - (lastMap[b.id] || 0) ||
-      String(a.id).localeCompare(String(b.id))
-  )[0];
+  return pickMin(pool, (a, b) =>
+    (dayCounts[a.id] || 0) - (dayCounts[b.id] || 0) ||
+    (lastMap[a.id] || 0) - (lastMap[b.id] || 0) ||
+    String(a.id).localeCompare(String(b.id))
+  );
 }

@@ -28,6 +28,10 @@ export function openDb(path) {
       ts INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_assign_ticket_ts ON assignments(ticket_id, ts);
+    -- retention: pruneOld удаляет по ts < X — иначе полный SCAN (при синхронном SQLite блокирует сервер).
+    CREATE INDEX IF NOT EXISTS idx_assign_ts ON assignments(ts);
+    -- Вариант 3: assignedCountsSince фильтрует result='assigned' AND ts>=X — частичный индекс убирает SCAN на каждый тикет.
+    CREATE INDEX IF NOT EXISTS idx_assign_assigned_ts_user ON assignments(ts, user_id) WHERE result = 'assigned';
     CREATE TABLE IF NOT EXISTS queue (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ticket_id TEXT NOT NULL UNIQUE,
@@ -40,6 +44,7 @@ export function openDb(path) {
       kind TEXT NOT NULL,
       message TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS idx_errors_ts ON errors(ts);
   `);
   // «скип: выключено» больше не пишется (вебхуки при выключенном распределении
   // пропускаются молча) — накопленные записи вычищаем при старте.
@@ -83,8 +88,11 @@ export function addTask(db, ticketId, ts) {
 export function pendingTasks(db) {
   return db.prepare("SELECT * FROM tasks WHERE state = 'pending' ORDER BY id").all();
 }
+// Завершённая задача больше нигде не читается (журнал назначений — отдельно),
+// поэтому удаляем строку, а не помечаем 'done': иначе tasks растёт без границ.
+// Persist-first сохранён — незавершённые (pending) переживают рестарт (recover).
 export function finishTask(db, id) {
-  db.prepare("UPDATE tasks SET state = 'done' WHERE id = ?").run(id);
+  db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
 }
 
 export function touchOperator(db, userId, name, ts) {
@@ -119,6 +127,16 @@ export function assignedCountsSince(db, sinceTs) {
   return m;
 }
 
+// Сырые assigned-записи с ts >= sinceTs, по возрастанию ts. Для батча разбора очереди:
+// один запрос на проход, дальше стареющие записи выкидываются локально (окно движется /
+// полночь МСК), а успешные назначения дописываются — счётчик остаётся точным без O(Q) SELECT.
+// Использует покрывающий частичный индекс idx_assign_assigned_ts_user (ts, user_id).
+export function assignedSince(db, sinceTs) {
+  return db.prepare(
+    "SELECT user_id, ts FROM assignments WHERE result = 'assigned' AND ts >= ? ORDER BY ts"
+  ).all(sinceTs);
+}
+
 export function queuePush(db, ticketId, ts) {
   db.prepare("INSERT OR IGNORE INTO queue(ticket_id, enqueued_ts) VALUES(?, ?)").run(String(ticketId), ts);
 }
@@ -133,6 +151,10 @@ export function queueInc(db, ticketId) {
 }
 export function inQueue(db, ticketId) {
   return !!db.prepare("SELECT 1 FROM queue WHERE ticket_id = ?").get(String(ticketId));
+}
+// Проверка «очередь непуста» без загрузки всех строк (scheduleQueue вызывается часто).
+export function queueHasAny(db) {
+  return !!db.prepare("SELECT 1 FROM queue LIMIT 1").get();
 }
 
 export function logError(db, kind, message, ts) {

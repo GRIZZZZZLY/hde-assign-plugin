@@ -26,6 +26,22 @@ test("stats: totals и скользящие окна час/сутки", () => {
   assert.equal(snap.hour.panel, 1);
 });
 
+test("stats: массовое устаревание не искажает окна (компакция)", () => {
+  let t = 1000;
+  const s = createStats(() => t);
+  // Бурст в один и тот же ts, затем перемотка за пределы суток.
+  for (let i = 0; i < 5000; i++) s.record("webhook");
+  t += 90000; // > 86400 — весь бурст должен «протухнуть»
+  s.record("panel");
+  s.record("webhook");
+  const snap = s.snapshot();
+  assert.equal(snap.totals.webhook, 5001); // totals копятся всегда
+  assert.equal(snap.day.webhook, 1);        // старый бурст выпал из суток
+  assert.equal(snap.day.panel, 1);
+  assert.equal(snap.hour.webhook, 1);
+  assert.equal(snap.hour.panel, 1);
+});
+
 test("renderStatsHtml: отдаёт html с бюджетом HDE", () => {
   const s = createStats(() => 1000);
   const html = renderStatsHtml(s.snapshot(), {
