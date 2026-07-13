@@ -88,6 +88,22 @@ test("распределение выключено: HDE не дёргаем, в
   assert.equal(recentResults(db, 1).length, 0);
 });
 
+test("enabled=0 главнее табеля: окно открыто (кандидат в смене сейчас), но выключено — HDE не дёргаем", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "enabled", "0");
+  // now=1000 → 1970-01-01 03:16 МСК — «1» сейчас в смене 03:00–12:00, окно расписания открыто.
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "1", date: "1970-01-01", type: "shift", start: "03:00", end: "12:00" },
+  ]);
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  assert.equal(e.inWindow(), true); // не табель гасит — именно enabled=0 должен пересилить
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.getTicket, 0);
+  assert.equal(recentResults(db, 1).length, 0);
+});
+
 test("skipped_duplicate: повтор в дедуп-окне", async () => {
   const db = openDb(":memory:");
   const hde = mockHde({ staff: ONLINE });

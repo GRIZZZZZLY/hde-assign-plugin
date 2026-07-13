@@ -168,7 +168,9 @@
     }).catch(function (e) { initError("сотрудники не загрузились: " + ((e && e.message) || e)); });
   }
   function loadMonth() {
-    return req("GET", "/panel/schedule?month=" + state.month).then(function (r) {
+    var targetMonth = state.month; // захват месяца на момент запроса — гвард от гонки при быстром переключении
+    return req("GET", "/panel/schedule?month=" + targetMonth).then(function (r) {
+      if (state.month !== targetMonth) return; // ответ устарел: пользователь уже ушёл на другой месяц — тихо выходим
       state.cells = {};
       (r.shifts || []).forEach(function (s) {
         state.cells[s.userId + "|" + s.date] = { type: s.type, start: s.start, end: s.end };
@@ -177,7 +179,10 @@
       render();
       $("shg-badge-text").textContent = "готово";
       $("shg-badge").className = "shg-badge";
-    }).catch(function (e) { initError("табель не загрузился: " + ((e && e.message) || e)); });
+    }).catch(function (e) {
+      if (state.month !== targetMonth) return; // устаревший запрос — не показываем ошибку по нему
+      initError("табель не загрузился: " + ((e && e.message) || e));
+    });
   }
 
   // — рендер —
