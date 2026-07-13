@@ -1,16 +1,14 @@
 import {
   getSetting, setSetting, addTask, pendingTasks, finishTask, touchOperator, lastAssignedMap,
   logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, pruneOld,
-  assignedCountsSince, assignedSince,
+  assignedCountsSince, assignedSince, getShiftsForDates, usersWithShiftsInMonth, operatorIds,
 } from "./db.js";
 import { pickRoundRobin, pickLeastLoaded, pickFairDaily } from "./picker.js";
-import { parseSchedule, withinSchedule } from "./schedule.js";
+import { onShiftAt, mskDateStr, mskMonthStr, prevMonthStartStr, MSK_OFFSET_SEC } from "./schedule.js";
 
 // Начало окна дневного счётчика Варианта 3. windowSec>0 → скользящее окно;
 // 0 → полночь текущего дня по МСК (не зависит от TZ процесса сервера).
-// Держать согласованным с SCHEDULE_TZ ("Europe/Moscow") в schedule.js: обе точки
-// подразумевают МСК/UTC+3. Если РФ вернёт переход на летнее время — править обе.
-const MSK_OFFSET_SEC = 3 * 3600; // МСК = UTC+3, без перехода на летнее время
+// Согласовано с MSK_OFFSET_SEC из schedule.js.
 function windowStartTs(nowSec, windowSec) {
   if (windowSec > 0) return nowSec - windowSec;
   // Полночь текущих суток по МСК: сдвигаем в МСК, режем до суток, сдвигаем обратно.
@@ -46,10 +44,38 @@ export function createEngine({
   let queueTimer = null;
   let intervalMs = baseIntervalMs;
 
-  // Окно расписания читается из настроек при каждой проверке — правка в панели
-  // действует сразу, без рестарта (симметрично проверке enabled).
+  // Снимок табеля «на сейчас»: ячейки сегодня+вчера (ночные хвосты) и множество тех,
+  // у кого в текущем месяце МСК есть хоть одна ячейка (строгий режим). Только локальный
+  // SQLite — 0 вызовов HDE. В разборе очереди переиспользуется на весь проход.
+  function shiftContext() {
+    const t = now();
+    const today = mskDateStr(t), yesterday = mskDateStr(t - 86400);
+    const byUser = {};
+    for (const r of getShiftsForDates(db, [today, yesterday])) (byUser[r.user_id] ||= {})[r.date] = r;
+    const monthUsers = usersWithShiftsInMonth(db, mskMonthStr(t));
+    return {
+      monthUsers,
+      onShift(id) { const u = byUser[String(id)] || {}; return onShiftAt(u[today], u[yesterday], t); },
+      // строгий режим: график в месяце есть → вне смены не кандидат (пустой день = выходной);
+      // ни одной ячейки за месяц → мягкий режим, доступен по online (безопасный выкат).
+      allows(id) { return !monthUsers.has(String(id)) || this.onShift(id); },
+    };
+  }
+
+  // Рабочее окно распределения — из табеля. Пустой месяц → 24/7 (табель не ведут).
+  // Иначе окно открыто, если сейчас хоть у кого-то смена ИЛИ есть известные операторы
+  // без графика (мягкий режим; пул приближаем таблицей operators — полный список
+  // кандидатов знает только HDE, а звать его отсюда нельзя).
   function inWindow() {
-    return withinSchedule(parseSchedule(getSetting(db, "schedule", null)), now());
+    try {
+      const ctx = shiftContext();
+      if (!ctx.monthUsers.size) return true;
+      for (const id of ctx.monthUsers) if (ctx.onShift(id)) return true;
+      return operatorIds(db).some((id) => !ctx.monthUsers.has(id));
+    } catch (e) {
+      logError(db, "schedule", e.message, now());
+      return true; // сбой табеля не должен останавливать распределение
+    }
   }
 
   // Ретенция журнала/ошибок: локальный DELETE (HDE не трогаем), троттл через метку
@@ -62,7 +88,7 @@ export function createEngine({
       const t = now();
       if (t - (Number(getSetting(db, "last_cleanup_ts", "0")) || 0) < cleanupThrottleSec) return;
       setSetting(db, "last_cleanup_ts", t);
-      pruneOld(db, t - retentionSec);
+      pruneOld(db, t - retentionSec, prevMonthStartStr(t));
     } catch { /* никогда не роняем вызывающий путь */ }
   }
 
@@ -144,6 +170,19 @@ export function createEngine({
       }
       return { status: "no_candidates" };
     }
+    // Фильтр по табелю: строгие (есть график в месяце) — только в свою смену,
+    // мягкие (без графика) — по online, как раньше. Снимок ctx.shifts переиспользуется
+    // в батче очереди (как staff/counts).
+    const shifts = ctx.shifts || shiftContext();
+    const inShift = online.filter((s) => shifts.allows(s.id));
+    if (!inShift.length) {
+      if (!ctx.fromQueue) {
+        queuePush(db, ticketId, now());
+        logResult(db, { ticketId, result: "queued", reason: "никого в смене по табелю" }, now());
+        scheduleQueue();
+      }
+      return { status: "no_candidates" };
+    }
     const algorithm = getSetting(db, "algorithm", "round_robin");
     // Лимит «в работе»: 0 = выключен. Нагрузка нужна для лимита и least_loaded —
     // но round_robin/fair_daily без лимита не должны платить лишним вызовом HDE.
@@ -151,9 +190,9 @@ export function createEngine({
     const counts = (algorithm === "least_loaded" || limit > 0)
       ? (ctx.counts || (await hde.countInWork()))
       : null;
-    let candidates = online;
+    let candidates = inShift;
     if (limit > 0) {
-      candidates = online.filter((s) => (counts[s.id] || 0) < limit);
+      candidates = inShift.filter((s) => (counts[s.id] || 0) < limit);
       if (!candidates.length) {
         if (!ctx.fromQueue) {
           queuePush(db, ticketId, now());
@@ -217,6 +256,7 @@ export function createEngine({
       const staff = await hde.listSupportStaff();
       const online = staff.filter((s) => s.online);
       if (online.length) {
+        const shifts = shiftContext();
         const algorithm = getSetting(db, "algorithm", "round_robin");
         const limit = effectiveLimit(algorithm);
         const counts = (algorithm === "least_loaded" || limit > 0) ? await hde.countInWork() : null;
@@ -230,7 +270,7 @@ export function createEngine({
         for (const item of items) {
           try {
             if (fair) fair.advance(windowStartTs(now(), windowSec));
-            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts, dayCounts: fair ? fair.counts : null });
+            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts, shifts, dayCounts: fair ? fair.counts : null });
             if (r.status === "assigned") {
               assignedAny = true;
               if (counts) counts[r.picked.id] = (counts[r.picked.id] || 0) + 1; // батч остаётся честным
@@ -266,6 +306,7 @@ export function createEngine({
   return {
     submit,
     recover,
+    inWindow,
     runQueueNow: () => {
       if (queueTimer !== null) { clearTimeoutImpl(queueTimer); queueTimer = null; }
       chain = chain.then(() => runQueue()).catch(() => {});

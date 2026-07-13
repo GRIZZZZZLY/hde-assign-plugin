@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openDb, setSetting, getSetting, queueList, queuePush, queueRemove, recentResults, recentErrors, pendingTasks, addTask, lastAssignedMap, inQueue, logResult, logError, touchOperator } from "../src/db.js";
+import { openDb, setSetting, getSetting, queueList, queuePush, queueRemove, recentResults, recentErrors, pendingTasks, addTask, lastAssignedMap, inQueue, logResult, logError, touchOperator, replaceShiftsMonth, getShiftsMonth } from "../src/db.js";
 import { createEngine } from "../src/engine.js";
 
 // Мок hde: программируемые ответы, счётчик вызовов.
@@ -277,62 +277,6 @@ test("лимит + least_loaded: фильтр до выбора", async () => {
   assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]); // 2 наименее нагружен и под лимитом
 });
 
-test("расписание: вне окна вебхук пропускается молча — HDE не тронут, журнал пуст", async () => {
-  const db = openDb(":memory:");
-  // now=1000 → чт 00:16 UTC; окно пн–пт 09:00–18:00 закрыто (день рабочий, время ночное)
-  setSetting(db, "schedule", JSON.stringify({ enabled: true, tz: "UTC", days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" }));
-  const hde = mockHde({ staff: ONLINE });
-  const e = makeEngine(db, hde);
-  e.submit("42");
-  await e.idle();
-  assert.equal(hde.calls.getTicket, 0);
-  assert.equal(recentResults(db, 1).length, 0);
-  assert.equal(queueList(db).length, 0); // накопления нет — строго по расписанию
-});
-
-test("расписание: в окне работает как обычно", async () => {
-  const db = openDb(":memory:");
-  setSetting(db, "schedule", JSON.stringify({ enabled: true, tz: "UTC", days: [4], start: "00:00", end: "23:59" }));
-  const hde = mockHde({ staff: ONLINE });
-  const e = makeEngine(db, hde);
-  e.submit("42");
-  await e.idle();
-  assert.equal(recentResults(db, 1)[0].result, "assigned");
-});
-
-test("расписание: битый JSON в настройке → работа 24/7", async () => {
-  const db = openDb(":memory:");
-  setSetting(db, "schedule", "мусор{");
-  const hde = mockHde({ staff: ONLINE });
-  const e = makeEngine(db, hde);
-  e.submit("42");
-  await e.idle();
-  assert.equal(recentResults(db, 1)[0].result, "assigned");
-});
-
-test("расписание: enabled=0 главнее открытого окна", async () => {
-  const db = openDb(":memory:");
-  setSetting(db, "enabled", "0");
-  setSetting(db, "schedule", JSON.stringify({ enabled: true, tz: "UTC", days: [4], start: "00:00", end: "23:59" }));
-  const hde = mockHde({ staff: ONLINE });
-  const e = makeEngine(db, hde);
-  e.submit("42");
-  await e.idle();
-  assert.equal(hde.calls.getTicket, 0);
-  assert.equal(recentResults(db, 1).length, 0);
-});
-
-test("расписание: вне окна разбор очереди не зовёт HDE, очередь не трогается", async () => {
-  const db = openDb(":memory:");
-  queuePush(db, "10", 900);
-  setSetting(db, "schedule", JSON.stringify({ enabled: true, tz: "UTC", days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" }));
-  const hde = mockHde({ staff: ONLINE });
-  const e = makeEngine(db, hde);
-  await e.runQueueNow();
-  assert.equal(hde.calls.listSupportStaff, 0);
-  assert.equal(queueList(db).length, 1);
-});
-
 test("ретенция: чистка на recover удаляет старьё из обеих таблиц", () => {
   const db = openDb(":memory:");
   logResult(db, { ticketId: "old", result: "assigned" }, 800);
@@ -529,4 +473,105 @@ test("fair_daily: кулдаун — недавно получивший уст�
   e.submit("42");
   await e.idle();
   assert.deepEqual(hde.calls.assignTicket, [["42", "1"]]); // Анна не в кулдауне
+});
+
+// now=1000 → 1970-01-01 03:16 МСК. Смена 03:00–12:00 активна, 09:00–18:00 — нет.
+test("табель: online вне смены — не кандидат, в смене — кандидат", async () => {
+  const db = openDb(":memory:");
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "1", date: "1970-01-01", type: "shift", start: "09:00", end: "18:00" },
+    { userId: "2", date: "1970-01-01", type: "shift", start: "03:00", end: "12:00" },
+  ]);
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]);
+});
+
+test("табель: отпуск = не кандидат даже при online; без единой ячейки за месяц — мягкий режим", async () => {
+  const db = openDb(":memory:");
+  // у «2» отпуск (строгий режим), у «1» ячеек нет вовсе → доступен по online.
+  // «1» известен таблице operators — иначе окно распределения закрыто (нет ни
+  // активных смен, ни известных «мягких» операторов) и вебхук молча пропускается.
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "2", date: "1970-01-01", type: "vacation", start: null, end: null },
+  ]);
+  touchOperator(db, "1", "Анна", 1);
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "1"]]);
+});
+
+test("табель: хвост вчерашней ночной — кандидат", async () => {
+  const db = openDb(":memory:");
+  replaceShiftsMonth(db, "1969-12", [
+    { userId: "1", date: "1969-12-31", type: "shift", start: "20:00", end: "08:00" },
+  ]);
+  // строгий режим для «1» в ЯНВАРЕ не включён (ячейка в декабре), но хвост ночной работает,
+  // а «1» без январских ячеек и так мягкий — назначение по совокупности уходит «1».
+  // Чтобы проверить именно хвост, включаем январскую строгость второй ячейкой-выходным? Нет:
+  // пустой день = отсутствие строки. Даём «1» январскую ячейку-отпуск на другой день —
+  // строгий режим включён, кандидатом его делает только вчерашняя ночная.
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "1", date: "1970-01-15", type: "vacation", start: null, end: null },
+    { userId: "2", date: "1970-01-01", type: "shift", start: "09:00", end: "18:00" },
+  ]);
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "1"]]);
+});
+
+test("окно: все по графику и никто не в смене → вебхук молча мимо, HDE не тронут", async () => {
+  const db = openDb(":memory:");
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "1", date: "1970-01-01", type: "shift", start: "09:00", end: "18:00" },
+    { userId: "2", date: "1970-01-01", type: "shift", start: "10:00", end: "19:00" },
+  ]);
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  assert.equal(e.inWindow(), false);
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.getTicket, 0);           // ни одного вызова HDE
+  assert.equal(recentResults(db, 10).length, 0);  // и ни одной записи в журнале
+});
+
+test("окно: известный оператор без графика держит окно открытым; online вне смены → в очередь", async () => {
+  const db = openDb(":memory:");
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "1", date: "1970-01-01", type: "shift", start: "09:00", end: "18:00" },
+    { userId: "2", date: "1970-01-01", type: "shift", start: "10:00", end: "19:00" },
+  ]);
+  touchOperator(db, "9", "Мягкий", 1); // когда-то получал назначения, графика в месяце нет
+  const hde = mockHde({ staff: ONLINE }); // «9» офлайн/не в staff — кандидатов нет
+  const e = makeEngine(db, hde);
+  assert.equal(e.inWindow(), true);
+  e.submit("42");
+  await e.idle();
+  assert.equal(queueList(db).length, 1);
+  assert.equal(recentResults(db, 1)[0].reason, "никого в смене по табелю");
+});
+
+test("окно: пустой табель месяца → 24/7 (поведение как раньше)", async () => {
+  const db = openDb(":memory:");
+  const e = makeEngine(db, mockHde({ staff: ONLINE }));
+  assert.equal(e.inWindow(), true);
+});
+
+test("ретенция: recover() чистит смены старше прошлого месяца", async () => {
+  const db = openDb(":memory:");
+  // now=1000 → месяц 1970-01, граница = 1969-12-01
+  replaceShiftsMonth(db, "1969-11", [{ userId: "1", date: "1969-11-30", type: "shift", start: "09:00", end: "18:00" }]);
+  replaceShiftsMonth(db, "1969-12", [{ userId: "1", date: "1969-12-15", type: "shift", start: "09:00", end: "18:00" }]);
+  // cleanupThrottleSec: 0 — иначе maybePrune при now=1000 затроттлен (1000 < 86400)
+  const e = makeEngine(db, mockHde({ staff: ONLINE }), { cleanupThrottleSec: 0 });
+  e.recover();
+  await e.idle();
+  assert.equal(getShiftsMonth(db, "1969-11").length, 0);
+  assert.equal(getShiftsMonth(db, "1969-12").length, 1);
 });
