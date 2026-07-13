@@ -7,7 +7,7 @@ import {
   openDb, getSetting, setSetting, addTask, pendingTasks, finishTask,
   touchOperator, lastAssignedMap, logResult, recentResults, handledRecently, assignedCountsSince, assignedSince,
   queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, recentErrors,
-  getListSetting, seedListSetting, pruneOld,
+  getListSetting, seedListSetting, pruneOld, getShiftsForDates, usersWithShiftsInMonth, getShiftsMonth, replaceShiftsMonth, operatorIds,
 } from "../src/db.js";
 
 test("settings: дефолт и запись", () => {
@@ -128,7 +128,7 @@ test("pruneOld: удаляет старое из обеих таблиц, све
 
   const removed = pruneOld(db, 900);
 
-  assert.deepEqual(removed, { assignments: 1, errors: 1 });
+  assert.deepEqual(removed, { assignments: 1, errors: 1, shifts: 0 });
   const journal = recentResults(db, 10);
   assert.equal(journal.length, 1);
   assert.equal(journal[0].ticket_id, "fresh");
@@ -162,4 +162,58 @@ test("assignedSince: сырые assigned в окне, по возрастани�
   assert.deepEqual(assignedSince(db, 100).map(({ user_id, ts }) => ({ user_id, ts })), [
     { user_id: "8", ts: 100 }, { user_id: "7", ts: 200 },
   ]);
+});
+
+test("shifts: replaceShiftsMonth пишет месяц и заменяет его целиком; vacation без времени", () => {
+  const db = openDb(":memory:");
+  replaceShiftsMonth(db, "2026-07", [
+    { userId: "1", date: "2026-07-01", type: "shift", start: "09:00", end: "18:00" },
+    { userId: "2", date: "2026-07-01", type: "vacation", start: null, end: null },
+  ]);
+  let rows = getShiftsMonth(db, "2026-07");
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].type, "vacation");
+  assert.equal(rows[1].start, null);
+  // повторная запись месяца стирает прежнее содержимое (bulk-замена, не merge)
+  replaceShiftsMonth(db, "2026-07", [
+    { userId: "1", date: "2026-07-02", type: "shift", start: "20:00", end: "08:00" },
+  ]);
+  rows = getShiftsMonth(db, "2026-07");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].date, "2026-07-02");
+  assert.equal(rows[0].end, "08:00"); // ночная: end <= start хранится как есть
+});
+
+test("shifts: getShiftsForDates отдаёт только запрошенные даты, usersWithShiftsInMonth — множество за месяц", () => {
+  const db = openDb(":memory:");
+  replaceShiftsMonth(db, "2026-07", [
+    { userId: "1", date: "2026-07-14", type: "shift", start: "09:00", end: "18:00" },
+    { userId: "2", date: "2026-07-13", type: "shift", start: "20:00", end: "08:00" },
+    { userId: "3", date: "2026-07-20", type: "shift", start: "09:00", end: "18:00" },
+  ]);
+  const rows = getShiftsForDates(db, ["2026-07-14", "2026-07-13"]);
+  assert.equal(rows.length, 2);
+  const m = usersWithShiftsInMonth(db, "2026-07");
+  assert.deepEqual([...m].sort(), ["1", "2", "3"]);
+  assert.equal(usersWithShiftsInMonth(db, "2026-08").size, 0);
+});
+
+test("shifts: pruneOld с границей месяца чистит прошлое, не трогает текущее и будущее", () => {
+  const db = openDb(":memory:");
+  replaceShiftsMonth(db, "2026-05", [{ userId: "1", date: "2026-05-10", type: "shift", start: "09:00", end: "18:00" }]);
+  replaceShiftsMonth(db, "2026-06", [{ userId: "1", date: "2026-06-10", type: "shift", start: "09:00", end: "18:00" }]);
+  replaceShiftsMonth(db, "2026-07", [{ userId: "1", date: "2026-07-10", type: "shift", start: "09:00", end: "18:00" }]);
+  const r = pruneOld(db, 0, "2026-06-01"); // первое число прошлого месяца
+  assert.equal(r.shifts, 1); // май удалён
+  assert.equal(getShiftsMonth(db, "2026-06").length, 1);
+  assert.equal(getShiftsMonth(db, "2026-07").length, 1);
+  // без третьего аргумента смены не трогаются (обратная совместимость)
+  assert.equal(pruneOld(db, 0).shifts, 0);
+});
+
+test("operatorIds: все user_id из operators", () => {
+  const db = openDb(":memory:");
+  touchOperator(db, "7", "Анна", 100);
+  touchOperator(db, "9", "Борис", 200);
+  assert.deepEqual(operatorIds(db).sort(), ["7", "9"]);
 });

@@ -45,6 +45,20 @@ export function openDb(path) {
       message TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_errors_ts ON errors(ts);
+    -- Табель смен: ячейка (сотрудник, день). type='vacation' — отпуск (start/end NULL,
+    -- для движка = не в смене, но месяц считается заполненным). "end" <= start — ночная,
+    -- конец на следующий день. Даты — 'YYYY-MM-DD' по МСК.
+    CREATE TABLE IF NOT EXISTS shifts (
+      user_id TEXT NOT NULL,
+      date    TEXT NOT NULL,
+      type    TEXT NOT NULL DEFAULT 'shift',
+      start   TEXT,
+      "end"   TEXT,
+      PRIMARY KEY (user_id, date)
+    );
+    -- Диапазонные выборки по датам (месяц, сегодня+вчера, ретенция) — PK начинается
+    -- с user_id и по date не помогает.
+    CREATE INDEX IF NOT EXISTS idx_shifts_date ON shifts(date);
   `);
   // «скип: выключено» больше не пишется (вебхуки при выключенном распределении
   // пропускаются молча) — накопленные записи вычищаем при старте.
@@ -137,6 +151,47 @@ export function assignedSince(db, sinceTs) {
   ).all(sinceTs);
 }
 
+// — Табель смен (Вариант «график»): только локальный SQLite, HDE не трогаем —
+
+export function getShiftsForDates(db, dates) {
+  const q = dates.map(() => "?").join(",");
+  return db.prepare(`SELECT user_id, date, type, start, "end" FROM shifts WHERE date IN (${q})`).all(...dates);
+}
+
+// Кто «ведёт график» в месяце: есть хоть одна ячейка → строгий режим (пустой день = выходной).
+export function usersWithShiftsInMonth(db, month) {
+  return new Set(
+    db.prepare("SELECT DISTINCT user_id FROM shifts WHERE date >= ? || '-01' AND date <= ? || '-31'")
+      .all(month, month).map((r) => r.user_id)
+  );
+}
+
+export function getShiftsMonth(db, month) {
+  return db.prepare(`SELECT user_id, date, type, start, "end" FROM shifts WHERE date >= ? || '-01' AND date <= ? || '-31' ORDER BY user_id, date`)
+    .all(month, month);
+}
+
+// Bulk-замена месяца целиком (DELETE + INSERT в транзакции): панель шлёт весь табель
+// одной кнопкой — частичных PATCH нет, два админа не размажут состояние.
+export function replaceShiftsMonth(db, month, rows) {
+  db.exec("BEGIN");
+  try {
+    db.prepare("DELETE FROM shifts WHERE date >= ? || '-01' AND date <= ? || '-31'").run(month, month);
+    const ins = db.prepare(`INSERT INTO shifts(user_id, date, type, start, "end") VALUES(?, ?, ?, ?, ?)`);
+    for (const r of rows) ins.run(String(r.userId), r.date, r.type, r.start ?? null, r.end ?? null);
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+
+// Известные операторы (все, кто когда-либо получал назначение) — приближение пула
+// для проверки «есть сотрудники без графика» в окне распределения.
+export function operatorIds(db) {
+  return db.prepare("SELECT user_id FROM operators").all().map((r) => r.user_id);
+}
+
 export function queuePush(db, ticketId, ts) {
   db.prepare("INSERT OR IGNORE INTO queue(ticket_id, enqueued_ts) VALUES(?, ?)").run(String(ticketId), ts);
 }
@@ -167,8 +222,13 @@ export function recentErrors(db, limit = 10) {
 // Ретенция: чистим журнал и ошибки старше окна. Локальный DELETE, HDE не трогаем.
 // Дедуп (handledRecently, окно dedupSec=600с) смотрит записи максимум за 10 мин —
 // 7 дней >> 10 мин, поэтому чистка никогда не удаляет записи, релевантные дедупу.
-export function pruneOld(db, olderThanTs) {
+export function pruneOld(db, olderThanTs, shiftsBeforeDate) {
   const assignments = db.prepare("DELETE FROM assignments WHERE ts < ?").run(olderThanTs).changes;
   const errors = db.prepare("DELETE FROM errors WHERE ts < ?").run(olderThanTs).changes;
-  return { assignments, errors };
+  // Смены чистим по границе месяца, НЕ по retentionSec: 7-дневная ретенция стёрла бы
+  // начало текущего месяца и сломала признак «есть график в месяце» (строгий режим).
+  const shifts = shiftsBeforeDate
+    ? db.prepare("DELETE FROM shifts WHERE date < ?").run(shiftsBeforeDate).changes
+    : 0;
+  return { assignments, errors, shifts };
 }
