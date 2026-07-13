@@ -27,7 +27,7 @@
 
 ```sql
 CREATE TABLE IF NOT EXISTS shifts (
-  user_id INTEGER NOT NULL,
+  user_id TEXT NOT NULL,   -- как operators.user_id; id сотрудников ходят строками по всему бекенду
   date    TEXT NOT NULL,   -- 'YYYY-MM-DD' по МСК (SCHEDULE_TZ)
   type    TEXT NOT NULL DEFAULT 'shift',  -- 'shift' | 'vacation'
   start   TEXT,            -- 'HH:MM'; NULL при type='vacation'
