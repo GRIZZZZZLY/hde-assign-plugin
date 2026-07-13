@@ -63,6 +63,9 @@ export function openDb(path) {
   // «скип: выключено» больше не пишется (вебхуки при выключенном распределении
   // пропускаются молча) — накопленные записи вычищаем при старте.
   db.exec("DELETE FROM assignments WHERE result = 'skipped_disabled';");
+  // Глобальное расписание {days,start,end} заменено табелем смен (shifts) —
+  // осиротевшую настройку вычищаем, чтобы не вводила в заблуждение при разборах БД.
+  db.exec("DELETE FROM settings WHERE key = 'schedule';");
   return db;
 }
 
