@@ -36,3 +36,46 @@ export function withinSchedule(sched, nowTs) {
   // Сравнение строк «HH:MM» корректно: обе стороны с ведущими нулями.
   return sched.days.includes(day) && sched.start <= hhmm && hhmm < sched.end;
 }
+
+// — Табель смен (замена глобального окна; parseSchedule/withinSchedule выше — легаси,
+//   удаляются после перевода engine/app на табель) —
+
+// МСК = UTC+3 без DST: дата/время получаются сдвигом ts, TZ сервера не участвует.
+// Согласовано с MSK-логикой дневного счётчика Варианта 3 (engine.js импортирует отсюда).
+export const MSK_OFFSET_SEC = 3 * 3600;
+
+export function mskDateStr(ts) {
+  return new Date((ts + MSK_OFFSET_SEC) * 1000).toISOString().slice(0, 10);
+}
+export function mskMonthStr(ts) {
+  return mskDateStr(ts).slice(0, 7);
+}
+export function mskHhmm(ts) {
+  return new Date((ts + MSK_OFFSET_SEC) * 1000).toISOString().slice(11, 16);
+}
+// Первое число прошлого месяца — граница ретенции смен (чистка по месяцам, не по 7 дням:
+// иначе стёрлось бы начало текущего месяца и сломался признак «есть график в месяце»).
+export function prevMonthStartStr(ts) {
+  const d = new Date((ts + MSK_OFFSET_SEC) * 1000);
+  const y = d.getUTCFullYear(), m = d.getUTCMonth(); // m: 0..11
+  const py = m === 0 ? y - 1 : y, pm = m === 0 ? 12 : m;
+  return `${py}-${String(pm).padStart(2, "0")}-01`;
+}
+
+// Ячейка пригодна как смена: не отпуск и оба времени валидны. Мягкий разбор — мусор
+// в БД (не HH:MM) выключает ячейку, но не роняет движок (строгая проверка — на PUT).
+function usableShift(s) {
+  return !!(s && s.type !== "vacation" && HHMM.test(String(s.start || "")) && HHMM.test(String(s.end || "")));
+}
+
+// «В смене сейчас»: сегодняшняя ячейка (обычная: start<=t<end; ночная end<=start:
+// от start до полуночи) ИЛИ хвост вчерашней ночной (до её end). Ячейки могут быть null.
+export function onShiftAt(shiftToday, shiftYesterday, nowTs) {
+  const hhmm = mskHhmm(nowTs);
+  if (usableShift(shiftToday)) {
+    const { start, end } = shiftToday;
+    if (end > start ? (start <= hhmm && hhmm < end) : hhmm >= start) return true;
+  }
+  if (usableShift(shiftYesterday) && shiftYesterday.end <= shiftYesterday.start && hhmm < shiftYesterday.end) return true;
+  return false;
+}
