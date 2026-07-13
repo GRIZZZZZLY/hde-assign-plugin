@@ -2,9 +2,9 @@ import express from "express";
 import cors from "cors";
 import {
   getSetting, setSetting, getListSetting, queueList, recentResults, recentErrors,
+  getShiftsMonth, replaceShiftsMonth,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
-import { parseSchedule, withinSchedule, SCHEDULE_TZ } from "./schedule.js";
 
 // Список кандидатов из панели: массив {id, name}. id — строка цифр (как ticket_id),
 // name обрезается до 100 симв. null = невалидный ввод, вызывающий отвечает 400.
@@ -25,23 +25,38 @@ function normalizeUserList(v) {
   return out;
 }
 
-// Расписание из панели: объект или JSON-строка (form-encoding прокси HDE).
-// null = невалидно, вызывающий отвечает 400. Формат зеркалит parseSchedule
-// (schedule.js), но строже: дубли дней отклоняются, enabled нормализуется
-// (прокси доставляет строки, а "false" в JS truthy — как с тумблером).
-function normalizeSchedule(v) {
+// Табель месяца из панели: массив ячеек или JSON-строка (form-encoding прокси HDE).
+// null = невалидно (400). Формат зеркалит мягкий usableShift (schedule.js), но строже:
+// дубли (userId, date) и даты вне месяца отклоняются целиком — bulk-замена не должна
+// записывать полумесяц.
+const SHIFT_HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const SHIFT_DATE = /^\d{4}-\d{2}-(0[1-9]|[12]\d|3[01])$/;
+function normalizeShifts(v, month) {
   if (typeof v === "string") {
     try { v = JSON.parse(v); } catch { return null; }
   }
-  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-  const enabled = v.enabled === true || v.enabled === "true" || v.enabled === "1";
-  const days = Array.isArray(v.days) ? v.days.map(Number) : [];
-  if (!days.length || days.some((d) => !Number.isInteger(d) || d < 1 || d > 7)
-    || new Set(days).size !== days.length) return null;
-  const hhmm = /^([01]\d|2[0-3]):[0-5]\d$/;
-  const start = String(v.start ?? ""), end = String(v.end ?? "");
-  if (!hhmm.test(start) || !hhmm.test(end) || start >= end) return null;
-  return { enabled, tz: SCHEDULE_TZ, days: days.slice().sort((a, b) => a - b), start, end };
+  if (!Array.isArray(v)) return null;
+  const seen = new Set();
+  const out = [];
+  for (const item of v) {
+    if (!item || typeof item !== "object") return null;
+    const userId = String(item.userId ?? "").trim();
+    const date = String(item.date ?? "");
+    const type = item.type === undefined || item.type === "shift" ? "shift"
+      : item.type === "vacation" ? "vacation" : null;
+    if (!/^\d{1,20}$/.test(userId) || !SHIFT_DATE.test(date) || !date.startsWith(month + "-") || type === null) return null;
+    const key = userId + "|" + date;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    if (type === "shift") {
+      const start = String(item.start ?? ""), end = String(item.end ?? "");
+      if (!SHIFT_HHMM.test(start) || !SHIFT_HHMM.test(end)) return null; // end <= start валидно: ночная
+      out.push({ userId, date, type, start, end });
+    } else {
+      out.push({ userId, date, type, start: null, end: null });
+    }
+  }
+  return out;
 }
 
 export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
@@ -50,7 +65,7 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
   app.use(cors({
     origin: hdeOrigin,
     allowedHeaders: ["Content-Type", "X-Plugin-Secret"],
-    methods: ["GET", "POST", "PATCH", "OPTIONS"],
+    methods: ["GET", "POST", "PATCH", "PUT", "OPTIONS"],
   }));
 
   app.use((req, res, next) => {
@@ -79,16 +94,6 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
 
   app.use(express.json());
   app.use(express.urlencoded({ extended: true })); // HDE-вебхук может слать form-urlencoded
-
-  // Сохранённое расписание как есть (включая enabled:false) — панели нужен
-  // конфиг для формы даже у выключенного расписания; parseSchedule здесь не
-  // годится (он отбрасывает выключенное/битое в null для движка).
-  function storedSchedule() {
-    try {
-      const v = JSON.parse(getSetting(db, "schedule", "null"));
-      return v && typeof v === "object" && !Array.isArray(v) ? v : null;
-    } catch { return null; }
-  }
 
   // Вебхук эскалации. До auth-middleware: HDE-вебхук свой заголовок не шлёт → секрет в key.
   // Persist-first: engine.submit пишет задачу в SQLite синхронно, 200 уходит после записи.
@@ -119,7 +124,6 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
       fair_cooldown_sec: Number(getSetting(db, "fair_cooldown_sec", "120")),
       fair_window_sec: Number(getSetting(db, "fair_window_sec", "0")),
       department_ids: getListSetting(db, "department_ids"),
-      schedule: storedSchedule(),
     };
   }
 
@@ -149,7 +153,7 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     res.json({
       now: now(),
       badge,
-      withinSchedule: withinSchedule(parseSchedule(getSetting(db, "schedule", null)), now()),
+      withinSchedule: engine.inWindow(),
       settings: settingsPayload(),
       problems: {
         failed,
@@ -251,12 +255,6 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
         fair[key] = n;
       }
     }
-    // Расписание: валидируется целиком до записи, как остальные ключи.
-    let schedule;
-    if (req.body && req.body.schedule !== undefined) {
-      schedule = normalizeSchedule(req.body.schedule);
-      if (schedule === null) return res.status(400).json({ error: "invalid schedule" });
-    }
     if (algorithm !== undefined) setSetting(db, "algorithm", algorithm);
     // Прокси HDE.request может доставить тело form-urlencoded → enabled приходит строкой,
     // а "false"/"0" в JS truthy — без нормализации выключение молча включало бы обратно.
@@ -267,9 +265,33 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     for (const [key, value] of Object.entries(lists)) setSetting(db, key, JSON.stringify(value));
     if (maxInWork !== undefined) setSetting(db, "max_in_work", String(maxInWork));
     for (const [key, value] of Object.entries(fair)) setSetting(db, key, String(value));
-    if (schedule !== undefined) setSetting(db, "schedule", JSON.stringify(schedule));
     res.json({ now: now(), ok: true, settings: settingsPayload() });
   });
+
+  // Табель смен. Только локальный SQLite — HDE не участвует.
+  const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+  app.get("/panel/schedule", (req, res) => {
+    const month = String(req.query.month || "");
+    if (!MONTH_RE.test(month)) return res.status(400).json({ error: "invalid month" });
+    const shifts = getShiftsMonth(db, month)
+      .map((r) => ({ userId: r.user_id, date: r.date, type: r.type, start: r.start, end: r.end }));
+    res.json({ now: now(), month, shifts });
+  });
+
+  // Полная замена месяца одной кнопкой «Сохранить» (транзакция в db.js).
+  // POST-алиас: прокси HDE.request живьём проверен только на GET/POST/PATCH —
+  // панель шлёт POST, PUT оставлен для curl/интеграций.
+  const saveSchedule = (req, res) => {
+    const b = req.body || {};
+    const month = String(b.month || "");
+    if (!MONTH_RE.test(month)) return res.status(400).json({ error: "invalid month" });
+    const shifts = normalizeShifts(b.shifts, month);
+    if (shifts === null) return res.status(400).json({ error: "invalid shifts" });
+    replaceShiftsMonth(db, month, shifts);
+    res.json({ now: now(), ok: true, month, count: shifts.length });
+  };
+  app.put("/panel/schedule", saveSchedule);
+  app.post("/panel/schedule", saveSchedule);
 
   return app;
 }

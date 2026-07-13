@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
-import { openDb, setSetting, queuePush, logResult, pendingTasks } from "../src/db.js";
+import { openDb, getSetting, setSetting, queuePush, logResult, pendingTasks } from "../src/db.js";
 import { createApp } from "../src/app.js";
 
 const SECRET = "s3cret";
 
 function stubEngine() {
   const submitted = [];
-  return { submitted, submit: (t) => { submitted.push(t); return 1; }, queueIntervalMs: () => 120000 };
+  return { submitted, submit: (t) => { submitted.push(t); return 1; }, queueIntervalMs: () => 120000, inWindow: () => true };
 }
 function stubHde(over = {}) {
   return {
@@ -269,50 +269,6 @@ test("panel/load: budget → 503, прочая ошибка HDE → 502", async 
   await request(makeApp(db, stubEngine(), brokenHde)).get("/panel/load").set("X-Plugin-Secret", SECRET).expect(502);
 });
 
-test("panel/settings: schedule сохраняется (объект и JSON-строкой), отдаётся в state", async () => {
-  const db = openDb(":memory:");
-  const app = makeApp(db);
-  const sched = { enabled: true, tz: "UTC", days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" };
-  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
-    .send({ schedule: sched }).expect(200);
-  assert.deepEqual(res.body.settings.schedule, { ...sched, tz: "Europe/Moscow" });
-  // JSON-строкой (form-encoding прокси HDE ломает вложенные объекты)
-  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
-    .type("form").send("schedule=" + encodeURIComponent(JSON.stringify({ ...sched, enabled: false }))).expect(200);
-  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
-  assert.equal(st.body.settings.schedule.enabled, false); // выключенный конфиг сохранён — форма панели не теряется
-});
-
-test("panel/settings: мусор в schedule → 400, ничего не записано", async () => {
-  const db = openDb(":memory:");
-  const app = makeApp(db);
-  const base = { enabled: true, tz: "UTC", days: [1], start: "09:00", end: "18:00" };
-  for (const bad of [
-    "не-json",
-    { ...base, days: [] },                       // пустые дни
-    { ...base, days: [0, 8] },                   // дни вне 1..7
-    { ...base, days: [1, 1] },                   // дубли
-    { ...base, start: "9:00" },                  // не HH:MM
-    { ...base, start: "18:00", end: "09:00" },   // ночное окно запрещено
-  ]) {
-    await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
-      .send({ schedule: bad }).expect(400);
-  }
-  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
-  assert.equal(st.body.settings.schedule, null);
-});
-
-test("panel/state: withinSchedule — true без расписания, false вне окна", async () => {
-  const db = openDb(":memory:");
-  const app = makeApp(db);
-  let st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
-  assert.equal(st.body.withinSchedule, true); // расписания нет → 24/7
-  // now=1000 → чт 00:16 UTC → окно 09:00–18:00 закрыто
-  setSetting(db, "schedule", JSON.stringify({ enabled: true, tz: "UTC", days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" }));
-  st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
-  assert.equal(st.body.withinSchedule, false);
-});
-
 test("panel/settings: algorithm fair_daily принимается", async () => {
   const db = openDb(":memory:");
   const app = makeApp(db);
@@ -359,4 +315,73 @@ test("panel/settings: fair_* — валидация, строки от прок�
   ]) {
     await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET).send(bad).expect(400);
   }
+});
+
+test("panel/schedule: GET отдаёт месяц, PUT заменяет целиком (объект и form-строкой)", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const shifts = [
+    { userId: "1", date: "2026-07-01", type: "shift", start: "09:00", end: "18:00" },
+    { userId: "1", date: "2026-07-02", type: "shift", start: "20:00", end: "08:00" }, // ночная валидна
+    { userId: "2", date: "2026-07-01", type: "vacation" },
+  ];
+  await request(app).put("/panel/schedule").set("X-Plugin-Secret", SECRET)
+    .send({ month: "2026-07", shifts }).expect(200);
+  let res = await request(app).get("/panel/schedule?month=2026-07").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(res.body.shifts.length, 3);
+  assert.equal(res.body.shifts[2].type, "vacation");
+  assert.equal(res.body.shifts[2].start, null);
+  // form-encoded POST (так реально доставляет прокси HDE): shifts JSON-строкой;
+  // месяц заменяется целиком
+  await request(app).post("/panel/schedule").set("X-Plugin-Secret", SECRET)
+    .type("form")
+    .send("month=2026-07&shifts=" + encodeURIComponent(JSON.stringify([shifts[0]])))
+    .expect(200);
+  res = await request(app).get("/panel/schedule?month=2026-07").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(res.body.shifts.length, 1);
+});
+
+test("panel/schedule: валидация — месяц, дата вне месяца, время, дубли, тип", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const ok = { userId: "1", date: "2026-07-01", type: "shift", start: "09:00", end: "18:00" };
+  await request(app).get("/panel/schedule?month=2026-13").set("X-Plugin-Secret", SECRET).expect(400);
+  for (const bad of [
+    "не массив",
+    [{ ...ok, date: "2026-08-01" }],                       // дата вне месяца
+    [{ ...ok, start: "9:00" }],                            // не HH:MM
+    [{ ...ok, start: undefined }],                         // смена без времени
+    [ok, ok],                                              // дубль (userId, date)
+    [{ ...ok, type: "lunch" }],                            // неизвестный тип
+    [{ ...ok, userId: "abc" }],                            // нечисловой id
+    [{ ...ok, date: "2026-07-32" }],                       // несуществующий день
+  ]) {
+    await request(app).put("/panel/schedule").set("X-Plugin-Secret", SECRET)
+      .send({ month: "2026-07", shifts: bad }).expect(400);
+  }
+  // ничего не записалось
+  const res = await request(app).get("/panel/schedule?month=2026-07").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(res.body.shifts.length, 0);
+});
+
+test("panel/schedule: без секрета — 401", async () => {
+  const db = openDb(":memory:");
+  await request(makeApp(db)).get("/panel/schedule?month=2026-07").expect(401);
+  await request(makeApp(db)).put("/panel/schedule").send({ month: "2026-07", shifts: [] }).expect(401);
+});
+
+test("panel/state: withinSchedule берётся из engine.inWindow, schedule из settings исчез", async () => {
+  const db = openDb(":memory:");
+  const engine = { ...stubEngine(), inWindow: () => false };
+  const res = await request(makeApp(db, engine)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(res.body.withinSchedule, false);
+  assert.equal(res.body.settings.schedule, undefined);
+});
+
+test("panel/settings: ключ schedule больше не принимается (игнорируется без 400)", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ enabled: true, schedule: JSON.stringify({ enabled: true }) }).expect(200);
+  assert.equal(getSetting(db, "schedule", null), null); // в settings ничего не легло
 });
