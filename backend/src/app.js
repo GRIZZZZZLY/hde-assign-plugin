@@ -127,7 +127,11 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
     const lastEventId = Number(req.get("Last-Event-ID") || 0) || 0;
     // Первый коннект (нет Last-Event-ID) — догон пропущенного из журнала за окно.
     // Без id: клиент дедупит по ticketId+ts, а Last-Event-ID остаётся от живых событий.
-    if (!lastEventId) {
+    // Буфер устарел (рестарт обнулил seq в notify.js): lastEventId клиента больше
+    // текущего максимального id notifier'а → replay из буфера ничего не даст
+    // (буфер пуст, seq снова с 0) — догоняем из журнала, как при первом коннекте.
+    const bufferStale = lastEventId > notifier.currentId();
+    if (!lastEventId || bufferStale) {
       for (const r of assignedForUserSince(db, userId, now() - NOTIFY_CATCHUP_SEC)) {
         res.write(`data: ${JSON.stringify({ ticketId: r.ticket_id, userId, title: "", ts: r.ts })}\n\n`);
       }

@@ -7,12 +7,13 @@ import { createApp } from "../src/app.js";
 const SECRET = "s3cret";
 const NOTIFY_SECRET = "n0tify";
 
-function stubNotifier() {
+function stubNotifier({ currentId = () => 0 } = {}) {
   const subs = [];
   return {
     subs,
     subscribe: (res, userId) => { subs.push({ res, userId }); return () => {}; },
     publish: () => {},
+    currentId,
   };
 }
 
@@ -430,4 +431,37 @@ test("events: валидный запрос → SSE-заголовки и под
   assert.equal(res.headers["x-accel-buffering"], "no");
   assert.equal(notifier.subs.length, 1);
   assert.equal(notifier.subs[0].userId, "7");
+});
+
+// Помощник: снять SSE-поток (с опциональным Last-Event-ID) и вернуть тело,
+// накопленное до принудительного destroy соединения.
+async function readSseBody(app, path, lastEventId) {
+  let req0 = request(app).get(path).buffer(false);
+  if (lastEventId !== undefined) req0 = req0.set("Last-Event-ID", String(lastEventId));
+  return new Promise((resolve, reject) => {
+    let body = "";
+    const r = req0.end(() => {});
+    r.on("response", (response) => {
+      response.on("data", (chunk) => { body += chunk.toString(); });
+      setTimeout(() => { response.destroy(); resolve(body); }, 200);
+    });
+    r.on("error", () => {}); // destroy рвёт соединение — ошибку глотаем
+    setTimeout(() => reject(new Error("нет ответа")), 2000);
+  });
+}
+
+test("events: рестарт бекенда — Last-Event-ID больше currentId буфера → DB-догон", async () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "42", userId: "7", result: "assigned" }, 900); // в окне (now=1000, catchup 600 → since 400)
+  const notifier = stubNotifier({ currentId: () => 0 }); // буфер обнулился после рестарта
+  const body = await readSseBody(makeAppN(db, { notifier }), `/events?key=${NOTIFY_SECRET}&user=7`, 42);
+  assert.ok(body.includes('"ticketId":"42"'), "ожидался DB-догон при устаревшем буфере");
+});
+
+test("events: Last-Event-ID не превышает currentId (буфер жив) — DB-догон НЕ делается", async () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "42", userId: "7", result: "assigned" }, 900); // в окне
+  const notifier = stubNotifier({ currentId: () => 100 }); // буфер актуален, id клиента (42) не превышает его
+  const body = await readSseBody(makeAppN(db, { notifier }), `/events?key=${NOTIFY_SECRET}&user=7`, 42);
+  assert.ok(!body.includes('"ticketId":"42"'), "буфер жив (id клиента <= currentId) — DB-догон не должен срабатывать");
 });

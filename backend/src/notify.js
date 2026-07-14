@@ -60,5 +60,5 @@ export function createNotifier({
     if (hbTimer !== null) { clearIntervalImpl(hbTimer); hbTimer = null; }
   }
 
-  return { subscribe, publish, close, size: () => subscribers.size };
+  return { subscribe, publish, close, size: () => subscribers.size, currentId: () => seq };
 }

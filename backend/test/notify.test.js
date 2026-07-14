@@ -83,6 +83,16 @@ test("heartbeat пишет комментарий всем через инъек
   n.close();
 });
 
+test("currentId: 0 до publish, растёт с каждым publish", () => {
+  const n = createNotifier({ now: () => 1000 });
+  assert.equal(n.currentId(), 0);
+  const id1 = n.publish({ ticketId: "1", userId: "7", title: "" });
+  assert.equal(n.currentId(), id1);
+  const id2 = n.publish({ ticketId: "2", userId: "7", title: "" });
+  assert.equal(n.currentId(), id2);
+  assert.equal(id2, id1 + 1);
+});
+
 test("кольцевой буфер ограничен bufferSize", () => {
   const n = createNotifier({ now: () => 1000, bufferSize: 2 });
   n.publish({ ticketId: "1", userId: "7", title: "" });
