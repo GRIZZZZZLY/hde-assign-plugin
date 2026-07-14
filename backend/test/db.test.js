@@ -8,6 +8,7 @@ import {
   touchOperator, lastAssignedMap, logResult, recentResults, handledRecently, assignedCountsSince, assignedSince, assignedForUserSince,
   queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, recentErrors,
   getListSetting, seedListSetting, pruneOld, getShiftsForDates, usersWithShiftsInMonth, getShiftsMonth, replaceShiftsMonth, operatorIds,
+  operatorsList,
 } from "../src/db.js";
 
 test("settings: дефолт и запись", () => {
@@ -228,4 +229,12 @@ test("operatorIds: все user_id из operators", () => {
   touchOperator(db, "7", "Анна", 100);
   touchOperator(db, "9", "Борис", 200);
   assert.deepEqual(operatorIds(db).sort(), ["7", "9"]);
+});
+
+test("operatorsList: id и имена операторов", () => {
+  const db = openDb(":memory:");
+  touchOperator(db, "7", "Анна", 100);
+  touchOperator(db, "9", "", 200);
+  const list = operatorsList(db).sort((a, b) => a.user_id.localeCompare(b.user_id));
+  assert.deepEqual(list, [{ user_id: "7", name: "Анна" }, { user_id: "9", name: "" }]);
 });

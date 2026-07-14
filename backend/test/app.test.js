@@ -19,7 +19,10 @@ function stubNotifier({ currentId = () => 0 } = {}) {
 
 function stubEngine() {
   const submitted = [];
-  return { submitted, submit: (t) => { submitted.push(t); return 1; }, queueIntervalMs: () => 120000, inWindow: () => true };
+  return {
+    submitted, submit: (t) => { submitted.push(t); return 1; }, queueIntervalMs: () => 120000, inWindow: () => true,
+    distributionSummary: () => [{ id: "1", name: "Анна", assignedToday: 2, shift: "on_shift" }],
+  };
 }
 function stubHde(over = {}) {
   return {
@@ -480,4 +483,10 @@ test("events: Last-Event-ID не превышает currentId (буфер жив
   const notifier = stubNotifier({ currentId: () => 100 }); // буфер актуален, id клиента (42) не превышает его
   const body = await readSseBody(makeAppN(db, { notifier }), `/events?key=${NOTIFY_SECRET}&user=7`, 42);
   assert.ok(!body.includes('"ticketId":"42"'), "буфер жив (id клиента <= currentId) — DB-догон не должен срабатывать");
+});
+
+test("panel/state: содержит distribution из engine", async () => {
+  const db = openDb(":memory:");
+  const res = await request(makeApp(db)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(res.body.distribution, [{ id: "1", name: "Анна", assignedToday: 2, shift: "on_shift" }]);
 });

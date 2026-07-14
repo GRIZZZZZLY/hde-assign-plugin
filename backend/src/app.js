@@ -187,6 +187,7 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
       now: now(),
       badge,
       withinSchedule: engine.inWindow(),
+      distribution: engine.distributionSummary(),
       settings: settingsPayload(),
       problems: {
         failed,

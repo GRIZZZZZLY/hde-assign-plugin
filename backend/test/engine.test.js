@@ -628,3 +628,37 @@ test("уведомление: сбой publish не роняет назначе�
   const rows = recentResults(db, 10).filter((r) => r.result === "assigned");
   assert.equal(rows.length, 1);
 });
+
+test("distributionSummary: состав, счётчик за день, состояния смены, excluded отфильтрован", async () => {
+  const db = openDb(":memory:");
+  // «1» — в смене сейчас (03:00–12:00); «2» — график есть, сейчас не смена;
+  // «3» — без ячеек (мягкий), известен по operators; «4» — excluded, не должен попасть.
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "1", date: "1970-01-01", type: "shift", start: "03:00", end: "12:00" },
+    { userId: "2", date: "1970-01-01", type: "shift", start: "09:00", end: "18:00" },
+    { userId: "4", date: "1970-01-01", type: "shift", start: "03:00", end: "12:00" },
+  ]);
+  touchOperator(db, "1", "Анна", 500);
+  touchOperator(db, "3", "Мягкий", 500);
+  setSetting(db, "exclude_users", JSON.stringify([{ id: "4", name: "Чужой" }]));
+  // журнал: «1» два assigned сегодня (окно с полуночи МСК = ts>=-10800), один вчера; skipped не считается
+  logResult(db, { ticketId: "t1", userId: "1", result: "assigned" }, 900);
+  logResult(db, { ticketId: "t2", userId: "1", result: "assigned" }, 950);
+  logResult(db, { ticketId: "t0", userId: "1", result: "assigned" }, -20000); // до полуночи МСК
+  logResult(db, { ticketId: "t3", userId: "3", result: "skipped_duplicate" }, 940);
+  const e = makeEngine(db, mockHde({ staff: [] }));
+  const sum = e.distributionSummary().sort((a, b) => a.id.localeCompare(b.id));
+  assert.deepEqual(sum, [
+    { id: "1", name: "Анна", assignedToday: 2, shift: "on_shift" },
+    { id: "2", name: "", assignedToday: 0, shift: "off_shift" },
+    { id: "3", name: "Мягкий", assignedToday: 0, shift: "no_schedule" },
+  ]);
+});
+
+test("distributionSummary: сбой чтения → [] и ошибка в журнале, не бросает", async () => {
+  const db = openDb(":memory:");
+  const e = makeEngine(db, mockHde({ staff: [] }));
+  db.exec("DROP TABLE shifts;"); // ломаем источник
+  assert.deepEqual(e.distributionSummary(), []);
+  assert.equal(recentErrors(db, 1)[0].kind, "summary");
+});

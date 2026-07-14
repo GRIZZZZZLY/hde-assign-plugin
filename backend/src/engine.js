@@ -2,6 +2,7 @@ import {
   getSetting, setSetting, addTask, pendingTasks, finishTask, touchOperator, lastAssignedMap,
   logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, pruneOld,
   assignedCountsSince, assignedSince, getShiftsForDates, usersWithShiftsInMonth, operatorIds,
+  getListSetting, operatorsList,
 } from "./db.js";
 import { pickRoundRobin, pickLeastLoaded, pickFairDaily } from "./picker.js";
 import { onShiftAt, mskDateStr, mskMonthStr, prevMonthStartStr, MSK_OFFSET_SEC } from "./schedule.js";
@@ -76,6 +77,33 @@ export function createEngine({
     } catch (e) {
       logError(db, "schedule", e.message, now());
       return true; // сбой табеля не должен останавливать распределение
+    }
+  }
+
+  // Сводка «Раздача сегодня» для панели: кто в раздаче (график месяца ∪ operators,
+  // минус exclude), сколько назначено за окно fair_daily и в смене ли сейчас.
+  // Только локальный SQLite — 0 вызовов HDE (инвариант). Сбой не роняет /panel/state.
+  function distributionSummary() {
+    try {
+      const ctx = shiftContext();
+      const excluded = new Set(getListSetting(db, "exclude_users").map((u) => String(u.id)));
+      const names = {};
+      for (const o of operatorsList(db)) names[o.user_id] = o.name;
+      const counts = assignedCountsSince(db, windowStartTs(now(), fairWindowSec()));
+      const out = [];
+      for (const id of new Set([...ctx.monthUsers, ...Object.keys(names)])) {
+        if (excluded.has(id)) continue;
+        out.push({
+          id,
+          name: names[id] || "",
+          assignedToday: counts[id] || 0,
+          shift: ctx.monthUsers.has(id) ? (ctx.onShift(id) ? "on_shift" : "off_shift") : "no_schedule",
+        });
+      }
+      return out;
+    } catch (e) {
+      try { logError(db, "summary", e.message, now()); } catch { /* не роняем панель */ }
+      return [];
     }
   }
 
@@ -316,6 +344,7 @@ export function createEngine({
     submit,
     recover,
     inWindow,
+    distributionSummary,
     runQueueNow: () => {
       if (queueTimer !== null) { clearTimeoutImpl(queueTimer); queueTimer = null; }
       chain = chain.then(() => runQueue()).catch(() => {});

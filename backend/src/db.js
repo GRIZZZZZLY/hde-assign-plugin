@@ -203,6 +203,14 @@ export function operatorIds(db) {
   return db.prepare("SELECT user_id FROM operators").all().map((r) => r.user_id);
 }
 
+// Операторы с именами — для сводки раздачи (имя появляется после первого назначения
+// через touchOperator; до того сводка покажет голый id).
+export function operatorsList(db) {
+  // .map(...) — node:sqlite возвращает строки с null-прототипом (не проходят
+  // assert.deepEqual/strict); плоские объекты нужны и для сравнения в тестах.
+  return db.prepare("SELECT user_id, name FROM operators").all().map((r) => ({ user_id: r.user_id, name: r.name }));
+}
+
 export function queuePush(db, ticketId, ts) {
   db.prepare("INSERT OR IGNORE INTO queue(ticket_id, enqueued_ts) VALUES(?, ?)").run(String(ticketId), ts);
 }
