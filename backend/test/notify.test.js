@@ -1,0 +1,94 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createNotifier } from "../src/notify.js";
+
+// Мок res: копит записанные строки.
+function mockRes() {
+  return { chunks: [], write(s) { this.chunks.push(s); return true; } };
+}
+function payloads(res) {
+  // Возвращает распарсенные data-события (без heartbeat-комментариев).
+  return res.chunks.join("").split("\n\n").filter(Boolean)
+    .map((block) => {
+      const line = block.split("\n").find((l) => l.startsWith("data: "));
+      return line ? JSON.parse(line.slice(6)) : null;
+    }).filter(Boolean);
+}
+
+test("publish доставляет событие только подписчику с тем же userId", () => {
+  const n = createNotifier({ now: () => 1000 });
+  const a = mockRes(), b = mockRes();
+  n.subscribe(a, "7");
+  n.subscribe(b, "8");
+  n.publish({ ticketId: "42", userId: "7", title: "Тест" });
+  assert.deepEqual(payloads(a).map((e) => e.ticketId), ["42"]);
+  assert.deepEqual(payloads(b), []); // чужому не ушло
+});
+
+test("событие несёт ticketId, userId, title, ts и монотонный id", () => {
+  const n = createNotifier({ now: () => 1234 });
+  const a = mockRes();
+  n.subscribe(a, "7");
+  const id1 = n.publish({ ticketId: "1", userId: "7", title: "A" });
+  const id2 = n.publish({ ticketId: "2", userId: "7", title: "B" });
+  assert.equal(id2, id1 + 1);
+  const evs = payloads(a);
+  assert.deepEqual(evs[0], { ticketId: "1", userId: "7", title: "A", ts: 1234 });
+  assert.ok(a.chunks.join("").includes("id: " + id1 + "\n"));
+});
+
+test("replay из буфера: события с id > lastEventId и тем же userId", () => {
+  const n = createNotifier({ now: () => 1000 });
+  const early = mockRes();
+  n.subscribe(early, "7");
+  const id1 = n.publish({ ticketId: "1", userId: "7", title: "A" });
+  const id2 = n.publish({ ticketId: "2", userId: "7", title: "B" });
+  n.publish({ ticketId: "3", userId: "9", title: "C" }); // чужой — в replay не попадёт
+  const late = mockRes();
+  n.subscribe(late, "7", id1); // реконнект: видел до id1
+  assert.deepEqual(payloads(late).map((e) => e.ticketId), ["2"]); // только id2
+  assert.equal(id2, id1 + 1);
+});
+
+test("отписка: после unsubscribe события не приходят, size уменьшается", () => {
+  const n = createNotifier({ now: () => 1000 });
+  const a = mockRes();
+  const unsub = n.subscribe(a, "7");
+  assert.equal(n.size(), 1);
+  unsub();
+  assert.equal(n.size(), 0);
+  n.publish({ ticketId: "42", userId: "7", title: "X" });
+  assert.deepEqual(payloads(a), []);
+});
+
+test("cap подписчиков: сверх лимита subscribe возвращает null", () => {
+  const n = createNotifier({ now: () => 1000, maxSubscribers: 2 });
+  assert.ok(n.subscribe(mockRes(), "1"));
+  assert.ok(n.subscribe(mockRes(), "2"));
+  assert.equal(n.subscribe(mockRes(), "3"), null);
+});
+
+test("heartbeat пишет комментарий всем через инъектированный интервал", () => {
+  let tick = null;
+  const n = createNotifier({
+    now: () => 1000, heartbeatMs: 25000,
+    setIntervalImpl: (fn) => { tick = fn; return 1; },
+    clearIntervalImpl: () => { tick = null; },
+  });
+  const a = mockRes();
+  n.subscribe(a, "7");
+  tick(); // ручной тик heartbeat
+  assert.ok(a.chunks.some((c) => c.startsWith(":")), "должен быть SSE-комментарий");
+  assert.deepEqual(payloads(a), []); // heartbeat — не data-событие
+  n.close();
+});
+
+test("кольцевой буфер ограничен bufferSize", () => {
+  const n = createNotifier({ now: () => 1000, bufferSize: 2 });
+  n.publish({ ticketId: "1", userId: "7", title: "" });
+  n.publish({ ticketId: "2", userId: "7", title: "" });
+  n.publish({ ticketId: "3", userId: "7", title: "" });
+  const late = mockRes();
+  n.subscribe(late, "7", 0); // с нуля — но в буфере только последние 2
+  assert.deepEqual(payloads(late).map((e) => e.ticketId), ["2", "3"]);
+});
