@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHde, parseStaff, parseDepartments, parseStatuses } from "../src/hde.js";
+import { createHde, parseStaff, parseDepartments, parseStatuses, parseTicket } from "../src/hde.js";
 
 // Фейковый fetch: программируемые ответы + фейковые заголовки (X-Rate-Limit-Remaining,
 // content-type) — hde.js читает их через r.headers.get(name), как настоящий Headers.
@@ -37,7 +37,7 @@ const base = {
 test("getTicket: парсит владельца (owner_id плоско)", async () => {
   const f = fakeFetch([{ status: 200, body: { data: { id: 42, owner_id: 7 } } }]);
   const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
-  assert.deepEqual(await hde.getTicket("42"), { id: "42", ownerId: "7" });
+  assert.deepEqual(await hde.getTicket("42"), { id: "42", ownerId: "7", title: "" });
   assert.ok(f.calls[0].url.includes("/tickets/42"));
   assert.ok(f.calls[0].opts.headers.Authorization.startsWith("Basic "));
   assert.equal(f.calls[0].opts.headers.Accept, "application/json");
@@ -48,6 +48,19 @@ test("getTicket: owner_id=0 → ownerId=null (нет исполнителя)", a
   const f = fakeFetch([{ status: 200, body: { data: { id: 42, owner_id: 0 } } }]);
   const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
   assert.equal((await hde.getTicket("42")).ownerId, null);
+});
+
+test("parseTicket: отдаёт title из data", () => {
+  const t = parseTicket({ data: { id: 48213, owner_id: 0, title: "Не приходит чек" } });
+  assert.equal(t.id, "48213");
+  assert.equal(t.ownerId, null);
+  assert.equal(t.title, "Не приходит чек");
+});
+
+test("parseTicket: title по умолчанию пустая строка", () => {
+  const t = parseTicket({ data: { id: 1, owner_id: 5 } });
+  assert.equal(t.title, "");
+  assert.equal(t.ownerId, "5");
 });
 
 test("listSupportStaff: маппинг онлайн-статуса и имени", async () => {

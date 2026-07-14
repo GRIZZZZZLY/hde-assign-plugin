@@ -244,7 +244,11 @@ export function createHde({
 // GET /tickets/{id} → {data: {id, owner_id, ...}}; owner_id плоский, 0 = нет исполнителя.
 export function parseTicket(json) {
   const d = json.data || json;
-  return { id: String(d.id), ownerId: d.owner_id ? String(d.owner_id) : null };
+  return {
+    id: String(d.id),
+    ownerId: d.owner_id ? String(d.owner_id) : null,
+    title: String(d.title ?? d.subject ?? ""),
+  };
 }
 
 // GET /users/?group_list=N → {data: [...]}; фильтр по спайку: только активные
