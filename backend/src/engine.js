@@ -35,6 +35,7 @@ function createFairCounter(rows) {
 // и только потом ставит её в цепочку — падение процесса не теряет тикет (recover()).
 export function createEngine({
   db, hde, now = () => Math.floor(Date.now() / 1000),
+  notifier = { publish() {} },
   dedupSec = 600, maxAttempts = 5, retries = 3,
   retentionSec = 604800, cleanupThrottleSec = 86400,
   baseIntervalMs = 120000, maxIntervalMs = 900000,
@@ -214,6 +215,14 @@ export function createEngine({
     const assignedTs = now();
     touchOperator(db, picked.id, picked.name, assignedTs);
     logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned" }, assignedTs);
+    // Уведомление адресату (SSE). Целиком в try/catch: сбой доставки уведомления
+    // не должен ронять конвейер назначения (принцип maybePrune). 0 вызовов HDE —
+    // title взят из уже полученного ticket.
+    try {
+      notifier.publish({ ticketId, userId: picked.id, title: ticket.title, ts: assignedTs });
+    } catch (e) {
+      logError(db, "notify", `#${ticketId}: ${e.message}`, now());
+    }
     queueRemove(db, ticketId);
     return { status: "assigned", picked, assignedTs };
   }

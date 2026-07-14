@@ -4,11 +4,11 @@ import { openDb, setSetting, getSetting, queueList, queuePush, queueRemove, rece
 import { createEngine } from "../src/engine.js";
 
 // Мок hde: программируемые ответы, счётчик вызовов.
-function mockHde({ ticketOwner = null, staff = [], counts = {}, assignError = null } = {}) {
+function mockHde({ ticketOwner = null, staff = [], counts = {}, assignError = null, title = undefined } = {}) {
   const calls = { getTicket: 0, listSupportStaff: 0, countInWork: 0, assignTicket: [], bumpInWork: [] };
   return {
     calls,
-    async getTicket(id) { calls.getTicket++; return { id: String(id), ownerId: typeof ticketOwner === "function" ? ticketOwner(id) : ticketOwner }; },
+    async getTicket(id) { calls.getTicket++; return { id: String(id), ownerId: typeof ticketOwner === "function" ? ticketOwner(id) : ticketOwner, title }; },
     async listSupportStaff() { calls.listSupportStaff++; return staff; },
     async countInWork() { calls.countInWork++; return counts; },
     bumpInWork(uid) { calls.bumpInWork.push(String(uid)); },
@@ -590,4 +590,41 @@ test("ретенция: recover() чистит смены старше прош�
   await e.idle();
   assert.equal(getShiftsMonth(db, "1969-11").length, 0);
   assert.equal(getShiftsMonth(db, "1969-12").length, 1);
+});
+
+test("уведомление: publish вызван при assigned с userId, title, ts", async () => {
+  const db = openDb(":memory:");
+  const published = [];
+  const notifier = { publish: (e) => published.push(e) };
+  const hde = mockHde({ staff: ONLINE, title: "Тема тикета" });
+  const e = makeEngine(db, hde, { notifier });
+  e.submit("42");
+  await e.idle();
+  assert.equal(published.length, 1);
+  assert.equal(published[0].ticketId, "42");
+  assert.equal(published[0].userId, "1");
+  assert.equal(published[0].title, "Тема тикета");
+  assert.equal(published[0].ts, 1000);
+});
+
+test("уведомление: publish НЕ вызван, если исполнитель уже назначен", async () => {
+  const db = openDb(":memory:");
+  const published = [];
+  const notifier = { publish: (e) => published.push(e) };
+  const hde = mockHde({ ticketOwner: "9", staff: ONLINE, title: "T" });
+  const e = makeEngine(db, hde, { notifier });
+  e.submit("42");
+  await e.idle();
+  assert.equal(published.length, 0);
+});
+
+test("уведомление: сбой publish не роняет назначение (тикет назначен, в журнале assigned)", async () => {
+  const db = openDb(":memory:");
+  const notifier = { publish: () => { throw new Error("SSE упал"); } };
+  const hde = mockHde({ staff: ONLINE, title: "T" });
+  const e = makeEngine(db, hde, { notifier });
+  e.submit("42");
+  await e.idle();
+  const rows = recentResults(db, 10).filter((r) => r.result === "assigned");
+  assert.equal(rows.length, 1);
 });
