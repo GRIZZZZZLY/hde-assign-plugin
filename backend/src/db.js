@@ -154,6 +154,14 @@ export function assignedSince(db, sinceTs) {
   ).all(sinceTs);
 }
 
+// Догон уведомления адресату при первом коннекте SSE: assigned этому user_id за
+// окно (по умолчанию 10 мин). Только локальный SELECT — HDE не трогаем.
+export function assignedForUserSince(db, userId, sinceTs) {
+  return db.prepare(
+    "SELECT ticket_id, ts FROM assignments WHERE result = 'assigned' AND user_id = ? AND ts >= ? ORDER BY ts"
+  ).all(String(userId), sinceTs);
+}
+
 // — Табель смен (Вариант «график»): только локальный SQLite, HDE не трогаем —
 
 export function getShiftsForDates(db, dates) {

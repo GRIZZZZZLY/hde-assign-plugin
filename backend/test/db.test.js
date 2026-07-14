@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   openDb, getSetting, setSetting, addTask, pendingTasks, finishTask,
-  touchOperator, lastAssignedMap, logResult, recentResults, handledRecently, assignedCountsSince, assignedSince,
+  touchOperator, lastAssignedMap, logResult, recentResults, handledRecently, assignedCountsSince, assignedSince, assignedForUserSince,
   queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, recentErrors,
   getListSetting, seedListSetting, pruneOld, getShiftsForDates, usersWithShiftsInMonth, getShiftsMonth, replaceShiftsMonth, operatorIds,
 } from "../src/db.js";
@@ -162,6 +162,18 @@ test("assignedSince: сырые assigned в окне, по возрастани�
   assert.deepEqual(assignedSince(db, 100).map(({ user_id, ts }) => ({ user_id, ts })), [
     { user_id: "8", ts: 100 }, { user_id: "7", ts: 200 },
   ]);
+});
+
+test("assignedForUserSince: только assigned этого юзера в окне, по возрастанию ts", () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "10", userId: "7", result: "assigned" }, 100);
+  logResult(db, { ticketId: "11", userId: "8", result: "assigned" }, 150); // другой юзер
+  logResult(db, { ticketId: "12", userId: "7", result: "queued" }, 160);   // не assigned
+  logResult(db, { ticketId: "13", userId: "7", result: "assigned" }, 50);  // до окна
+  logResult(db, { ticketId: "14", userId: "7", result: "assigned" }, 200);
+  const rows = assignedForUserSince(db, "7", 100);
+  assert.deepEqual(rows.map((r) => r.ticket_id), ["10", "14"]);
+  assert.deepEqual(rows.map((r) => r.ts), [100, 200]);
 });
 
 test("shifts: replaceShiftsMonth пишет месяц и заменяет его целиком; vacation без времени", () => {
