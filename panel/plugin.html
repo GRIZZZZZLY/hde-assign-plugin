@@ -132,26 +132,19 @@
   .asg-btn-danger:hover { background: #a93226; border-color: #a93226; }
   .asg-btn-sm { min-height: 32px; padding: 6px 12px; font-size: 12px; }
 
-  /* ——— Ростер сотрудников ——— */
+  /* ——— Раздача сегодня (сводка) ——— */
   .asg-rcard { padding: 20px 0 8px; overflow: hidden; }
   .asg-rhead { padding: 0 20px; }
   .asg-rhint { font-weight: 400; font-size: 12px; }
-  .asg-rload { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 20px 10px; }
-  #asg-load-info { font-size: 11px; color: var(--asg-muted); }
-  .asg-roster { max-height: min(420px, 46vh); overflow: auto; border-top: 1px solid var(--asg-row-line); }
-  .asg-ros-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px 20px; border-bottom: 1px solid var(--asg-row-line); transition: opacity var(--asg-dur), background 150ms; }
-  .asg-ros-row:last-child { border-bottom: 0; }
-  .asg-ros-row:hover { background: #fafbfc; }
-  .asg-ros-dim { opacity: .6; }
-  .asg-st-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--asg-faint); }
-  .asg-st-dot.asg-st-online { background: var(--asg-success); }
-  .asg-st-dot.asg-st-hold { background: var(--asg-warn); }
-  .asg-st-dot.asg-st-unknown { background: transparent; border: 1.5px solid var(--asg-faint); }
-  .asg-ros-status { flex: none; width: 76px; font-size: 12px; color: var(--asg-muted); }
-  .asg-ros-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .asg-ros-load { flex: none; width: 24px; text-align: right; font-size: 13px; font-weight: 650; color: var(--asg-text); }
-  .asg-ros-load.asg-ros-load-zero { color: var(--asg-faint); }
-  .asg-ros-sw { flex: none; }
+  .asg-sum-scroll { max-height: min(420px, 46vh); overflow: auto; border-top: 1px solid var(--asg-row-line); }
+  table.asg-sum { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .asg-sum th { text-align: left; color: #7a8496; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .03em; padding: 6px 10px 4px; position: sticky; top: 0; background: #fff; }
+  .asg-sum td { padding: 5px 10px; border-top: 1px solid var(--asg-row-line); }
+  .asg-sum .asg-sum-n { font-weight: 700; font-size: 15px; }
+  .asg-sum .asg-sum-dim td { color: #8a93a3; }
+  .asg-sum-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; }
+  .asg-sum-dot.asg-on { background: #16a34a; }
+  .asg-sum-soft { color: #8a93a3; font-size: 11px; }
 
   /* ——— Проблемы / Очередь ——— */
   .asg-problems { border: 1px solid rgba(245,108,108,.45); border-left: 3px solid var(--asg-danger); color: var(--asg-text); }
@@ -207,7 +200,7 @@
   .asg-toast-ok  { border-left: 3px solid var(--asg-success); }
   .asg-toast-err { border-left: 3px solid var(--asg-danger); color: var(--asg-danger-deep); }
   @media (prefers-reduced-motion: reduce) {
-    #asg-root *, .asg-slider, .asg-slider:after, .asg-toast, .asg-acc-chev { transition: none !important; }
+    #asg-root *, .asg-slider, .asg-slider:after, .asg-toast { transition: none !important; }
     .asg-spin, .asg-flash-ok { animation: none !important; }
   }
 
@@ -331,13 +324,16 @@
 
     <section class="asg-card asg-rcard">
       <div class="asg-card-title asg-title-row asg-rhead">
-        <span>Сотрудники <span id="asg-roster-hint" class="asg-dim asg-rhint"></span></span>
+        <span>Раздача сегодня <span id="asg-sum-hint" class="asg-dim asg-rhint"></span></span>
+        <button type="button" class="asg-btn asg-btn-sm" id="asg-load-btn">Обновить из HDE</button>
       </div>
-      <div class="asg-rload">
-        <button type="button" class="asg-btn asg-btn-sm" id="asg-load-btn">Обновить статусы и нагрузку</button>
-        <span id="asg-load-info"></span>
+      <div class="asg-sum-scroll">
+        <table class="asg-sum">
+          <thead><tr><th></th><th>Сотрудник</th><th>Назначено</th><th>В работе</th></tr></thead>
+          <tbody id="asg-sum-body"></tbody>
+        </table>
       </div>
-      <div id="asg-roster" class="asg-roster" role="list" aria-label="Сотрудники пула"></div>
+      <div id="asg-sum-empty" class="asg-empty" style="display:none">Нет данных — участники появятся после заполнения графика или первого назначения.</div>
     </section>
 
    </div><!-- /col-left -->
@@ -563,8 +559,6 @@
   };
   var ALG_RU = { round_robin: "Вариант 1", least_loaded: "Вариант 2", fair_daily: "Вариант 3" };
 
-  var CAND = { exclude_users: [], pilot_users: [] }; // текущие списки (последний state)
-
   function updateAlgSections(alg) {
     var fair = alg === "fair_daily";
     $("asg-fair-block").style.display = fair ? "" : "none";
@@ -572,131 +566,43 @@
   }
 
   // Снимки из HDE — ТОЛЬКО по явному клику (фонового опроса нет, инвариант проекта).
-  // STAFF: /panel/staff → [{id, name, status}], null — снимка ещё не было.
   // LOADCOUNTS: /panel/load → {userId: n}, null — снимка ещё не было.
-  var STAFF = null;
+  // HDENAMES: /panel/staff → {userId: имя} — подстраховка для строк distribution без имени.
   var LOADCOUNTS = null;
-  var STATUS_RU = { online: "онлайн", "on-hold": "в ожидании", offline: "офлайн" };
-  var STATUS_RANK = { online: 0, "on-hold": 1, offline: 2 };
+  var HDENAMES = {};
+  var LASTDIST = []; // последний st.distribution — для перерисовки после «Обновить из HDE»
 
-  // Сводный список для ростера: снимок staff + люди из настроек, которых в снимке
-  // нет (уволены/сменили группу) — иначе с них нельзя снять роль.
-  function rosterItems() {
-    var byId = {}, items = [];
-    function add(id, name, status) {
-      id = String(id);
-      if (byId[id]) return;
-      var it = { id: id, name: name || ("id " + id), status: status };
-      byId[id] = it; items.push(it);
-    }
-    (STAFF || []).forEach(function (u) { add(u.id, u.name, u.status || (u.online ? "online" : "offline")); });
-    CAND.exclude_users.forEach(function (u) { add(u.id, u.name, null); });
-    CAND.pilot_users.forEach(function (u) { add(u.id, u.name, null); });
-    var ex = {}, pi = {};
-    CAND.exclude_users.forEach(function (u) { ex[String(u.id)] = true; });
-    CAND.pilot_users.forEach(function (u) { pi[String(u.id)] = true; });
-    items.forEach(function (it) { it.role = ex[it.id] ? "exclude" : pi[it.id] ? "pilot" : "normal"; });
-    items.sort(function (a, b) { // онлайн выше, внутри статуса — по алфавиту
-      var ra = it2rank(a), rb = it2rank(b);
-      return ra !== rb ? ra - rb : a.name.localeCompare(b.name, "ru");
+  // Сводка «Раздача сегодня»: distribution с бекенда (Task 1) — participants по графику смен
+  // + fallback по online, для каждого assignedToday за окно (см. CLAUDE.md fair_daily). В смене —
+  // сверху; внутри групп — по назначено убыв. (перекос раздачи виден сразу).
+  function renderSummary(distribution) {
+    var body = $("asg-sum-body");
+    var empty = $("asg-sum-empty");
+    if (!body) return;
+    var items = (distribution || []).slice();
+    items.sort(function (a, b) {
+      var ga = a.shift === "on_shift" ? 0 : 1, gb = b.shift === "on_shift" ? 0 : 1;
+      if (ga !== gb) return ga - gb;
+      return b.assignedToday - a.assignedToday;
     });
-    function it2rank(it) { return it.status != null && STATUS_RANK[it.status] != null ? STATUS_RANK[it.status] : 3; }
-    return items;
-  }
-
-  // Эффективное состояние строки: участвует ли сотрудник в распределении.
-  function isAssigned(it, pilotActive) {
-    return it.role !== "exclude" && (!pilotActive || it.role === "pilot");
-  }
-
-  // Тумблер «назначается/выключен». Оба списка пересобираются из видимого состояния
-  // ВСЕХ строк, а не точечной правкой: пустой pilot-список у бекенда значит
-  // «назначаются все», и удаление последнего пилотного иначе молча включило бы
-  // остальных. Пересборка фиксирует состояние каждого явно. Один PATCH — атомарно;
-  // при ошибке load() внутри saveSettings откатит UI к серверному состоянию.
-  function setAssigned(item, on) {
-    var pilotActive = CAND.pilot_users.length > 0;
-    // Без снимка staff ростер видит только людей из списков: выключение последнего
-    // включённого опустошило бы pilot-список и молча включило бы НЕизвестных сотрудников.
-    if (!on && pilotActive && !STAFF &&
-        CAND.pilot_users.length === 1 && String(CAND.pilot_users[0].id) === item.id) {
-      toast("err", "Сначала нажмите «Обновить статусы и нагрузку» — без полного списка нельзя выключить последнего включённого");
-      return false;
-    }
-    var ex = [], pi = [];
-    rosterItems().forEach(function (o) {
-      var oOn = o.id === item.id ? on : isAssigned(o, pilotActive);
-      // Списки — JSON-строкой: form-encoding прокси HDE теряет пустой массив,
-      // без этого очистка списка не доезжает до бекенда.
-      if (!oOn) ex.push({ id: o.id, name: o.name });
-      else if (pilotActive) pi.push({ id: o.id, name: o.name });
-    });
-    saveSettings(
-      { exclude_users: JSON.stringify(ex), pilot_users: JSON.stringify(pi) },
-      item.name + (on ? " — назначается" : " — выключен"), []
-    );
-    return true;
-  }
-
-  function renderRoster(settings) {
-    if (settings) {
-      CAND.exclude_users = settings.exclude_users || [];
-      CAND.pilot_users = settings.pilot_users || [];
-    }
-    var pilotActive = CAND.pilot_users.length > 0;
-    var box = $("asg-roster");
-    box.innerHTML = "";
-    var items = rosterItems();
-    var nOn = items.filter(function (it) { return isAssigned(it, pilotActive); }).length;
-    $("asg-roster-hint").textContent = items.length
-      ? "· включено " + nOn + " · выключено " + (items.length - nOn)
-      : "";
-    if (!items.length) {
-      var em = document.createElement("div");
-      em.className = "asg-empty";
-      em.textContent = "Нажмите «Обновить статусы и нагрузку» — список загрузится из HDE.";
-      box.appendChild(em);
-      return;
-    }
+    body.innerHTML = "";
+    empty.style.display = items.length ? "none" : "";
+    var onCount = 0, total = 0;
     items.forEach(function (it) {
-      var assigned = isAssigned(it, pilotActive);
-      var row = document.createElement("div");
-      row.className = "asg-ros-row" + (assigned ? "" : " asg-ros-dim");
-      row.setAttribute("role", "listitem");
-      var dot = document.createElement("span");
-      dot.className = "asg-st-dot" +
-        (it.status === "online" ? " asg-st-online" : it.status === "on-hold" ? " asg-st-hold" : it.status == null ? " asg-st-unknown" : "");
-      row.appendChild(dot);
-      var stx = document.createElement("span"); // статус текстом — не только цветом точки
-      stx.className = "asg-ros-status";
-      stx.textContent = it.status == null ? "—" : (STATUS_RU[it.status] || it.status);
-      row.appendChild(stx);
-      var nm = document.createElement("span");
-      nm.className = "asg-ros-name"; nm.textContent = it.name; nm.title = it.name + " · id " + it.id;
-      row.appendChild(nm);
-      var ld = document.createElement("span");
-      var cnt = LOADCOUNTS ? (LOADCOUNTS[it.id] || 0) : null;
-      ld.className = "asg-ros-load" + (cnt ? "" : " asg-ros-load-zero");
-      ld.title = "тикетов «в работе»";
-      ld.textContent = cnt == null ? "" : String(cnt);
-      row.appendChild(ld);
-      var sw = document.createElement("label");
-      sw.className = "asg-switch asg-ros-sw";
-      sw.title = assigned ? "Назначается — нажмите, чтобы выключить" : "Выключен — нажмите, чтобы включить";
-      var cb = document.createElement("input");
-      cb.type = "checkbox"; cb.checked = assigned;
-      cb.setAttribute("aria-label", "Назначать: " + it.name);
-      var sl = document.createElement("span");
-      sl.className = "asg-slider";
-      sw.appendChild(cb); sw.appendChild(sl);
-      cb.addEventListener("change", function () {
-        if (inFlight) { cb.checked = !cb.checked; return; } // идёт другое сохранение — откат
-        if (!setAssigned(it, cb.checked)) { cb.checked = !cb.checked; return; }
-        row.classList.add("asg-pending"); // строка гаснет; итог сверит load()
-      });
-      row.appendChild(sw);
-      box.appendChild(row);
+      if (it.shift === "on_shift") onCount++;
+      total += it.assignedToday;
+      var tr = document.createElement("tr");
+      if (it.shift !== "on_shift") tr.className = "asg-sum-dim";
+      var dot = "<span class=\"asg-sum-dot" + (it.shift === "on_shift" ? " asg-on" : "") + "\"></span>";
+      var name = esc(it.name || HDENAMES[it.id] || ("id " + it.id));
+      if (it.shift === "no_schedule") name += " <span class=\"asg-sum-soft\">по online</span>";
+      var load = LOADCOUNTS ? String(LOADCOUNTS[it.id] || 0) : "—";
+      tr.innerHTML = "<td>" + dot + "</td><td>" + name + "</td><td class=\"asg-sum-n\">" + it.assignedToday + "</td><td>" + load + "</td>";
+      body.appendChild(tr);
     });
+    $("asg-sum-hint").textContent = items.length
+      ? "· в смене " + onCount + " из " + items.length + " · назначено сегодня " + total
+      : "";
   }
 
   function setBadge(cls, text) {
@@ -860,7 +766,8 @@
     $("asg-fair-cooldown").value = st.settings.fair_cooldown_sec;
     $("asg-fair-window").value = st.settings.fair_window_sec;
     updateAlgSections(st.settings.algorithm);
-    renderRoster(st.settings);
+    LASTDIST = st.distribution || [];
+    renderSummary(LASTDIST);
 
     var parts = [];
     if (p.failed.length) parts.push("<b>Отказы:</b> " + p.failed.map(function (f) { return "#" + esc(f.ticket_id) + " — " + esc(f.reason); }).join("; "));
@@ -906,52 +813,37 @@
     });
   }
 
-  function hdeErr(e) {
-    var msg = e && e.message ? String(e.message) : String(e);
-    return (msg.indexOf("budget") >= 0 || msg.indexOf("503") >= 0)
-      ? "лимит запросов HDE — попробуйте позже" : msg;
-  }
-  // Снимок нагрузки (/panel/load): цифры «N в работе», сами не обновляются.
-  // Отдельно от статусов: выбор Варианта 2 тянет только нагрузку (бюджет HDE).
+  // Снимок нагрузки (/panel/load): цифры «в работе» в сводке, сами не обновляются.
+  // Отдельно от снимка имён: выбор Варианта 2 тянет только нагрузку (бюджет HDE).
   function loadCounts() {
     var b = $("asg-load-btn");
     if (b.disabled) return;
     b.disabled = true; b.classList.add("asg-pending");
-    $("asg-load-info").textContent = "загрузка…";
     return req("GET", "/panel/load").then(function (r) {
       LOADCOUNTS = r.counts || {};
-      $("asg-load-info").textContent = "нагрузка на " + new Date().toLocaleTimeString();
     }).catch(function (e) {
-      $("asg-load-info").textContent = "нагрузка не загрузилась: " + hdeErr(e);
+      toast("err", errText(e));
     }).then(function () {
-      renderRoster();
+      renderSummary(LASTDIST);
       b.disabled = false; b.classList.remove("asg-pending");
     });
   }
-  // Кнопка «Обновить статусы и нагрузку»: /panel/staff (статусы + имена) и /panel/load.
-  // Единственные места, где панель зовёт HDE, — по явному клику, фонового опроса нет.
-  function fetchRoster() {
-    var b = $("asg-load-btn");
-    if (b.disabled) return;
-    b.disabled = true; b.classList.add("asg-pending");
-    $("asg-load-info").textContent = "загрузка…";
-    req("GET", "/panel/staff").then(function (r) {
-      STAFF = r.staff || [];
-      return req("GET", "/panel/load").then(function (lr) {
-        LOADCOUNTS = lr.counts || {};
-        $("asg-load-info").textContent = "снимок на " + new Date().toLocaleTimeString();
-      }, function (e) { // статусы уже есть — показываем их, нагрузка отдельной ошибкой
-        $("asg-load-info").textContent = "статусы на " + new Date().toLocaleTimeString() + " · нагрузка: " + hdeErr(e);
-      });
-    }, function (e) {
-      $("asg-load-info").textContent = "не загрузилось: " + hdeErr(e);
-    }).then(function () {
-      renderRoster();
-      b.disabled = false; b.classList.remove("asg-pending");
-      load(); // /panel/staff подтянул имена в списки настроек (backfill) — освежаем state
+  // Кнопка «Обновить из HDE»: /panel/load (нагрузка «в работе») и /panel/staff (имена
+  // для строк distribution без имени). Единственное место, где панель по клику зовёт
+  // оба снимка сразу, — фонового опроса нет (инвариант проекта).
+  $("asg-load-btn").addEventListener("click", function () {
+    var btn = this;
+    btn.disabled = true;
+    Promise.all([req("GET", "/panel/load"), req("GET", "/panel/staff")]).then(function (rs) {
+      LOADCOUNTS = (rs[0] && rs[0].counts) || {};
+      ((rs[1] && rs[1].staff) || []).forEach(function (u) { HDENAMES[String(u.id)] = u.name; });
+      renderSummary(LASTDIST);
+      btn.disabled = false;
+    }).catch(function (e) {
+      btn.disabled = false;
+      toast("err", errText(e));
     });
-  }
-  $("asg-load-btn").addEventListener("click", fetchRoster);
+  });
 
   // Только ручное обновление и явные действия — никакого фонового опроса (урок таймера).
   $("asg-refresh").addEventListener("click", function () {
