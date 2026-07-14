@@ -4,8 +4,9 @@ import { createHde } from "./hde.js";
 import { createEngine } from "./engine.js";
 import { createApp } from "./app.js";
 import { createStats } from "./stats.js";
+import { createNotifier } from "./notify.js";
 
-const REQUIRED = ["PLUGIN_SECRET", "HDE_ORIGIN", "HDE_BASE_URL", "HDE_AUTH_USER", "HDE_AUTH_TOKEN", "HDE_DEPARTMENT_ID", "HDE_IN_WORK_STATUSES"];
+const REQUIRED = ["PLUGIN_SECRET", "NOTIFY_SECRET", "HDE_ORIGIN", "HDE_BASE_URL", "HDE_AUTH_USER", "HDE_AUTH_TOKEN", "HDE_DEPARTMENT_ID", "HDE_IN_WORK_STATUSES"];
 const missing = REQUIRED.filter((k) => !process.env[k]);
 if (missing.length) {
   console.error(`FATAL: не заданы ${missing.join(", ")} (см. .env.example)`);
@@ -43,8 +44,14 @@ const hde = createHde({
     departmentCsv: getListSetting(db, "department_ids").map((u) => u.id).join(","),
   }),
 });
-const engine = createEngine({ db, hde });
-const app = createApp({ db, engine, hde, secret: process.env.PLUGIN_SECRET, hdeOrigin: process.env.HDE_ORIGIN, stats });
+const notifier = createNotifier();
+const engine = createEngine({ db, hde, notifier });
+const app = createApp({
+  db, engine, hde, notifier,
+  secret: process.env.PLUGIN_SECRET,
+  notifySecret: process.env.NOTIFY_SECRET,
+  hdeOrigin: process.env.HDE_ORIGIN, stats,
+});
 
 // Отказоустойчивость: подхватываем задачи и очередь, пережившие рестарт.
 engine.recover();
@@ -52,3 +59,9 @@ engine.recover();
 const port = Number(process.env.PORT || 3001);
 const host = process.env.HOST || "127.0.0.1"; // наружу смотрит только nginx; секретные endpoint'ы не торчат на 0.0.0.0
 app.listen(port, host, () => console.log(`HDE assign backend on ${host}:${port}`));
+
+// Graceful shutdown: закрываем heartbeat-таймер notifier'а (SSE), чтобы не
+// оставлять висящих интервалов при штатной остановке процесса.
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  process.on(sig, () => { notifier.close(); process.exit(0); });
+}
