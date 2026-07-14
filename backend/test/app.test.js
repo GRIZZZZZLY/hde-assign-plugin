@@ -5,6 +5,16 @@ import { openDb, getSetting, setSetting, queuePush, logResult, pendingTasks } fr
 import { createApp } from "../src/app.js";
 
 const SECRET = "s3cret";
+const NOTIFY_SECRET = "n0tify";
+
+function stubNotifier() {
+  const subs = [];
+  return {
+    subs,
+    subscribe: (res, userId) => { subs.push({ res, userId }); return () => {}; },
+    publish: () => {},
+  };
+}
 
 function stubEngine() {
   const submitted = [];
@@ -20,6 +30,13 @@ function stubHde(over = {}) {
 }
 function makeApp(db, engine = stubEngine(), hde = stubHde()) {
   return createApp({ db, engine, hde, secret: SECRET, hdeOrigin: "https://acc.example", now: () => 1000 });
+}
+function makeAppN(db, { engine = stubEngine(), hde = stubHde(), notifier = stubNotifier() } = {}) {
+  return createApp({
+    db, engine, hde, notifier,
+    secret: SECRET, notifySecret: NOTIFY_SECRET,
+    hdeOrigin: "https://acc.example", now: () => 1000,
+  });
 }
 
 test("webhook: без секрета 401, engine не тронут", async () => {
@@ -384,4 +401,33 @@ test("panel/settings: ключ schedule больше не принимается
   await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
     .send({ enabled: true, schedule: JSON.stringify({ enabled: true }) }).expect(200);
   assert.equal(getSetting(db, "schedule", null), null); // в settings ничего не легло
+});
+
+test("events: без ключа → 401", async () => {
+  const db = openDb(":memory:");
+  await request(makeAppN(db)).get("/events?user=7").expect(401);
+});
+
+test("events: неверный user → 400", async () => {
+  const db = openDb(":memory:");
+  await request(makeAppN(db)).get(`/events?key=${NOTIFY_SECRET}&user=abc`).expect(400);
+});
+
+test("events: валидный запрос → SSE-заголовки и подписка", async () => {
+  const db = openDb(":memory:");
+  const notifier = stubNotifier();
+  const req0 = request(makeAppN(db, { notifier }))
+    .get(`/events?key=${NOTIFY_SECRET}&user=7`)
+    .buffer(false); // не ждать конца потока
+  // Дать серверу записать заголовки, затем прервать соединение.
+  const res = await new Promise((resolve, reject) => {
+    const r = req0.end(() => {});
+    r.on("response", (response) => { response.destroy(); resolve(response); });
+    r.on("error", () => {}); // destroy рвёт соединение — ошибку глотаем
+    setTimeout(() => reject(new Error("нет ответа")), 2000);
+  });
+  assert.equal(res.headers["content-type"], "text/event-stream");
+  assert.equal(res.headers["x-accel-buffering"], "no");
+  assert.equal(notifier.subs.length, 1);
+  assert.equal(notifier.subs[0].userId, "7");
 });

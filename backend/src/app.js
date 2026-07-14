@@ -2,7 +2,7 @@ import express from "express";
 import cors from "cors";
 import {
   getSetting, setSetting, getListSetting, queueList, recentResults, recentErrors,
-  getShiftsMonth, replaceShiftsMonth,
+  getShiftsMonth, replaceShiftsMonth, assignedForUserSince,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
 
@@ -59,7 +59,7 @@ function normalizeShifts(v, month) {
   return out;
 }
 
-export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
+export function createApp({ db, engine, hde, secret, notifySecret, notifier, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
   const app = express();
 
   app.use(cors({
@@ -106,6 +106,35 @@ export function createApp({ db, engine, hde, secret, hdeOrigin, now = () => Math
     if (!/^\d{1,20}$/.test(ticketId)) return res.status(400).json({ error: "invalid ticket_id" }); // id тикета HDE — число; шальные строки не пускаем в БД/URL
     engine.submit(ticketId);
     res.json({ now: now(), ok: true });
+  });
+
+  // SSE-поток уведомлений о назначении. До auth-middleware: EventSource не шлёт
+  // кастомные заголовки → секрет в key (свой, read-only NOTIFY_SECRET; админский
+  // PLUGIN_SECRET сюда не годится). Внешний путь /assign/events (nginx срезает
+  // /assign/). Ноль вызовов HDE: живые события из notifier, догон — из SQLite.
+  const NOTIFY_CATCHUP_SEC = 600;
+  app.get("/events", (req, res) => {
+    if ((req.query.key || "") !== notifySecret) return res.status(401).json({ error: "unauthorized" });
+    const userId = String(req.query.user || "").trim();
+    if (!/^\d{1,20}$/.test(userId)) return res.status(400).json({ error: "invalid user" });
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      "Connection": "keep-alive",
+      "X-Accel-Buffering": "no", // nginx: не буферизовать поток (см. spike-results)
+    });
+    res.write("retry: 3000\n\n"); // клиенту: реконнект через 3 сек
+    const lastEventId = Number(req.get("Last-Event-ID") || 0) || 0;
+    // Первый коннект (нет Last-Event-ID) — догон пропущенного из журнала за окно.
+    // Без id: клиент дедупит по ticketId+ts, а Last-Event-ID остаётся от живых событий.
+    if (!lastEventId) {
+      for (const r of assignedForUserSince(db, userId, now() - NOTIFY_CATCHUP_SEC)) {
+        res.write(`data: ${JSON.stringify({ ticketId: r.ticket_id, userId, title: "", ts: r.ts })}\n\n`);
+      }
+    }
+    const unsubscribe = notifier.subscribe(res, userId, lastEventId);
+    if (!unsubscribe) { res.end(); return; } // cap подписчиков исчерпан
+    req.on("close", unsubscribe);
   });
 
   app.use((req, res, next) => {
