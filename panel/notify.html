@@ -1,0 +1,315 @@
+<!-- Плагин-уведомитель «Тикет назначен» для HDE (тип «Глобально» — грузится у КАЖДОГО
+     агента на КАЖДОЙ странице, в отличие от plugin.html, который живёт как «Раздел» в админке).
+     Переменные плагина (задаются в админке HDE при регистрации):
+       client API_BASE      = https://hde-bot.duckdns.org:8443/assign
+       client NOTIFY_SECRET = read-only секрет SSE-потока уведомлений (НЕ PLUGIN_SECRET!)
+       (опц.) client TICKET_URL = шаблон ссылки на тикет, {id} заменяется на номер
+               (по умолчанию /ru/ticket/list/filter/id/1/ticket/{id}, как в plugin.html)
+     server PLUGIN_SECRET сюда НЕ передаётся — это админский секрет панели распределения,
+     уведомитель работает под отдельным read-only секретом (утечка даёт только чтение
+     событий «тикет N -> юзер M», не управление настройками).
+
+     Устройство: iframe плагина рендерится 0x0 (невидим) — подтверждено живым спайком
+     (docs/spike-results.md, «Спайк уведомлений (SSE)»). Поэтому вся видимая часть
+     (кнопка активации звука, тосты, бейдж ошибки) рендерится в window.top.document,
+     поверх страницы HDE (position:fixed). iframe same-origin с top — доступ разрешён.
+     id текущего сотрудника HDE не отдаёт через мост (HDE.vars — только заданные админом
+     переменные) — достаётся регуляркой из инлайн-скрипта top-документа (currentUserId).
+-->
+<div id="asgn-root" style="display:none" aria-hidden="true"></div>
+<script>
+(function () {
+  var booted = false;
+
+  // Бейдж ошибки — в top.document (сам iframe невидим, 0x0). Идемпотентно по id:
+  // если элемент уже есть (повторная инициализация/SPA пересоздала iframe), переиспользуем.
+  var BADGE_ID = "asgn-error-badge";
+  function initError(msg) {
+    try {
+      var doc = window.top.document;
+      var b = doc.getElementById(BADGE_ID);
+      if (!b) {
+        b = doc.createElement("div");
+        b.id = BADGE_ID;
+        b.style.cssText =
+          "position:fixed;left:20px;bottom:20px;z-index:2147483000;max-width:340px;" +
+          "padding:8px 14px;border-radius:8px;background:#fdeeee;color:#c0392b;" +
+          "border:1px solid rgba(245,108,108,.45);box-shadow:0 6px 24px rgba(16,32,39,.14);" +
+          "font:12px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;";
+        doc.body.appendChild(b);
+      }
+      b.textContent = "Уведомления о назначении: " + msg;
+    } catch (e) {
+      // window.top недоступен (не должно случаться — same-origin по спайку) — молча гасим,
+      // плагин просто не подключится, без падения скрипта на странице HDE.
+    }
+  }
+
+  function boot() {
+    if (booted) return;
+    booted = true;
+    try { main(); } catch (e) { initError("ошибка плагина: " + ((e && e.message) || e)); }
+  }
+
+  // Bootstrap — тот же инвариант, что у panel/plugin.html: подписка на HDE.on("ready")
+  // живьём подтверждена не для всех типов отображения плагина, поэтому параллельно —
+  // fallback-опрос готовности HDE.request с потолком 10 сек.
+  if (typeof HDE !== "undefined" && HDE && typeof HDE.on === "function") {
+    try { HDE.on("ready", boot); } catch (e) {}
+  }
+  var waitedMs = 0;
+  setTimeout(function poll() {
+    if (booted) return;
+    if (typeof HDE !== "undefined" && HDE && typeof HDE.request === "function") { boot(); return; }
+    waitedMs += 200;
+    if (waitedMs >= 10000) { initError("HDE API недоступен — плагин открыт вне HDE?"); return; }
+    setTimeout(poll, 200);
+  }, 300);
+
+  // ——— id текущего сотрудника: из инлайн-скрипта top-документа (мост HDE.vars id не отдаёт).
+  // Живьём подтверждено (docs/spike-results.md): блок гидратации содержит
+  // "currentUser":{"userType":"staff","userId":98}. Основной паттерн бьёт именно по ключу
+  // currentUser (не по первому попавшемуся userId на странице); fallback — общий userId.
+  function currentUserId() {
+    try {
+      var txt = "";
+      var scripts = window.top.document.scripts;
+      for (var i = 0; i < scripts.length; i++) txt += scripts[i].textContent || "";
+      var m = txt.match(/"currentUser"\s*:\s*\{[^}]*?"userId"\s*:\s*(\d+)/);
+      if (!m) m = txt.match(/"userId"\s*:\s*(\d+)/); // fallback
+      return m ? m[1] : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // ——— Звук: WebAudio (AudioContext + OscillatorNode), без внешних файлов/base64.
+  // Короткий двухтональный сигнал 880 -> 1175 Гц, ~0.12 сек на тон.
+  var SOUND_ON_KEY = "asgn_sound_on";
+  var audioCtx = null;
+  function ensureAudioCtx() {
+    if (audioCtx) return audioCtx;
+    try {
+      var Ctor = window.AudioContext || window.webkitAudioContext;
+      audioCtx = Ctor ? new Ctor() : null;
+    } catch (e) {
+      audioCtx = null;
+    }
+    return audioCtx;
+  }
+  function beepTone(ctx, startAt, freq, dur) {
+    var osc = ctx.createOscillator();
+    var gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq, startAt);
+    // экспоненциальная огибающка — щелчок вместо резкого прямоугольника на границах
+    gain.gain.setValueAtTime(0.0001, startAt);
+    gain.gain.exponentialRampToValueAtTime(0.25, startAt + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(startAt);
+    osc.stop(startAt + dur + 0.02);
+  }
+  function playBeep() {
+    var ctx = ensureAudioCtx();
+    if (!ctx) return;
+    try {
+      if (ctx.state === "suspended") { ctx.resume().catch(function () {}); }
+      var t0 = ctx.currentTime;
+      beepTone(ctx, t0, 880, 0.12);
+      beepTone(ctx, t0 + 0.13, 1175, 0.12);
+    } catch (e) {
+      // звук — не критичный путь, тост всё равно покажется
+    }
+  }
+
+  // ——— Оверлей в top.document: идемпотентно по фиксированным id (SPA может
+  // пересоздавать iframe плагина — элементы не плодятся, переиспользуются).
+  var OVERLAY_ID = "asgn-overlay";
+  var BELL_ID = "asgn-bell-btn";
+  var TOASTS_ID = "asgn-toasts";
+
+  function getOverlay() {
+    var doc = window.top.document;
+    var ov = doc.getElementById(OVERLAY_ID);
+    if (!ov) {
+      ov = doc.createElement("div");
+      ov.id = OVERLAY_ID;
+      ov.style.cssText =
+        "position:fixed;right:20px;bottom:20px;z-index:2147483000;" +
+        "display:flex;flex-direction:column;align-items:flex-end;gap:10px;" +
+        "pointer-events:none;"; // дырка для кликов по странице; дети сами включают pointer-events
+      doc.body.appendChild(ov);
+    }
+    return ov;
+  }
+
+  function getToastBox() {
+    var ov = getOverlay();
+    var doc = window.top.document;
+    var box = doc.getElementById(TOASTS_ID);
+    if (!box) {
+      box = doc.createElement("div");
+      box.id = TOASTS_ID;
+      box.style.cssText = "display:flex;flex-direction:column;align-items:flex-end;gap:10px;width:320px;";
+      ov.appendChild(box);
+    }
+    return box;
+  }
+
+  // Кнопка активации звука — видна, пока не активировано (флаг в localStorage).
+  // Клик — жест пользователя, разблокирующий AudioContext (autoplay policy).
+  function ensureBell() {
+    var soundOn = false;
+    try { soundOn = localStorage.getItem(SOUND_ON_KEY) === "1"; } catch (e) {}
+    if (soundOn) return;
+    var doc = window.top.document;
+    if (doc.getElementById(BELL_ID)) return; // уже показана (идемпотентность)
+    var ov = getOverlay();
+    var bell = doc.createElement("button");
+    bell.id = BELL_ID;
+    bell.type = "button";
+    bell.textContent = "🔔 Включить уведомления";
+    bell.style.cssText =
+      "pointer-events:auto;cursor:pointer;border:1px solid #007985;border-radius:8px;" +
+      "background:#00a5b5;color:#fff;font:600 13px/1.3 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;" +
+      "padding:9px 16px;box-shadow:0 6px 24px rgba(16,32,39,.14);white-space:nowrap;";
+    bell.addEventListener("click", function () {
+      var ctx = ensureAudioCtx();
+      if (ctx && ctx.state === "suspended") { try { ctx.resume(); } catch (e) {} }
+      try { localStorage.setItem(SOUND_ON_KEY, "1"); } catch (e) {}
+      if (bell.parentNode) bell.parentNode.removeChild(bell);
+    });
+    // Вставляем перед контейнером тостов, если он уже есть, иначе просто в оверлей —
+    // порядок не критичен (оба position за счёт flex-column родителя).
+    var toastsBox = doc.getElementById(TOASTS_ID);
+    if (toastsBox) ov.insertBefore(bell, toastsBox);
+    else ov.appendChild(bell);
+  }
+
+  // ——— Дедуп: гасит дубли реконнекта EventSource, догона (replay) и нескольких
+  // открытых вкладок HDE. Ключ — ticketId+ts, хранится в localStorage (общий для
+  // всех вкладок одного браузера/профиля), обрезка до последних 50.
+  var SEEN_KEY = "asgn_seen";
+  var SEEN_MAX = 50;
+  function seenRecently(data) {
+    var key = data.ticketId + ":" + data.ts;
+    var seen;
+    try { seen = JSON.parse(localStorage.getItem(SEEN_KEY) || "[]"); } catch (e) { seen = []; }
+    if (!Array.isArray(seen)) seen = [];
+    if (seen.indexOf(key) !== -1) return true;
+    seen.push(key);
+    if (seen.length > SEEN_MAX) seen = seen.slice(seen.length - SEEN_MAX);
+    try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch (e) {}
+    return false;
+  }
+
+  // ——— Тост: создаётся в top.document, текст — через textContent (никогда innerHTML) —
+  // это безопаснее, чем экранирование + innerHTML: инъекция в top.document невозможна
+  // по конструкции, а не только по аккуратности.
+  function reducedMotion() {
+    try { return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); }
+    catch (e) { return false; }
+  }
+
+  function showToast(data, ticketUrlTpl) {
+    var doc = window.top.document;
+    var box = getToastBox();
+    var reduce = reducedMotion();
+    var t = doc.createElement("div");
+    t.style.cssText =
+      "pointer-events:auto;cursor:pointer;max-width:320px;padding:12px 14px;border-radius:10px;" +
+      "background:#ffffff;border:1px solid #e4e9ec;box-shadow:0 6px 24px rgba(16,32,39,.14);" +
+      "font:13px/1.4 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#2c3338;" +
+      "border-left:3px solid #00a5b5;" +
+      (reduce ? "" : "opacity:0;transform:translateY(8px);transition:opacity .2s ease-out, transform .2s ease-out;");
+
+    var line1 = doc.createElement("div");
+    line1.style.cssText = "font-weight:650;";
+    line1.textContent = "Тикет #" + data.ticketId + " назначен вам";
+    t.appendChild(line1);
+
+    if (data.title) {
+      var line2 = doc.createElement("div");
+      line2.style.cssText =
+        "margin-top:4px;font-weight:400;color:#6a757b;font-size:12px;" +
+        "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      line2.textContent = String(data.title);
+      t.appendChild(line2);
+    }
+
+    t.addEventListener("click", function () {
+      try {
+        var url = ticketUrlTpl.replace("{id}", encodeURIComponent(String(data.ticketId)));
+        window.top.location.href = url;
+      } catch (e) {}
+    });
+
+    box.appendChild(t);
+
+    if (!reduce) {
+      // двойной rAF — гарантирует, что браузер зафиксировал начальное состояние
+      // (opacity:0/translateY(8px)) ДО смены на конечное, иначе transition не сыграет.
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          t.style.opacity = "1";
+          t.style.transform = "translateY(0)";
+        });
+      });
+    }
+
+    setTimeout(function () {
+      if (reduce) { removeToast(t); return; }
+      t.style.opacity = "0";
+      t.style.transform = "translateY(8px)";
+      setTimeout(function () { removeToast(t); }, 320);
+    }, 4700);
+  }
+
+  function removeToast(t) {
+    if (t.parentNode) t.parentNode.removeChild(t);
+  }
+
+  function notify(data, ticketUrlTpl) {
+    playBeep();
+    showToast(data, ticketUrlTpl);
+  }
+
+  function main() {
+    var vars = HDE.vars || {};
+    var API = vars.API_BASE;
+    var SECRET = vars.NOTIFY_SECRET;
+    // /ru/tickets/{id} отдаёт 404 в HDE — рабочий путь идёт через список с фильтром (как plugin.html).
+    var TICKET_URL = vars.TICKET_URL || "/ru/ticket/list/filter/id/1/ticket/{id}";
+
+    if (!API) { initError("не задана клиентская переменная плагина API_BASE"); return; }
+    if (!SECRET) { initError("не задана клиентская переменная плагина NOTIFY_SECRET"); return; }
+
+    var userId = currentUserId();
+    if (!userId) { initError("не удалось определить сотрудника — обновите страницу"); return; }
+
+    ensureBell();
+
+    var url = API + "/events?key=" + encodeURIComponent(SECRET) + "&user=" + encodeURIComponent(userId);
+    var es;
+    try {
+      es = new EventSource(url);
+    } catch (e) {
+      initError("не удалось открыть поток уведомлений: " + ((e && e.message) || e));
+      return;
+    }
+    es.onmessage = function (ev) {
+      var data;
+      try { data = JSON.parse(ev.data); } catch (e) { return; }
+      if (!data || !data.ticketId) return;
+      if (seenRecently(data)) return;
+      notify(data, TICKET_URL);
+    };
+    es.onerror = function () {
+      // EventSource реконнектит сам (встроенный ретрай браузера); при реконнекте браузер
+      // сам шлёт Last-Event-ID — догон/replay на бекенде, ничего доделывать не нужно.
+    };
+  }
+})();
+</script>
