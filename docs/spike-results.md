@@ -102,3 +102,19 @@ HDE_EXCLUDE_USERS=49447,45681,49487,36389
   }
   ```
 - **Вывод:** формат совпадает с базовым предположением (Task 1). Правки кода не требуются.
+
+## Спайк уведомлений (SSE) — 2026-07-14 ✅
+
+Живая проверка в проде (консоль браузера под сотрудником id 98). Закрывает Task 1 плана `2026-07-14-assign-notifications`.
+
+- **Плагины HDE хостятся same-origin:** HDE забирает наш HTML и отдаёт его с СВОЕГО домена — `https://posiflora.helpdeskeddy.com/custom/<uuid>.html`. Значит iframe плагина same-origin с HDE-страницей и МОЖЕТ читать `window.top` (DOM, скрипты, localStorage). Прежнее опасение про cross-origin снято.
+- **Мост `HDE`** (внутри iframe) даёт методы: `on, broadcast, listenPostMessages, watch, broadcastWatch, getState, setState, emit, request, ajax, webhook, saveVar, loadLibrary, vars, pluginId`. `HDE.vars` содержит ТОЛЬКО заданные админом переменные плагина (напр. `{API_BASE}`) — id текущего юзера мост НЕ отдаёт.
+- **id текущего сотрудника — из top-документа.** В инлайн-скрипте родителя есть блок гидратации `..."currentUser":{"userType":"staff","userId":98}...`. Плагин читает `window.top.document.scripts`, регуляркой достаёт `currentUser.userId`. На странице ровно один хит `"userId":98` — однозначно. Рекомендуемый парс: `"currentUser"\s*:\s*\{[^}]*?"userId"\s*:\s*(\d+)` (ключ `currentUser`, не случайный userId); fallback — общий `"userId":\s*(\d+)`. `userType:"staff"` можно использовать как гейт (уведомления только сотрудникам).
+- **API v2 не годится для «кто я»:** `GET /api/v2/user` из браузера → `401 e-401 "Username or api key is incorrect"` (API v2 авторизуется username+api-key, не сессионной cookie; `HDE.request`/`ajax` ходят под сервисной учёткой AUTH_ID, а не под агентом). Поэтому id берём из top-документа, а не запросом.
+- **iframe плагина 0×0** (`getBoundingClientRect` → w:0,h:0, `display:inline`). Тост ВНУТРИ iframe невидим. Решение: рендерить тост в `window.top.document.body` (same-origin разрешает) — оверлей поверх всей страницы, `position:fixed`. Звук играем из iframe (`new Audio`).
+- **Глобальные плагины рендерятся на каждой странице:** на списке тикетов уже висят 2 плагина `/custom/*.html` (один — сторонний таймер `htw`, `API_BASE .../timer`). Подтверждает: наш уведомитель типа «Глобально» будет активен всегда.
+- **Побочно:** сторонний тюнинг-скрипт «htw» (ключи `htw-*` в localStorage, в т.ч. `htw-list-98` — суффикс = id юзера) сам берёт id тем же способом (из top-документа).
+
+### Остаётся проверить на деплое (не блокирует реализацию Task 8)
+- Autoplay звука из iframe после клика по кнопке активации (низкий риск; гейтим кнопкой «Включить уведомления»).
+- SSE-буферизация прод-nginx: проходит ли `X-Accel-Buffering: no` для `/assign/events` или нужен `proxy_buffering off;` в локейшене.
