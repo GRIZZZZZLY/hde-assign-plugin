@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<!-- ДЕМО-страница уведомления о назначении тикета.
+     Автономная: открывается в браузере двойным кликом, без HDE и без бекенда.
+     Показывает ТОТ ЖЕ тост и звук, что и боевой плагин panel/notify.html
+     (визуал/анимация/размер/позиция/звук скопированы 1-в-1), чтобы оценить вид.
+     Отличия от боевого: нет HDE-моста, EventSource и currentUserId — тост
+     вызывается кнопками на странице; рендер идёт в document (в HDE — в window.top.document). -->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Демо уведомления — HDE Assign</title>
+<style>
+  body {
+    margin: 0; min-height: 100vh;
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: #2c3338; background: #f0f3f5;
+  }
+  .demo-wrap { max-width: 640px; margin: 0 auto; padding: 40px 20px 120px; }
+  h1 { font-size: 20px; font-weight: 650; margin: 0 0 6px; }
+  .demo-sub { color: #6a757b; margin: 0 0 24px; }
+  .demo-card {
+    background: #fff; border: 1px solid #e4e9ec; border-radius: 10px;
+    box-shadow: 0 1px 2px rgba(16,32,39,.05), 0 2px 8px rgba(16,32,39,.06);
+    padding: 20px; margin-bottom: 16px;
+  }
+  .demo-card h2 { font-size: 14px; font-weight: 650; margin: 0 0 14px; }
+  .demo-row { display: flex; flex-wrap: wrap; gap: 10px; }
+  button.demo-btn {
+    cursor: pointer; border: 1px solid #007985; border-radius: 8px;
+    background: #00a5b5; color: #fff; font: 600 13px/1.3 system-ui, sans-serif;
+    padding: 9px 16px; transition: background .18s;
+  }
+  button.demo-btn:hover { background: #0093a2; }
+  button.demo-btn.secondary { background: #fff; color: #2c3338; border-color: #d5dce0; }
+  button.demo-btn.secondary:hover { background: #f7f9fa; }
+  .demo-facts { font-size: 13px; color: #6a757b; }
+  .demo-facts b { color: #2c3338; font-weight: 600; }
+  .demo-facts li { margin: 4px 0; }
+  code { background: #eef1f3; padding: 1px 6px; border-radius: 5px; font-size: 12px; }
+</style>
+</head>
+<body>
+  <div class="demo-wrap">
+    <h1>Демо уведомления о назначении</h1>
+    <p class="demo-sub">Так уведомление выглядит и звучит у сотрудника, когда автораспределение назначило ему тикет. Это автономная страница — HDE и сервер не нужны.</p>
+
+    <div class="demo-card">
+      <h2>Показать уведомление</h2>
+      <div class="demo-row">
+        <button class="demo-btn" id="btn-show">Показать уведомление</button>
+        <button class="demo-btn secondary" id="btn-notitle">Без темы тикета</button>
+        <button class="demo-btn secondary" id="btn-long">Длинная тема</button>
+        <button class="demo-btn secondary" id="btn-burst">3 подряд</button>
+      </div>
+      <p class="demo-facts" style="margin:14px 0 0">Тост появится в <b>правом нижнем углу</b>, как в реальной работе.</p>
+    </div>
+
+    <div class="demo-card">
+      <h2>Звук</h2>
+      <div class="demo-row">
+        <button class="demo-btn secondary" id="btn-reset">Сбросить активацию звука</button>
+      </div>
+      <p class="demo-facts" style="margin:14px 0 0">Кнопка «🔔 Включить уведомления» появляется внизу справа при первом заходе (браузер требует клик, чтобы разрешить автозвук). «Сбросить» вернёт её, как у нового сотрудника.</p>
+    </div>
+
+    <div class="demo-card">
+      <h2>Параметры (как в бою)</h2>
+      <ul class="demo-facts" style="margin:0;padding-left:18px">
+        <li>Позиция: <b>правый нижний угол</b>, <code>position:fixed</code>, отступ 20px.</li>
+        <li>Ширина тоста: <b>320px</b> (макс), высота — по содержимому (~64–72px).</li>
+        <li>Появление: slide+fade ~200мс; показ ~4.7с; исчезание ~320мс.</li>
+        <li>Звук: два тона 880→1175 Гц (WebAudio, без файлов).</li>
+        <li>Клик по тосту в бою открывает тикет; тут — просто гасит его (демо).</li>
+        <li><code>prefers-reduced-motion</code> уважается — тогда без анимации.</li>
+      </ul>
+    </div>
+  </div>
+
+<script>
+(function () {
+  // === Ниже — тот же код тоста и звука, что в panel/notify.html, ===
+  // === но рендер идёт в document (на демо-странице оно и есть верхнее окно). ===
+  var doc = document;
+
+  // ——— Звук: WebAudio, два тона 880 -> 1175 Гц.
+  var SOUND_ON_KEY = "asgn_sound_on";
+  var audioCtx = null;
+  function ensureAudioCtx() {
+    if (audioCtx) return audioCtx;
+    try {
+      var Ctor = window.AudioContext || window.webkitAudioContext;
+      audioCtx = Ctor ? new Ctor() : null;
+    } catch (e) { audioCtx = null; }
+    return audioCtx;
+  }
+  function beepTone(ctx, startAt, freq, dur) {
+    var osc = ctx.createOscillator();
+    var gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq, startAt);
+    gain.gain.setValueAtTime(0.0001, startAt);
+    gain.gain.exponentialRampToValueAtTime(0.25, startAt + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.start(startAt); osc.stop(startAt + dur + 0.02);
+  }
+  function playBeep() {
+    var ctx = ensureAudioCtx();
+    if (!ctx) return;
+    try {
+      if (ctx.state === "suspended") { ctx.resume().catch(function () {}); }
+      var t0 = ctx.currentTime;
+      beepTone(ctx, t0, 880, 0.12);
+      beepTone(ctx, t0 + 0.13, 1175, 0.12);
+    } catch (e) {}
+  }
+
+  // ——— Оверлей / контейнер тостов (идемпотентно по id, как в бою).
+  var OVERLAY_ID = "asgn-overlay";
+  var BELL_ID = "asgn-bell-btn";
+  var TOASTS_ID = "asgn-toasts";
+
+  function getOverlay() {
+    var ov = doc.getElementById(OVERLAY_ID);
+    if (!ov) {
+      ov = doc.createElement("div");
+      ov.id = OVERLAY_ID;
+      ov.style.cssText =
+        "position:fixed;right:20px;bottom:20px;z-index:2147483000;" +
+        "display:flex;flex-direction:column;align-items:flex-end;gap:10px;pointer-events:none;";
+      doc.body.appendChild(ov);
+    }
+    return ov;
+  }
+  function getToastBox() {
+    var ov = getOverlay();
+    var box = doc.getElementById(TOASTS_ID);
+    if (!box) {
+      box = doc.createElement("div");
+      box.id = TOASTS_ID;
+      box.style.cssText = "display:flex;flex-direction:column;align-items:flex-end;gap:10px;width:320px;";
+      ov.appendChild(box);
+    }
+    return box;
+  }
+  function ensureBell() {
+    var soundOn = false;
+    try { soundOn = localStorage.getItem(SOUND_ON_KEY) === "1"; } catch (e) {}
+    if (soundOn) return;
+    if (doc.getElementById(BELL_ID)) return;
+    var ov = getOverlay();
+    var bell = doc.createElement("button");
+    bell.id = BELL_ID;
+    bell.type = "button";
+    bell.textContent = "🔔 Включить уведомления";
+    bell.style.cssText =
+      "pointer-events:auto;cursor:pointer;border:1px solid #007985;border-radius:8px;" +
+      "background:#00a5b5;color:#fff;font:600 13px/1.3 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;" +
+      "padding:9px 16px;box-shadow:0 6px 24px rgba(16,32,39,.14);white-space:nowrap;";
+    bell.addEventListener("click", function () {
+      var ctx = ensureAudioCtx();
+      if (ctx && ctx.state === "suspended") { try { ctx.resume(); } catch (e) {} }
+      try { localStorage.setItem(SOUND_ON_KEY, "1"); } catch (e) {}
+      if (bell.parentNode) bell.parentNode.removeChild(bell);
+    });
+    var toastsBox = doc.getElementById(TOASTS_ID);
+    if (toastsBox) ov.insertBefore(bell, toastsBox);
+    else ov.appendChild(bell);
+  }
+
+  function reducedMotion() {
+    try { return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); }
+    catch (e) { return false; }
+  }
+  function removeToast(t) { if (t.parentNode) t.parentNode.removeChild(t); }
+
+  function showToast(data) {
+    var box = getToastBox();
+    var reduce = reducedMotion();
+    var t = doc.createElement("div");
+    t.style.cssText =
+      "pointer-events:auto;cursor:pointer;max-width:320px;padding:12px 14px;border-radius:10px;" +
+      "background:#ffffff;border:1px solid #e4e9ec;box-shadow:0 6px 24px rgba(16,32,39,.14);" +
+      "font:13px/1.4 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#2c3338;" +
+      "border-left:3px solid #00a5b5;" +
+      (reduce ? "" : "opacity:0;transform:translateY(8px);transition:opacity .2s ease-out, transform .2s ease-out;");
+
+    var line1 = doc.createElement("div");
+    line1.style.cssText = "font-weight:650;";
+    line1.textContent = "Тикет #" + data.ticketId + " назначен вам";
+    t.appendChild(line1);
+
+    if (data.title) {
+      var line2 = doc.createElement("div");
+      line2.style.cssText =
+        "margin-top:4px;font-weight:400;color:#6a757b;font-size:12px;" +
+        "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      line2.textContent = String(data.title);
+      t.appendChild(line2);
+    }
+
+    t.addEventListener("click", function () { removeToast(t); }); // в бою — переход к тикету
+
+    box.appendChild(t);
+
+    if (!reduce) {
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          t.style.opacity = "1";
+          t.style.transform = "translateY(0)";
+        });
+      });
+    }
+    setTimeout(function () {
+      if (reduce) { removeToast(t); return; }
+      t.style.opacity = "0";
+      t.style.transform = "translateY(8px)";
+      setTimeout(function () { removeToast(t); }, 320);
+    }, 4700);
+  }
+
+  function notify(data) { playBeep(); showToast(data); }
+
+  // === Демо-управление ===
+  ensureBell();
+  doc.getElementById("btn-show").addEventListener("click", function () {
+    notify({ ticketId: "48213", title: "Не приходит чек после оплаты" });
+  });
+  doc.getElementById("btn-notitle").addEventListener("click", function () {
+    notify({ ticketId: "70001", title: "" });
+  });
+  doc.getElementById("btn-long").addEventListener("click", function () {
+    notify({ ticketId: "48990", title: "Принтер чеков не печатает после обновления прошивки — очень длинная тема для проверки обрезки" });
+  });
+  doc.getElementById("btn-burst").addEventListener("click", function () {
+    var ids = ["48213", "48990", "70001"];
+    ids.forEach(function (id, i) {
+      setTimeout(function () { notify({ ticketId: id, title: "Тестовое назначение " + (i + 1) }); }, i * 700);
+    });
+  });
+  doc.getElementById("btn-reset").addEventListener("click", function () {
+    try { localStorage.removeItem(SOUND_ON_KEY); } catch (e) {}
+    ensureBell();
+  });
+})();
+</script>
+</body>
+</html>
