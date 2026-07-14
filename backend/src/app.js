@@ -221,7 +221,9 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
       const staff = await hde.listAllStaff();
       backfillNames("exclude_users", staff);
       backfillNames("pilot_users", staff);
-      res.json({ now: now(), staff });
+      const excludedIds = new Set(getListSetting(db, "exclude_users").map((u) => u.id));
+      const staffOut = staff.map((u) => ({ ...u, excluded: excludedIds.has(String(u.id)) }));
+      res.json({ now: now(), staff: staffOut });
     } catch (e) {
       if (e.code === "budget" || e.code === "cooldown") return res.status(503).json({ error: "budget" });
       res.status(502).json({ error: String((e && e.message) || e) });

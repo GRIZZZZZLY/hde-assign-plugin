@@ -175,8 +175,24 @@ test("panel/settings: name обрезается до 100 символов, id н
 test("panel/staff: отдаёт полный список сотрудников", async () => {
   const db = openDb(":memory:");
   const res = await request(makeApp(db)).get("/panel/staff").set("X-Plugin-Secret", SECRET).expect(200);
-  assert.deepEqual(res.body.staff, [{ id: "1", name: "Анна И", online: true }]);
+  assert.deepEqual(res.body.staff, [{ id: "1", name: "Анна И", online: true, excluded: false }]);
   await request(makeApp(db)).get("/panel/staff").expect(401); // без секрета
+});
+
+test("panel/staff: помечает excluded по настройке exclude_users", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "exclude_users", JSON.stringify([{ id: "2", name: "" }]));
+  const hde = {
+    ...stubHde(),
+    listAllStaff: async () => [
+      { id: "1", name: "Анна И", online: true },
+      { id: "2", name: "Бот", online: false },
+    ],
+  };
+  const res = await request(makeApp(db, stubEngine(), hde)).get("/panel/staff").set("X-Plugin-Secret", SECRET).expect(200);
+  const byId = Object.fromEntries(res.body.staff.map((u) => [u.id, u]));
+  assert.equal(byId["1"].excluded, false);
+  assert.equal(byId["2"].excluded, true);
 });
 
 test("panel/staff: budget → 503, прочая ошибка HDE → 502", async () => {

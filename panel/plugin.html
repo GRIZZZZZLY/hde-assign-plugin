@@ -231,18 +231,30 @@
   /* сетка: sticky имя и шапка. Выходной бледный, смены цветные — инверсия шума Excel. */
   .shg-wrap { overflow: auto; max-height: 72vh; border: 1px solid #e3e8ef; border-radius: 8px; }
   table.shg { border-collapse: separate; border-spacing: 0; }
-  .shg th, .shg td { border-bottom: 1px solid #edf0f4; border-right: 1px solid #edf0f4; padding: 3px 6px; white-space: nowrap; text-align: center; min-width: 52px; }
-  .shg thead th { position: sticky; top: 0; background: #f7f9fc; z-index: 2; }
+  /* сетка: вертикальный разделитель светлее, горизонтальный (между строками) — чуть темнее,
+     шапка — явная нижняя граница 2px. Раньше border-bottom/right были #edf0f4 (почти невидимо). */
+  .shg th, .shg td { border-right: 1px solid #dfe4ec; padding: 3px 6px; white-space: nowrap; text-align: center; min-width: 52px; }
+  .shg tbody td { border-bottom: 1px solid #ccd4dc; }
+  .shg thead th { position: sticky; top: 0; background: #f7f9fc; z-index: 2; border-bottom: 2px solid #c3ccd6; }
   .shg th.shg-name, .shg td.shg-name { position: sticky; left: 0; background: #fff; z-index: 1; text-align: left; min-width: 170px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
   .shg thead th.shg-name { z-index: 3; background: #f7f9fc; }
   .shg th.shg-we { color: #b42318; }            /* сб/вс в шапке */
   .shg .shg-today { background: #eef4ff !important; box-shadow: inset 0 0 0 1px #93b4f5; }
-  .shg td.shg-cell { cursor: pointer; color: #8a93a3; }        /* выходной: пустой, бледный */
-  .shg td.shg-cell.shg-shift { color: #10243e; font-weight: 600; }
-  .shg td.shg-cell.shg-vac { background: #fef3c7; color: #92400e; font-weight: 600; }
+  .shg td.shg-cell { cursor: pointer; color: #b8c0c8; background: #fafbfc; }  /* выходной: пустая ячейка, почти белая, текста нет */
+  .shg td.shg-cell.shg-shift { font-weight: 500; }               /* цвет и фон задаются inline по пресету (presetStyle) */
+  .shg td.shg-cell.shg-shift.shg-shift-bold { font-weight: 700; } /* 12ч смены (ДН/НЧ) — полужирный */
+  .shg td.shg-cell.shg-vac { background: #faedcd; color: #92400e; font-weight: 600; box-shadow: inset 0 0 0 1px #eeda9e; }
   .shg-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #16a34a; margin-right: 6px; vertical-align: 1px; }
   .shg-soft { color: #8a93a3; font-size: 11px; margin-left: 6px; }
+  .shg-excl { color: #b0605c; font-size: 11px; font-weight: 600; margin-left: 6px; } /* сотрудник исключён из раздачи, но есть смены в этом месяце */
   .shg-legend { margin-top: 8px; color: #5b6472; }
+
+  /* ——— Crosshair при наведении: подсветка строки и колонки, не перебивает цвет смен ——— */
+  .shg tr.shg-hl-row > td, .shg tr.shg-hl-row > th.shg-name { box-shadow: inset 0 0 0 999px rgba(37,99,235,.055); }
+  .shg .shg-hl-col { box-shadow: inset 0 0 0 999px rgba(37,99,235,.055); }
+  .shg tr.shg-hl-row > td.shg-hl-col, .shg tr.shg-hl-row > th.shg-hl-col { box-shadow: inset 0 0 0 999px rgba(37,99,235,.11); }
+  .shg td.shg-cell.shg-vac.shg-hl-col, .shg tr.shg-hl-row > td.shg-cell.shg-vac { box-shadow: inset 0 0 0 1px #eeda9e, inset 0 0 0 999px rgba(37,99,235,.055); }
+  .shg tr.shg-hl-row > td.shg-cell.shg-vac.shg-hl-col { box-shadow: inset 0 0 0 1px #eeda9e, inset 0 0 0 999px rgba(37,99,235,.11); }
 </style>
 <div id="asg-root">
   <div class="asg-tabbar" role="tablist" aria-label="Разделы панели">
@@ -1143,16 +1155,23 @@
     brush: null,               // null | {type:'shift',start,end} | {type:'vacation'} | {type:'off'}
     filter: "",
   };
+  // Спокойная палитра: все три ТП-смены (8ч) — один общий серо-голубой тон (различаются
+  // только временем в тексте ячейки), ДН/НЧ (12ч) — свои тона + полужирный текст, ночь чуть темнее/холоднее.
   var PRESETS = [
-    { label: "ДН 08–20", start: "08:00", end: "20:00", color: "#dbeafe" },
-    { label: "НЧ 20–08", start: "20:00", end: "08:00", color: "#cffafe" },
-    { label: "ТП 09–18", start: "09:00", end: "18:00", color: "#dcfce7" },
-    { label: "ТП 10–19", start: "10:00", end: "19:00", color: "#fce7f3" },
-    { label: "ТП 08–17", start: "08:00", end: "17:00", color: "#ede9fe" },
+    { label: "ДН 08–20", start: "08:00", end: "20:00", color: "#fdf0d5", bold: true },
+    { label: "НЧ 20–08", start: "20:00", end: "08:00", color: "#e3e0f5", bold: true, textColor: "#2c2560" },
+    { label: "ТП 09–18", start: "09:00", end: "18:00", color: "#e8eef7" },
+    { label: "ТП 10–19", start: "10:00", end: "19:00", color: "#e8eef7" },
+    { label: "ТП 08–17", start: "08:00", end: "17:00", color: "#e8eef7" },
   ];
-  function presetColor(s) { // цвет смене по совпадению с пресетом, иначе нейтральный
-    for (var i = 0; i < PRESETS.length; i++) if (PRESETS[i].start === s.start && PRESETS[i].end === s.end) return PRESETS[i].color;
-    return "#e2e8f0";
+  function presetStyle(s) { // фон/цвет/жирность смене по совпадению с пресетом, иначе нейтральный custom
+    for (var i = 0; i < PRESETS.length; i++) {
+      if (PRESETS[i].start === s.start && PRESETS[i].end === s.end) {
+        var p = PRESETS[i];
+        return { bg: p.color, color: p.textColor || "#1f2430", bold: !!p.bold };
+      }
+    }
+    return { bg: "#e5e7eb", color: "#1f2430", bold: false };
   }
   function daysInMonth(month) { // month 'YYYY-MM'
     var y = Number(month.slice(0, 4)), m = Number(month.slice(5, 7));
@@ -1221,20 +1240,37 @@
       if (f && s.name.toLowerCase().indexOf(f) < 0) return;
       var hasAny = false;
       for (var d = 1; d <= n; d++) if (state.cells[s.id + "|" + dateStr(state.month, d)]) { hasAny = true; break; }
-      rows += "<tr><td class=\"shg-name\">" + (onShiftNow(s.id) ? "<span class=\"shg-dot\"></span>" : "")
-        + esc(s.name) + (hasAny ? "" : "<span class=\"shg-soft\">по online</span>") + "</td>";
+      // Исключённые без ячеек в этом месяце — сервисные учётки/не команда, строку не показываем.
+      // Исключённые, но с ячейками — показываем с пометкой «не в раздаче», без зелёной точки
+      // (они не кандидаты на назначение, даже если формально «в смене» по табелю).
+      if (s.excluded && !hasAny) return;
+      var badge = s.excluded ? "<span class=\"shg-excl\">не в раздаче</span>"
+        : (hasAny ? "" : "<span class=\"shg-soft\">по online</span>");
+      rows += "<tr><td class=\"shg-name\">" + (!s.excluded && onShiftNow(s.id) ? "<span class=\"shg-dot\"></span>" : "")
+        + esc(s.name) + badge + "</td>";
       for (var d2 = 1; d2 <= n; d2++) {
         var ds2 = dateStr(state.month, d2);
         var c = state.cells[s.id + "|" + ds2];
         var cls = "shg-cell", style = "", text = "";
         if (c && c.type === "vacation") { cls += " shg-vac"; text = "отп"; }
-        else if (c) { cls += " shg-shift"; style = "background:" + presetColor(c); text = c.start.slice(0, 2) + "–" + c.end.slice(0, 2); }
+        else if (c) {
+          cls += " shg-shift";
+          var ps = presetStyle(c);
+          if (ps.bold) cls += " shg-shift-bold";
+          style = "background:" + ps.bg + ";color:" + ps.color + ";";
+          text = c.start.slice(0, 2) + "–" + c.end.slice(0, 2);
+        }
         if (ds2 === todayStr) cls += " shg-today";
         rows += "<td class=\"" + cls + "\" style=\"" + style + "\" data-uid=\"" + s.id + "\" data-date=\"" + ds2 + "\">" + text + "</td>";
       }
       rows += "</tr>";
     });
     $("shg-body").innerHTML = rows;
+    // Кэш строк тела и строки шапки — крестовина при наведении снимает/навешивает классы
+    // точечно по кэшу, не гоняя querySelectorAll по всей таблице на каждый mouseover.
+    headRowCache = $("shg-head").querySelector("tr");
+    bodyRowsCache = Array.prototype.slice.call($("shg-body").querySelectorAll("tr"));
+    clearHighlight(); // сетка перестроена — старые ссылки на подсветку невалидны
     // автоскролл к «сегодня» — один раз после первого рендера текущего месяца
     if (!render.scrolled && state.month === todayStr.slice(0, 7)) {
       render.scrolled = true;
@@ -1262,14 +1298,14 @@
       return el;
     }
     PRESETS.forEach(function (p) { chip(p.label, p.color, { type: "shift", start: p.start, end: p.end }); });
-    chip("отпуск", "#fef3c7", { type: "vacation" });
-    chip("выходной", "#eef1f6", { type: "off" });
+    chip("отпуск", "#faedcd", { type: "vacation" });
+    chip("выходной", "#fafbfc", { type: "off" });
     // свой интервал
     var custom = document.createElement("span");
     custom.className = "shg-custom";
     custom.innerHTML = ' свой: <input type="time" id="shg-cs" value="09:00"> – <input type="time" id="shg-ce" value="18:00"> ';
     box.appendChild(custom);
-    var cchip = chip("применить свой", "#e2e8f0", null);
+    var cchip = chip("применить свой", "#e5e7eb", null);
     cchip.addEventListener("click", function () {
       var s = $("shg-cs").value, e = $("shg-ce").value;
       if (!s || !e) return;
@@ -1299,6 +1335,42 @@
     applyBrush(e.target.closest("td.shg-cell"));
   });
   document.addEventListener("mouseup", function () { painting = false; });
+
+  // — crosshair при наведении: подсветка всей строки и всего столбца (включая имя слева
+  // и число в шапке). Кэш строк/шапки обновляется в render() при перестройке сетки —
+  // здесь только точечное навешивание/снятие классов у предыдущей подсвеченной пары,
+  // без querySelectorAll по всей таблице на каждый mouseover (сетка ~16×31, дёшево).
+  var headRowCache = null, bodyRowsCache = [];
+  var hl = { tr: null, colIndex: -1, els: [] };
+  function clearHighlight() {
+    if (hl.tr) hl.tr.classList.remove("shg-hl-row");
+    for (var i = 0; i < hl.els.length; i++) hl.els[i].classList.remove("shg-hl-col");
+    hl.tr = null; hl.colIndex = -1; hl.els = [];
+  }
+  function setHighlight(tr, colIndex) {
+    if (hl.tr === tr && hl.colIndex === colIndex) return; // без изменений — не трогаем DOM
+    clearHighlight();
+    if (!tr || colIndex == null || colIndex < 0) return;
+    tr.classList.add("shg-hl-row");
+    var els = [];
+    if (headRowCache && headRowCache.children[colIndex]) els.push(headRowCache.children[colIndex]);
+    for (var i = 0; i < bodyRowsCache.length; i++) {
+      var cell = bodyRowsCache[i].children[colIndex];
+      if (cell) els.push(cell);
+    }
+    for (var j = 0; j < els.length; j++) els[j].classList.add("shg-hl-col");
+    hl.tr = tr; hl.colIndex = colIndex; hl.els = els;
+  }
+  $("shg-body").addEventListener("mouseover", function (e) {
+    var cell = e.target.closest("td, th");
+    if (!cell || !cell.parentElement || cell.parentElement.parentElement !== $("shg-body")) return;
+    setHighlight(cell.parentElement, cell.cellIndex);
+  });
+  $("shg-body").addEventListener("mouseout", function (e) {
+    var to = e.relatedTarget;
+    if (to && $("shg-body").contains(to)) return; // ушли на другую ячейку внутри tbody — своим mouseover пересчитает
+    clearHighlight();
+  });
 
   // — тулбар —
   function guardDirty() {
