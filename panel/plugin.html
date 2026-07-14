@@ -112,6 +112,13 @@
 
   /* ——— Главный тумблер (акцентный бокс) ——— */
   .asg-main-toggle { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 14px; border-radius: var(--asg-radius-sm); background: #f4f6f8; border: 1px solid var(--asg-border); transition: background var(--asg-dur), border-color var(--asg-dur); }
+  /* Компактный режим распределения: блок ужат, чтобы «Раздача сегодня» была выше сгиба */
+  .asg-mode { padding: 14px 16px; }
+  .asg-mode .asg-card-title { margin-bottom: 10px; }
+  .asg-mode .asg-seg button { min-height: 34px; padding: 4px 8px; }
+  .asg-mode .asg-seg-sub { font-size: 10px; }
+  .asg-mode .asg-limit-row { margin-top: 10px; }
+  .asg-mode .asg-main-toggle { margin-top: 10px; padding: 8px 12px; }
   .asg-main-toggle.asg-on { background: var(--asg-accent-tint); border-color: rgba(0,165,181,.35); }
   .asg-main-txt { min-width: 0; }
   .asg-main-title { display: block; font-size: 14px; font-weight: 650; }
@@ -273,7 +280,7 @@
   <div class="asg-grid">
    <div class="asg-col asg-col-left">
 
-    <section class="asg-card">
+    <section class="asg-card asg-mode">
       <div class="asg-card-title">Режим распределения</div>
       <div class="asg-seg" id="asg-seg" role="radiogroup" aria-label="Алгоритм распределения">
         <button type="button" role="radio" data-alg="round_robin"><span class="asg-seg-t">Вариант 1</span><span class="asg-seg-sub">по очереди</span></button>
@@ -319,8 +326,6 @@
         </div>
       </div>
     </section>
-
-    <p class="asg-hint asg-dim">Рабочее окно распределения задаётся табелем смен — вкладка «График смен» выше.</p>
 
     <section class="asg-card asg-rcard">
       <div class="asg-card-title asg-title-row asg-rhead">
