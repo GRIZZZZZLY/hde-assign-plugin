@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Карточка клиента · Обращения в поддержку</title>
+<style>
+  :root{
+    --bg:#f5f6f8;--card:#ffffff;--line:#e7e9ee;--text:#1c2130;--muted:#6b7280;--faint:#9aa1ad;
+    --brand:#4f46e5;--brand-soft:#eef0fe;
+    --green:#12a150;--green-soft:#e6f6ec;
+    --amber:#d98a00;--amber-soft:#fdf2e0;
+    --red:#e5484d;--red-soft:#fdeaea;
+    --radius:14px;--shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,Arial,sans-serif;
+    background:var(--bg);color:var(--text);font-size:14px;line-height:1.45}
+  .wrap{max-width:1100px;margin:0 auto;padding:24px 20px 60px}
+  .topbar{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12.5px;margin-bottom:16px}
+  .topbar .chip{background:var(--brand-soft);color:var(--brand);padding:3px 9px;border-radius:20px;font-weight:600}
+
+  /* client header */
+  .client{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:22px 24px;margin-bottom:18px}
+  .client-top{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;flex-wrap:wrap}
+  .client-id{display:flex;align-items:center;gap:14px}
+  .avatar{width:48px;height:48px;border-radius:12px;background:linear-gradient(135deg,#6366f1,#8b5cf6);
+    color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:18px;flex:none}
+  .client-id h1{font-size:19px;margin:0 0 2px}
+  .client-id .sub{color:var(--muted);font-size:12.5px}
+  .health{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600}
+  .dot{width:9px;height:9px;border-radius:50%}
+  .dot.warn{background:var(--amber)}.dot.ok{background:var(--green)}.dot.bad{background:var(--red)}
+
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:20px}
+  .stat{background:#fafbfc;border:1px solid var(--line);border-radius:10px;padding:12px 14px;text-align:left}
+  .stat.click{cursor:pointer;transition:border-color .12s,box-shadow .12s}
+  .stat.click:hover{border-color:#cfd3dc;box-shadow:var(--shadow)}
+  .stat.click.active{border-color:var(--brand);background:var(--brand-soft)}
+  .stat .n{font-size:22px;font-weight:700;line-height:1}
+  .stat .l{color:var(--muted);font-size:12px;margin-top:6px}
+  .stat .n.red{color:var(--red)}.stat .n.amber{color:var(--amber)}
+  .stat .link{font-size:11px;color:var(--brand);font-weight:600;margin-top:5px;opacity:0}
+  .stat.click:hover .link,.stat.click.active .link{opacity:1}
+
+  /* themes */
+  .themes{margin-top:20px}
+  .themes .h{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--faint);font-weight:600;margin-bottom:10px}
+  .theme-row{display:flex;align-items:center;gap:12px;padding:5px 8px;margin:0 -8px;border-radius:8px;cursor:pointer;transition:background .12s}
+  .theme-row:hover{background:#f4f5f8}
+  .theme-row.active{background:var(--brand-soft)}
+  .theme-name{width:200px;flex:none;font-size:13px}
+  .bar{flex:1;height:8px;background:#eef0f3;border-radius:6px;overflow:hidden}
+  .bar>i{display:block;height:100%;border-radius:6px;background:var(--brand)}
+  .theme-cnt{width:34px;text-align:right;color:var(--muted);font-size:12.5px;flex:none}
+
+  /* tickets */
+  .section-h{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:22px 4px 12px;flex-wrap:wrap}
+  .section-h h2{font-size:15px;margin:0}
+  .filters{display:flex;gap:6px;flex-wrap:wrap}
+  .fbtn{border:1px solid var(--line);background:var(--card);color:var(--muted);padding:5px 12px;border-radius:20px;font-size:12.5px;cursor:pointer;font-weight:500}
+  .fbtn.active{background:var(--text);color:#fff;border-color:var(--text)}
+
+  .fstate{display:none;align-items:center;gap:10px;margin:0 4px 10px;font-size:12.5px;color:var(--muted)}
+  .fstate.show{display:flex}
+  .fstate .clear{color:var(--brand);cursor:pointer;font-weight:600;border:none;background:none;font-size:12.5px}
+
+  .tickets{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
+  .trow{display:grid;grid-template-columns:62px 1fr 110px 104px 92px 120px 20px;gap:12px;align-items:center;
+    padding:13px 18px;border-bottom:1px solid var(--line);cursor:pointer;transition:background .12s}
+  .trow:last-child{border-bottom:none}
+  .trow:hover{background:#fafbff}
+  .trow.head{background:#fafbfc;cursor:default;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--faint);font-weight:600;padding:10px 18px}
+  .trow.head:hover{background:#fafbfc}
+  .tid{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12.5px}
+  .ttheme{overflow:hidden}
+  .ttheme .title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ttheme .meta{color:var(--faint);font-size:12px;margin-top:2px;display:flex;align-items:center;gap:7px}
+  .tag{font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:20px;text-transform:uppercase;letter-spacing:.02em}
+  .tag.neg{background:var(--red-soft);color:var(--red)}
+  .tag.nore{background:#eef0f3;color:var(--muted)}
+  .tdept{color:var(--muted);font-size:12.5px}
+  .tdate{color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:20px;font-size:12px;font-weight:600}
+  .pill.done{background:var(--green-soft);color:var(--green)}
+  .pill.open{background:var(--amber-soft);color:var(--amber)}
+  .dur .v{font-weight:600;font-variant-numeric:tabular-nums}
+  .dur .v.amber{color:var(--amber)}.dur .v.red{color:var(--red)}
+  .dur .c{font-size:11px;color:var(--faint);margin-top:1px}
+  .chev{color:var(--faint);font-size:16px;text-align:center}
+  .empty{padding:34px;text-align:center;color:var(--faint);font-size:13px}
+
+  /* drawer */
+  .scrim{position:fixed;inset:0;background:rgba(15,20,35,.35);opacity:0;pointer-events:none;transition:opacity .2s;z-index:20}
+  .scrim.open{opacity:1;pointer-events:auto}
+  .drawer{position:fixed;top:0;right:0;height:100%;width:490px;max-width:92vw;background:var(--card);
+    box-shadow:-6px 0 30px rgba(16,24,40,.15);transform:translateX(100%);transition:transform .22s ease;z-index:21;display:flex;flex-direction:column}
+  .drawer.open{transform:translateX(0)}
+  .d-head{padding:20px 22px;border-bottom:1px solid var(--line)}
+  .d-head .row1{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .d-head h3{font-size:16px;margin:10px 0 4px}
+  .d-head .sub{color:var(--muted);font-size:12.5px}
+  .badges{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+  .x{border:none;background:#f1f2f5;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:16px;color:var(--muted)}
+  .d-body{padding:20px 22px;overflow-y:auto;flex:1}
+  .block{margin-bottom:22px}
+  .block .h{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--faint);font-weight:600;margin-bottom:9px}
+  .summary{background:#fafbfc;border:1px solid var(--line);border-radius:10px;padding:14px}
+  .summary p{margin:0 0 10px}.summary p:last-child{margin:0}
+  .quote{background:var(--red-soft);border-left:3px solid var(--red);border-radius:0 8px 8px 0;padding:10px 12px;color:#8a2b2e;font-style:italic}
+  .timing{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .tcard{background:#fafbfc;border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+  .tcard .n{font-size:18px;font-weight:700}.tcard .n.warn{color:var(--amber)}
+  .tcard .l{color:var(--muted);font-size:11.5px;margin-top:4px;line-height:1.35}
+  .timeline{list-style:none;padding:0;margin:0}
+  .timeline li{position:relative;padding:0 0 16px 22px;border-left:2px solid var(--line);margin-left:5px}
+  .timeline li:last-child{border-left-color:transparent;padding-bottom:0}
+  .timeline li::before{content:"";position:absolute;left:-6px;top:2px;width:10px;height:10px;border-radius:50%;background:var(--brand)}
+  .timeline li.them::before{background:var(--amber)}
+  .timeline .t{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+  .timeline .txt{font-size:13px;margin-top:1px}
+  .openlink{display:inline-flex;align-items:center;gap:7px;margin-top:12px;color:var(--brand);font-weight:600;font-size:13px;text-decoration:none;background:var(--brand-soft);padding:9px 14px;border-radius:9px}
+  @media(max-width:760px){
+    .stats{grid-template-columns:repeat(2,1fr)}
+    .trow{grid-template-columns:1fr 100px 108px 20px}
+    .trow .tid,.trow .tdept,.trow .tdate{display:none}
+    .trow.head{display:none}
+    .theme-name{width:150px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="topbar">
+    <span class="chip">← amoCRM</span>
+    <span>Клиент · сделка #40271</span>
+    <span style="margin-left:auto;color:var(--faint)">Обзор обращений в поддержку · только чтение</span>
+  </div>
+
+  <!-- CLIENT HEADER -->
+  <div class="client">
+    <div class="client-top">
+      <div class="client-id">
+        <div class="avatar">МЛ</div>
+        <div>
+          <h1>Салон «Малоохтинская»</h1>
+          <div class="sub">Контакт: Анастасия К. · +7 921 402-71-16 · клиент с марта 2024</div>
+        </div>
+      </div>
+      <div class="health"><span class="dot warn"></span> Требует внимания</div>
+    </div>
+
+    <div class="stats" id="stats"><!-- injected --></div>
+
+    <div class="themes">
+      <div class="h">Повторяющиеся темы за месяц · нажмите, чтобы отфильтровать</div>
+      <div id="themes"><!-- injected --></div>
+    </div>
+  </div>
+
+  <!-- TICKETS -->
+  <div class="section-h">
+    <h2>Обращения за 2 месяца</h2>
+    <div class="filters">
+      <button class="fbtn" data-k="all">Все</button>
+      <button class="fbtn" data-k="open">Открытые</button>
+      <button class="fbtn" data-k="done">Выполненные</button>
+      <button class="fbtn" data-k="noReply">Закрыты без ответа клиента</button>
+      <button class="fbtn" data-k="negative">Негатив клиента</button>
+    </div>
+  </div>
+
+  <div class="fstate" id="fstate">
+    <span id="fstate-text"></span>
+    <button class="clear" id="fclear">Сбросить фильтр ✕</button>
+  </div>
+
+  <div class="tickets" id="tickets">
+    <div class="trow head">
+      <div>ID</div><div>Тема · кто обращался</div><div>Департамент</div><div>Статус</div><div>Создан</div><div>Длительность</div><div></div>
+    </div>
+  </div>
+</div>
+
+<!-- DRAWER -->
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer">
+  <div class="d-head">
+    <div class="row1"><span class="pill" id="d-pill">—</span><button class="x" id="d-close">✕</button></div>
+    <h3 id="d-theme">—</h3>
+    <div class="sub" id="d-sub">—</div>
+    <div class="badges" id="d-badges"></div>
+    <a class="openlink" id="d-open" href="#" target="_blank">Открыть тикет в хелпдеске →</a>
+  </div>
+  <div class="d-body" id="d-body"></div>
+</aside>
+
+<script>
+// ---- ПРИМЕРНЫЕ ДАННЫЕ (заглушка вместо API хелпдеска) ----
+// cat — категория для группировки тем; noReply — закрыт без ответа клиента; negative + negQuote — негатив
+const TICKETS = [
+  {id:"48213",cat:"Сломанный заказ",theme:"Сломанный заказ — не закрывается смена",who:"Анастасия К.",dept:"Вторая линия",status:"open",created:"15.07.2026",openFor:"2д 6ч",openLevel:"warn",
+   summary:null,
+   timeline:[{t:"15.07 09:12",who:"them",txt:"Клиент: «Не могу закрыть смену, висит незакрытый заказ»"},
+             {t:"15.07 11:52",who:"us",txt:"ТП: запросили номер кассы и скрин ошибки"},
+             {t:"15.07 12:30",who:"them",txt:"Клиент прислал скрин"},
+             {t:"15.07 14:05",who:"us",txt:"ТП: передали на вторую линию, воспроизводим"}]},
+  {id:"48190",cat:"Оплата / чек",theme:"Оплата по QR не проходит",who:"Анастасия К.",dept:"Отдел поддержки",status:"open",created:"14.07.2026",openFor:"3д 1ч",openLevel:"warn",
+   negative:true,negQuote:"За что я плачу вам каждый месяц? Клиенты уходят из-за этого!",
+   summary:null,
+   timeline:[{t:"14.07 16:40",who:"them",txt:"Клиент: «QR не оплачивается, за что я плачу, клиенты уходят»"},
+             {t:"14.07 16:52",who:"us",txt:"ТП: уточнили банк-эквайер и версию кассы"},
+             {t:"14.07 19:30",who:"them",txt:"Клиент прислал данные"}]},
+  {id:"48044",cat:"Оборудование / ПОС",theme:"Не печатается чек на Xprinter",who:"Илья (администратор)",dept:"Оборудование",status:"open",created:"11.07.2026",openFor:"5д 20ч",openLevel:"bad",
+   negative:true,negQuote:"Как вы уже надоели, третий раз пишу по одному и тому же!",
+   summary:null,
+   timeline:[{t:"11.07 10:05",who:"them",txt:"Клиент: «Принтер не печатает, лампочка мигает»"},
+             {t:"11.07 12:45",who:"us",txt:"ТП: прислали инструкцию по перезагрузке"},
+             {t:"12.07 09:10",who:"them",txt:"Клиент: «Не помогло, как вы надоели, третий раз пишу»"},
+             {t:"12.07 11:50",who:"us",txt:"ТП: договорились о выезде инженера"}]},
+
+  {id:"47901",cat:"Прочее",theme:"Ошибка 1С при выгрузке продаж",who:"Анастасия К.",dept:"Вторая линия",status:"done",created:"08.07.2026",
+   summary:{came:"Продажи за день не выгружались в 1С, расхождение по кассе.",
+            ended:"Причина — устаревший модуль обмена. Обновили модуль, выгрузка восстановлена, данные сверены.",
+            total:"1д 21ч",usWait:"2ч 40м",themWait:"14ч 10м"},
+   timeline:[{t:"08.07 13:20",who:"them",txt:"Клиент: «Продажи не ушли в 1С»"},
+             {t:"08.07 16:00",who:"us",txt:"ТП: запросили лог обмена"},
+             {t:"09.07 06:10",who:"them",txt:"Клиент прислал лог"},
+             {t:"09.07 15:30",who:"us",txt:"ТП: обновили модуль обмена, запустили повторно"},
+             {t:"10.07 10:40",who:"us",txt:"ТП: сверка сошлась, тикет закрыт"}]},
+  {id:"47788",cat:"Сломанный заказ",theme:"Сломанный заказ — задвоение позиции",who:"Илья (администратор)",dept:"Вторая линия",status:"done",created:"05.07.2026",
+   summary:{came:"В заказе задвоилась позиция, сумма чека не сходилась.",
+            ended:"Удалили дубль на стороне бэка, пересчитали чек. Показали, как избегать двойного тапа по кнопке.",
+            total:"6ч 15м",usWait:"48м",themWait:"1ч 05м"},
+   timeline:[{t:"05.07 11:00",who:"them",txt:"Клиент: «Позиция задвоилась»"},
+             {t:"05.07 11:48",who:"us",txt:"ТП: нашли дубль, удаляем"},
+             {t:"05.07 16:20",who:"us",txt:"ТП: чек пересчитан, закрыто"}]},
+  {id:"47702",cat:"Оплата / чек",theme:"Оплата картой — двойное списание",who:"Анастасия К.",dept:"Отдел поддержки",status:"done",created:"02.07.2026",
+   negative:true,negQuote:"Если не вернёте деньги — будем искать другого поставщика, уйдём от вас.",
+   summary:{came:"Клиенту салона дважды списали оплату картой.",
+            ended:"Подтвердили двойное списание по логам эквайринга, инициировали возврат. Средства вернулись за 3 банковских дня.",
+            total:"3д 4ч",usWait:"1ч 20м",themWait:"20ч 00м"},
+   timeline:[{t:"02.07 12:15",who:"them",txt:"Клиент: «Двойное списание, если не вернёте — уйдём от вас»"},
+             {t:"02.07 13:35",who:"us",txt:"ТП: подняли лог эквайринга"},
+             {t:"03.07 09:30",who:"them",txt:"Клиент прислал чек покупателя"},
+             {t:"03.07 15:00",who:"us",txt:"ТП: возврат инициирован"},
+             {t:"05.07 16:20",who:"us",txt:"ТП: средства вернулись, закрыто"}]},
+  {id:"47540",cat:"Оборудование / ПОС",theme:"Настроить Xprinter после переустановки",who:"Илья (администратор)",dept:"Оборудование",status:"done",created:"27.06.2026",
+   summary:{came:"После переустановки ПО принтер не определялся.",
+            ended:"Переустановили драйвер, прописали порт, распечатали тестовый чек. Работает.",
+            total:"4ч 50м",usWait:"55м",themWait:"40м"},
+   timeline:[{t:"27.06 10:00",who:"them",txt:"Клиент: «Принтер не виден после переустановки»"},
+             {t:"27.06 10:55",who:"us",txt:"ТП: подключились удалённо"},
+             {t:"27.06 14:50",who:"us",txt:"ТП: настроили, тестовый чек ок"}]},
+  {id:"47399",cat:"Сломанный заказ",theme:"Сломанный заказ — не применяется скидка",who:"Анастасия К.",dept:"Вторая линия",status:"done",created:"23.06.2026",noReply:true,
+   summary:{came:"Скидочная акция не применялась к букетам определённой категории.",
+            ended:"Запросили примеры букетов, где скидка не сработала. Клиент не прислал — закрыли по таймауту 72ч. При повторе откроем заново.",
+            total:"3д 0ч",usWait:"1ч 10м",themWait:"—"},
+   timeline:[{t:"23.06 14:10",who:"them",txt:"Клиент: «Скидка не применяется»"},
+             {t:"23.06 15:20",who:"us",txt:"ТП: воспроизвели, запросили примеры букетов"},
+             {t:"26.06 15:20",who:"us",txt:"ТП: ответа нет 72ч — закрыто по таймауту"}]},
+  {id:"47201",cat:"Оплата / чек",theme:"Оплата / чек — фискальник ушёл в ошибку",who:"Анастасия К.",dept:"Оборудование",status:"done",created:"19.06.2026",
+   summary:{came:"Фискальный накопитель выдавал ошибку, чеки не пробивались.",
+            ended:"Диагностика показала переполнение буфера, закрыли смену принудительно и очистили очередь. Работает штатно.",
+            total:"5ч 30м",usWait:"1ч 45м",themWait:"25м"},
+   timeline:[{t:"19.06 09:30",who:"them",txt:"Клиент: «ФН в ошибке, не пробить чек»"},
+             {t:"19.06 11:15",who:"us",txt:"ТП: подключились, диагностика"},
+             {t:"19.06 15:00",who:"us",txt:"ТП: очистили очередь, закрыто"}]},
+  {id:"47088",cat:"Прочее",theme:"Вопрос по остаткам в приложении",who:"Илья (администратор)",dept:"Отдел поддержки",status:"done",created:"16.06.2026",noReply:true,
+   summary:{came:"Остатки в приложении отличались от фактических.",
+            ended:"Объяснили логику резервов под неоплаченные заказы и предложили созвон для инвентаризации. Клиент не ответил — закрыли по таймауту 72ч.",
+            total:"3д 0ч",usWait:"35м",themWait:"—"},
+   timeline:[{t:"16.06 11:00",who:"them",txt:"Клиент: «Остатки не сходятся»"},
+             {t:"16.06 11:35",who:"us",txt:"ТП: объяснили логику резервов, предложили созвон"},
+             {t:"19.06 11:35",who:"us",txt:"ТП: ответа нет 72ч — закрыто по таймауту"}]}
+];
+
+const CLIENT={helpdeskBase:"https://helpdesk.example/tickets/"};
+
+// ---- окно "за 1 месяц" для метрик и тем шапки (список ниже — за 2 месяца) ----
+const TODAY=new Date(2026,6,17); // 17.07.2026
+function daysAgo(created){const[d,m,y]=created.split('.').map(Number);return (TODAY-new Date(y,m-1,d))/86400000;}
+const MONTH=TICKETS.filter(t=>daysAgo(t.created)<=30); // за последние 30 дней
+
+// ---- метрики (за 1 месяц) ----
+const total2m=TICKETS.length;
+const monthCnt=MONTH.length;
+const openCnt=MONTH.filter(t=>t.status==='open').length;
+const noReplyCnt=MONTH.filter(t=>t.noReply).length;
+const negCnt=MONTH.filter(t=>t.negative).length;
+
+document.getElementById('stats').innerHTML=`
+  <div class="stat"><div class="n">${monthCnt}</div><div class="l">обращений за месяц</div></div>
+  <div class="stat click" data-k="open"><div class="n red">${openCnt}</div><div class="l">открыто сейчас</div><div class="link">показать →</div></div>
+  <div class="stat click" data-k="noReply"><div class="n amber">${noReplyCnt}</div><div class="l">закрыто без ответа клиента</div><div class="link">показать →</div></div>
+  <div class="stat click" data-k="negative"><div class="n red">${negCnt}</div><div class="l">обращений с негативом</div><div class="link">показать →</div></div>`;
+
+// ---- темы (за 1 месяц) ----
+const cats={};
+MONTH.forEach(t=>cats[t.cat]=(cats[t.cat]||0)+1);
+const maxCat=Math.max(...Object.values(cats));
+const order=Object.entries(cats).sort((a,b)=>b[1]-a[1]);
+document.getElementById('themes').innerHTML=order.map(([name,n])=>`
+  <div class="theme-row" data-k="theme:${name}">
+    <div class="theme-name">${name}</div>
+    <div class="bar"><i style="width:${Math.round(n/maxCat*100)}%"></i></div>
+    <div class="theme-cnt">${n}</div>
+  </div>`).join('');
+
+// ---- фильтрация ----
+let F='all';
+const box=document.getElementById('tickets');
+const labels={open:'Открытые',done:'Выполненные',noReply:'Закрыты без ответа клиента',negative:'Обращения с негативом'};
+function match(t,k){
+  if(k==='all')return true;
+  if(k==='open')return t.status==='open';
+  if(k==='done')return t.status==='done';
+  if(k==='noReply')return !!t.noReply;
+  if(k==='negative')return !!t.negative;
+  if(k.startsWith('theme:'))return t.cat===k.slice(6);
+  return true;
+}
+function pill(s){return s==='done'?'<span class="pill done">● Выполнено</span>':'<span class="pill open">● В работе</span>';}
+
+function render(){
+  document.querySelectorAll('.trow.data,.empty-row').forEach(e=>e.remove());
+  const list=TICKETS.filter(t=>match(t,F));
+  if(!list.length){
+    const e=document.createElement('div');e.className='empty-row';e.innerHTML='<div class="empty">Нет обращений в этой категории</div>';box.appendChild(e);
+  }
+  list.forEach(t=>{
+    let tags='';
+    if(t.negative)tags+='<span class="tag neg">негатив</span>';
+    if(t.noReply)tags+='<span class="tag nore">без ответа клиента</span>';
+    const dur=t.status==='done'
+      ? `<div class="v">${t.summary?t.summary.total:'—'}</div><div class="c">решён за</div>`
+      : `<div class="v ${t.openLevel||''}">${t.openFor||'—'}</div><div class="c">в работе</div>`;
+    const row=document.createElement('div');row.className='trow data';
+    row.innerHTML=`
+      <div class="tid">#${t.id}</div>
+      <div class="ttheme"><div class="title">${t.theme}</div><div class="meta">${t.who} ${tags}</div></div>
+      <div class="tdept">${t.dept}</div>
+      <div>${pill(t.status)}</div>
+      <div class="tdate">${t.created}</div>
+      <div class="dur">${dur}</div>
+      <div class="chev">›</div>`;
+    row.addEventListener('click',()=>openTicket(t));
+    box.appendChild(row);
+  });
+  updateActive();
+}
+function updateActive(){
+  document.querySelectorAll('.fbtn').forEach(b=>b.classList.toggle('active',b.dataset.k===F || (b.dataset.k==='all'&&F==='all')));
+  document.querySelectorAll('.stat.click').forEach(s=>s.classList.toggle('active',s.dataset.k===F));
+  document.querySelectorAll('.theme-row').forEach(r=>r.classList.toggle('active',r.dataset.k===F));
+  const fs=document.getElementById('fstate');
+  if(F==='all'){fs.classList.remove('show');}
+  else{
+    fs.classList.add('show');
+    const cnt=TICKETS.filter(t=>match(t,F)).length;
+    const lbl=F.startsWith('theme:')?('Тема: '+F.slice(6)):(labels[F]||F);
+    document.getElementById('fstate-text').innerHTML=`Показано <b>${cnt}</b> из ${total2m} · ${lbl}`;
+  }
+}
+function setF(k){F=(F===k&&k!=='all')?'all':k;render();}
+
+document.querySelectorAll('.fbtn').forEach(b=>b.addEventListener('click',()=>setF(b.dataset.k)));
+document.getElementById('stats').addEventListener('click',e=>{const s=e.target.closest('.stat.click');if(s)setF(s.dataset.k);});
+document.getElementById('themes').addEventListener('click',e=>{const r=e.target.closest('.theme-row');if(r)setF(r.dataset.k);});
+document.getElementById('fclear').addEventListener('click',()=>setF('all'));
+
+// ---- DRAWER ----
+const scrim=document.getElementById('scrim'),drawer=document.getElementById('drawer');
+function closeD(){scrim.classList.remove('open');drawer.classList.remove('open');}
+document.getElementById('d-close').addEventListener('click',closeD);
+scrim.addEventListener('click',closeD);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeD();});
+
+function openTicket(t){
+  const pillEl=document.getElementById('d-pill');
+  pillEl.className='pill '+t.status;
+  pillEl.textContent=t.status==='done'?'● Выполнено':'● В работе';
+  document.getElementById('d-theme').textContent=t.theme;
+  document.getElementById('d-sub').textContent=`#${t.id} · ${t.who} · ${t.dept} · создан ${t.created}`;
+  document.getElementById('d-open').href=CLIENT.helpdeskBase+t.id;
+
+  let badges='';
+  if(t.negative)badges+='<span class="tag neg">негатив клиента</span>';
+  if(t.noReply)badges+='<span class="tag nore">закрыт без ответа клиента</span>';
+  if(t.status==='open')badges+=`<span class="tag nore">в работе ${t.openFor||''}</span>`;
+  document.getElementById('d-badges').innerHTML=badges;
+
+  let html='';
+  if(t.negative&&t.negQuote){
+    html+=`<div class="block"><div class="h">Реакция клиента</div><div class="quote">«${t.negQuote}»</div></div>`;
+  }
+  if(t.status==='done'&&t.summary){
+    const s=t.summary;
+    html+=`<div class="block"><div class="h">Итог обращения</div><div class="summary">
+      <p><b>С чем пришёл:</b> ${s.came}</p>
+      <p><b>Чем закончилось:</b> ${s.ended}</p></div></div>`;
+    html+=`<div class="block"><div class="h">Тайминги</div><div class="timing">
+      <div class="tcard"><div class="n">${s.total}</div><div class="l">всего от обращения до решения</div></div>
+      <div class="tcard"><div class="n warn">${s.usWait}</div><div class="l">самое долгое ожидание нашего ответа</div></div>
+      <div class="tcard"><div class="n">${s.themWait}</div><div class="l">самое долгое ожидание ответа клиента</div></div>
+      <div class="tcard"><div class="n">${t.timeline.length}</div><div class="l">сообщений в переписке</div></div>
+    </div></div>`;
+  } else {
+    html+=`<div class="block"><div class="h">Статус</div><div class="summary"><p>Обращение <b>в работе ${t.openFor||''}</b>. Итоговое саммари и тайминги появятся после закрытия тикета.</p></div></div>`;
+  }
+  html+=`<div class="block"><div class="h">Ход переписки</div><ul class="timeline">`;
+  t.timeline.forEach(e=>{html+=`<li class="${e.who}"><div class="t">${e.t}</div><div class="txt">${e.txt}</div></li>`;});
+  html+=`</ul></div>`;
+  document.getElementById('d-body').innerHTML=html;
+  scrim.classList.add('open');drawer.classList.add('open');
+}
+
+setF('all');
+</script>
+</body>
+</html>
