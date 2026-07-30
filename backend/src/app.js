@@ -2,7 +2,7 @@ import express from "express";
 import cors from "cors";
 import {
   getSetting, setSetting, getListSetting, queueList, recentResults, recentErrors,
-  getShiftsMonth, replaceShiftsMonth, assignedForUserSince,
+  getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logError,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
 
@@ -59,6 +59,26 @@ function normalizeShifts(v, month) {
   return out;
 }
 
+// Метки вебхука. Кривая метка не должна стоить заявки (спека §4): невалидный
+// формат канала → метки нет, неизвестный тип → считаем чат. Оба случая пишем
+// в errors, чтобы опечатка в правиле диспетчера была видна в «Проблемах».
+const CHANNEL_RE = /^[a-z0-9_-]{1,16}$/;
+function normalizeLabels(db, body, ts) {
+  const rawChannel = String(body.channel ?? "").trim();
+  const rawKind = String(body.kind ?? "").trim();
+  let channel = "";
+  if (rawChannel) {
+    if (CHANNEL_RE.test(rawChannel)) channel = rawChannel;
+    else logError(db, "webhook", `невалидная метка channel: ${rawChannel.slice(0, 40)}`, ts);
+  }
+  let kind = "";
+  if (rawKind) {
+    if (rawKind === "chat" || rawKind === "call") kind = rawKind;
+    else { kind = "chat"; logError(db, "webhook", `неизвестная метка kind: ${rawKind.slice(0, 40)}`, ts); }
+  }
+  return { channel, kind };
+}
+
 export function createApp({ db, engine, hde, secret, notifySecret, notifier, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
   const app = express();
 
@@ -104,7 +124,7 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
     const ticketId = String(b.ticket_id || b.ticketId || b.id || req.query.ticket_id || "").trim();
     if (!ticketId) return res.status(400).json({ error: "ticket_id required" });
     if (!/^\d{1,20}$/.test(ticketId)) return res.status(400).json({ error: "invalid ticket_id" }); // id тикета HDE — число; шальные строки не пускаем в БД/URL
-    engine.submit(ticketId);
+    engine.submit(ticketId, normalizeLabels(db, b, now()));
     res.json({ now: now(), ok: true });
   });
 

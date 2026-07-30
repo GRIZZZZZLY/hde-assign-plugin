@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
-import { openDb, getSetting, setSetting, queuePush, logResult, pendingTasks } from "../src/db.js";
+import { openDb, getSetting, setSetting, queuePush, logResult, pendingTasks, recentErrors } from "../src/db.js";
 import { createApp } from "../src/app.js";
 
 const SECRET = "s3cret";
@@ -41,6 +41,10 @@ function makeAppN(db, { engine = stubEngine(), hde = stubHde(), notifier = stubN
     secret: SECRET, notifySecret: NOTIFY_SECRET,
     hdeOrigin: "https://acc.example", now: () => 1000,
   });
+}
+
+function engineCapturing(calls) {
+  return { ...stubEngine(), submit: (t, meta) => { calls.push([t, meta]); return 1; } };
 }
 
 test("webhook: без секрета 401, engine не тронут", async () => {
@@ -489,4 +493,30 @@ test("panel/state: содержит distribution из engine", async () => {
   const db = openDb(":memory:");
   const res = await request(makeApp(db)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
   assert.deepEqual(res.body.distribution, [{ id: "1", name: "Анна", assignedToday: 2, shift: "on_shift" }]);
+});
+
+test("вебхук передаёт метки в engine.submit", async () => {
+  const db = openDb(":memory:");
+  const calls = [];
+  await request(makeApp(db, engineCapturing(calls))).post(`/webhook?key=${SECRET}`)
+    .send({ ticket_id: "10", channel: "tg", kind: "call" }).expect(200);
+  assert.deepEqual(calls, [["10", { channel: "tg", kind: "call" }]]);
+});
+
+test("вебхук нормализует кривые метки, а не отбивает заявку", async () => {
+  const db = openDb(":memory:");
+  const calls = [];
+  await request(makeApp(db, engineCapturing(calls))).post(`/webhook?key=${SECRET}`)
+    .send({ ticket_id: "10", channel: "ЖУТЬ!!", kind: "voice" }).expect(200);
+  assert.deepEqual(calls, [["10", { channel: "", kind: "chat" }]]);
+  assert.equal(recentErrors(db, 10).length, 2); // обе кривые метки попали в «Проблемы»
+});
+
+test("вебхук без меток работает как раньше", async () => {
+  const db = openDb(":memory:");
+  const calls = [];
+  await request(makeApp(db, engineCapturing(calls))).post(`/webhook?key=${SECRET}`)
+    .send({ ticket_id: "10" }).expect(200);
+  assert.deepEqual(calls, [["10", { channel: "", kind: "" }]]);
+  assert.equal(recentErrors(db, 10).length, 0);
 });
