@@ -74,6 +74,10 @@ export function openDb(path) {
     CREATE INDEX IF NOT EXISTS idx_shifts_date ON shifts(date);
   `);
   migrateLabels(db);
+  // Частичный индекс под кулдаун звонков: создаётся ПОСЛЕ миграции, иначе колонки
+  // kind ещё нет. Покрывающий (ts, user_id) — lastCallMap идёт без SCAN.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_assign_call_ts_user
+    ON assignments(ts, user_id) WHERE result = 'assigned' AND kind = 'call';`);
   // «скип: выключено» больше не пишется (вебхуки при выключенном распределении
   // пропускаются молча) — накопленные записи вычищаем при старте.
   db.exec("DELETE FROM assignments WHERE result = 'skipped_disabled';");
@@ -156,6 +160,17 @@ export function assignedCountsSince(db, sinceTs) {
   for (const r of db.prepare(
     "SELECT user_id, COUNT(*) c FROM assignments WHERE result = 'assigned' AND ts >= ? GROUP BY user_id"
   ).all(sinceTs)) m[r.user_id] = r.c;
+  return m;
+}
+
+// Когда сотрудник последний раз получал ЗВОНОК (для мягкого кулдауна на звонки).
+// Только локальный SELECT — HDE не трогаем. Окно кулдауна (минуты) на порядки
+// меньше ретенции журнала (7 дней), поэтому чистка ему не мешает.
+export function lastCallMap(db, sinceTs) {
+  const m = {};
+  for (const r of db.prepare(
+    "SELECT user_id, MAX(ts) t FROM assignments WHERE result = 'assigned' AND kind = 'call' AND ts >= ? GROUP BY user_id"
+  ).all(sinceTs)) m[r.user_id] = r.t;
   return m;
 }
 

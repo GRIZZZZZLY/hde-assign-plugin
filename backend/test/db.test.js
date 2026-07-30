@@ -8,7 +8,7 @@ import {
   touchOperator, lastAssignedMap, logResult, recentResults, handledRecently, assignedCountsSince, assignedSince, assignedForUserSince,
   queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, recentErrors,
   getListSetting, seedListSetting, pruneOld, getShiftsForDates, usersWithShiftsInMonth, getShiftsMonth, replaceShiftsMonth, operatorIds,
-  operatorsList, migrateLabels,
+  operatorsList, migrateLabels, lastCallMap,
 } from "../src/db.js";
 
 test("settings: дефолт и запись", () => {
@@ -271,4 +271,19 @@ test("logResult пишет метки в журнал", () => {
   const r = recentResults(db, 1)[0];
   assert.equal(r.channel, "tg");
   assert.equal(r.kind, "call");
+});
+
+test("lastCallMap отдаёт время последнего звонка по сотрудникам", () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "1", userId: "5", result: "assigned", kind: "call" }, 100);
+  logResult(db, { ticketId: "2", userId: "5", result: "assigned", kind: "call" }, 300);
+  logResult(db, { ticketId: "3", userId: "6", result: "assigned", kind: "chat" }, 400);
+  logResult(db, { ticketId: "4", userId: "7", result: "queued", kind: "call" }, 500);
+  assert.deepEqual(lastCallMap(db, 0), { 5: 300 });
+});
+
+test("lastCallMap уважает окно", () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "1", userId: "5", result: "assigned", kind: "call" }, 100);
+  assert.deepEqual(lastCallMap(db, 200), {});
 });
