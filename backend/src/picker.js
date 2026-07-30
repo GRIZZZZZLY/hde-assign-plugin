@@ -43,3 +43,16 @@ export function pickFairDaily(candidates, dayCounts, lastMap, opts = {}) {
     String(a.id).localeCompare(String(b.id))
   );
 }
+
+// Канальный фильтр: сотрудник из channel_tg_only не получает заявки прочих каналов,
+// из channel_other_only — не получает Telegram. Кто не в списках — получает всё
+// (безопасный выкат: пока админ никого не настроил, поведение не меняется).
+// Незнакомый или отсутствующий канал → фильтр не применяем: потерять заявку хуже,
+// чем раздать её не тому (см. спеку §4).
+export function filterByChannel(candidates, policy, ticketChannel) {
+  if (ticketChannel !== "tg" && ticketChannel !== "other") return candidates;
+  const tgOnly = (policy && policy.tgOnly) || new Set();
+  const otherOnly = (policy && policy.otherOnly) || new Set();
+  const banned = ticketChannel === "tg" ? otherOnly : tgOnly;
+  return candidates.filter((c) => !banned.has(String(c.id)));
+}
