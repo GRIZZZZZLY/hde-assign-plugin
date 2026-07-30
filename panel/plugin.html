@@ -316,7 +316,7 @@
           <button type="button" role="radio" data-mode="tg_button"><span class="asg-seg-t">Telegram по кнопке</span><span class="asg-seg-sub">прочие — по Не ОК</span></button>
         </div>
       </div>
-      <div class="asg-inline asg-limit-row" id="asg-callcd-row">
+      <div class="asg-inline asg-limit-row" id="asg-callcd-row" style="display:none">
         <label class="asg-flabel" for="asg-callcd">Пауза между звонками, сек</label>
         <input type="number" id="asg-callcd" min="0" max="86400">
         <span class="asg-dim" style="font-size:12px;">0 — выкл</span>
@@ -850,11 +850,11 @@
     }
     $("asg-callcd").value = st.settings.call_cooldown_sec;
     $("asg-callcd-row").style.display = st.settings.trigger_mode === "tg_button" ? "" : "none";
+    LASTDIST = st.distribution || [];
+    renderSummary(LASTDIST);
     CHAN.tg = st.settings.channel_tg_only || [];
     CHAN.other = st.settings.channel_other_only || [];
     renderChannels();
-    LASTDIST = st.distribution || [];
-    renderSummary(LASTDIST);
 
     var parts = [];
     if (p.failed.length) parts.push("<b>Отказы:</b> " + p.failed.map(function (f) { return "#" + esc(f.ticket_id) + " — " + esc(f.reason); }).join("; "));
