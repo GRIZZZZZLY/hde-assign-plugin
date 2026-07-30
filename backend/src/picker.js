@@ -56,3 +56,13 @@ export function filterByChannel(candidates, policy, ticketChannel) {
   const banned = ticketChannel === "tg" ? otherOnly : tgOnly;
   return candidates.filter((c) => !banned.has(String(c.id)));
 }
+
+// Мягкий кулдаун на звонки: недавно получивший звонок уступает, но если в кулдауне
+// оказались все — не блокируем поток (та же механика, что у pickFairDaily).
+// Применяется вызывающим только при kind === 'call'.
+export function filterCallCooldown(candidates, lastCallMap, opts = {}) {
+  const { cooldownSec = 0, now = 0 } = opts;
+  if (cooldownSec <= 0 || !candidates.length) return candidates;
+  const fresh = candidates.filter((c) => now - (lastCallMap[c.id] || 0) >= cooldownSec);
+  return fresh.length ? fresh : candidates;
+}

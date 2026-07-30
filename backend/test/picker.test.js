@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickRoundRobin, pickLeastLoaded, pickFairDaily, filterByChannel } from "../src/picker.js";
+import { pickRoundRobin, pickLeastLoaded, pickFairDaily, filterByChannel, filterCallCooldown } from "../src/picker.js";
 
 const A = { id: "1", name: "Анна" }, B = { id: "2", name: "Борис" }, C = { id: "3", name: "Вера" };
 
@@ -77,4 +77,21 @@ test("filterByChannel: без метки и с незнакомым канало
 test("filterByChannel: пустая политика пропускает всех", () => {
   assert.deepEqual(filterByChannel(candidates, {}, "tg").length, 3);
   assert.deepEqual(filterByChannel(candidates, null, "tg").length, 3);
+});
+
+test("filterCallCooldown убирает недавно получившего звонок", () => {
+  const c = [{ id: "1" }, { id: "2" }];
+  const out = filterCallCooldown(c, { 1: 950 }, { cooldownSec: 600, now: 1000 });
+  assert.deepEqual(out.map((x) => x.id), ["2"]);
+});
+
+test("filterCallCooldown мягкий: в кулдауне все — не блокируем поток", () => {
+  const c = [{ id: "1" }, { id: "2" }];
+  const out = filterCallCooldown(c, { 1: 950, 2: 990 }, { cooldownSec: 600, now: 1000 });
+  assert.deepEqual(out.map((x) => x.id), ["1", "2"]);
+});
+
+test("filterCallCooldown с cooldownSec=0 выключен", () => {
+  const c = [{ id: "1" }];
+  assert.deepEqual(filterCallCooldown(c, { 1: 999 }, { cooldownSec: 0, now: 1000 }).length, 1);
 });
