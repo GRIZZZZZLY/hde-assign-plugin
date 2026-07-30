@@ -649,10 +649,23 @@ test("distributionSummary: состав, счётчик за день, сост�
   const e = makeEngine(db, mockHde({ staff: [] }));
   const sum = e.distributionSummary().sort((a, b) => a.id.localeCompare(b.id));
   assert.deepEqual(sum, [
-    { id: "1", name: "Анна", assignedToday: 2, shift: "on_shift" },
-    { id: "2", name: "", assignedToday: 0, shift: "off_shift" },
-    { id: "3", name: "Мягкий", assignedToday: 0, shift: "no_schedule" },
+    { id: "1", name: "Анна", assignedToday: 2, callsToday: 0, shift: "on_shift" },
+    { id: "2", name: "", assignedToday: 0, callsToday: 0, shift: "off_shift" },
+    { id: "3", name: "Мягкий", assignedToday: 0, callsToday: 0, shift: "no_schedule" },
   ]);
+});
+
+test("distributionSummary отдаёт число звонков за окно", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "fair_window_sec", "3600"); // скользящее окно, чтобы не зависеть от полуночи МСК
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  logResult(db, { ticketId: "1", userId: "1", userName: "Анна", result: "assigned", kind: "call" }, 900);
+  logResult(db, { ticketId: "2", userId: "1", userName: "Анна", result: "assigned", kind: "chat" }, 950);
+  touchOperator(db, "1", "Анна", 950);
+  const row = e.distributionSummary().find((r) => r.id === "1");
+  assert.equal(row.assignedToday, 2);
+  assert.equal(row.callsToday, 1);
 });
 
 test("distributionSummary: сбой чтения → [] и ошибка в журнале, не бросает", async () => {

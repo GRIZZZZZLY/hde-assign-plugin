@@ -355,7 +355,7 @@
       </div>
       <div class="asg-sum-scroll">
         <table class="asg-sum">
-          <thead><tr><th></th><th>Сотрудник</th><th>Назначено</th><th>В работе</th></tr></thead>
+          <thead><tr><th></th><th>Сотрудник</th><th>Назначено</th><th>звонков</th><th>В работе</th></tr></thead>
           <tbody id="asg-sum-body"></tbody>
         </table>
       </div>
@@ -672,7 +672,8 @@
       var name = esc(it.name || HDENAMES[it.id] || ("id " + it.id));
       if (it.shift === "no_schedule") name += " <span class=\"asg-sum-soft\">по online</span>";
       var load = LOADCOUNTS ? String(LOADCOUNTS[it.id] || 0) : "—";
-      tr.innerHTML = "<td>" + dot + "</td><td>" + name + "</td><td class=\"asg-sum-n\">" + it.assignedToday + "</td><td>" + load + "</td>";
+      tr.innerHTML = "<td>" + dot + "</td><td>" + name + "</td><td class=\"asg-sum-n\">" + it.assignedToday
+        + "</td><td class=\"asg-sum-n\">" + (it.callsToday || 0) + "</td><td>" + load + "</td>";
       body.appendChild(tr);
     });
     $("asg-sum-hint").textContent = items.length
@@ -708,6 +709,14 @@
   function ticketLink(id) {
     var url = TICKET_URL.replace("{id}", encodeURIComponent(String(id)));
     return '<a class="asg-link" href="' + esc(url) + '" target="_blank" rel="noopener">#' + esc(id) + "</a>";
+  }
+  // Бейдж канала/типа обращения рядом с номером тикета в журнале. У старых записей
+  // (до появления меток) channel/kind пустые — бейдж не рисуется.
+  function kindBadge(r) {
+    if (!r.channel && !r.kind) return "";
+    var chan = r.channel === "tg" ? "TG" : (r.channel === "other" ? "Прочие" : esc(r.channel));
+    var k = r.kind === "call" ? " · 📞" : (r.kind === "chat" ? " · 💬" : "");
+    return ' <span class="asg-chip" style="font-size:11px;padding:2px 6px;">' + chan + k + "</span>";
   }
   function fallbackCopy(txt) {
     var ta = document.createElement("textarea");
@@ -796,7 +805,7 @@
       var cls = RESULT_CLASS[r.result] || "asg-r-skip";
       return "<tr>" +
         '<td title="' + esc(fmt(r.ts)) + '">' + esc(fmtRel(r.ts)) + "</td>" +
-        "<td>" + ticketLink(r.ticket_id) + "</td>" +
+        "<td>" + ticketLink(r.ticket_id) + kindBadge(r) + "</td>" +
         "<td>" + esc(r.user_name || "—") + "</td>" +
         "<td>" + esc(ALG_RU[r.algorithm] || r.algorithm || "—") + "</td>" +
         '<td><span class="asg-pill ' + cls + '">' + esc(RESULT_RU[r.result] || r.result) + "</span></td>" +

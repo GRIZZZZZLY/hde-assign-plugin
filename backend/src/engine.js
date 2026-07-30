@@ -2,7 +2,7 @@ import {
   getSetting, setSetting, addTask, pendingTasks, finishTask, touchOperator, lastAssignedMap,
   logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, pruneOld,
   assignedCountsSince, assignedSince, getShiftsForDates, usersWithShiftsInMonth, operatorIds,
-  getListSetting, operatorsList, lastCallMap,
+  getListSetting, operatorsList, lastCallMap, callCountsSince,
 } from "./db.js";
 import { pickRoundRobin, pickLeastLoaded, pickFairDaily, filterByChannel, filterCallCooldown } from "./picker.js";
 import { onShiftAt, mskDateStr, mskMonthStr, prevMonthStartStr, MSK_OFFSET_SEC } from "./schedule.js";
@@ -96,6 +96,7 @@ export function createEngine({
       const names = {};
       for (const o of operatorsList(db)) names[o.user_id] = o.name;
       const counts = assignedCountsSince(db, windowStartTs(now(), fairWindowSec()));
+      const calls = callCountsSince(db, windowStartTs(now(), fairWindowSec()));
       const out = [];
       for (const id of new Set([...ctx.monthUsers, ...Object.keys(names)])) {
         if (excluded.has(id)) continue;
@@ -103,6 +104,7 @@ export function createEngine({
           id,
           name: names[id] || "",
           assignedToday: counts[id] || 0,
+          callsToday: calls[id] || 0,
           shift: ctx.monthUsers.has(id) ? (ctx.onShift(id) ? "on_shift" : "off_shift") : "no_schedule",
         });
       }

@@ -163,6 +163,15 @@ export function assignedCountsSince(db, sinceTs) {
   return m;
 }
 
+// Число ЗВОНКОВ за окно по сотрудникам — для колонки «звонков» в панели.
+export function callCountsSince(db, sinceTs) {
+  const m = {};
+  for (const r of db.prepare(
+    "SELECT user_id, COUNT(*) c FROM assignments WHERE result = 'assigned' AND kind = 'call' AND ts >= ? GROUP BY user_id"
+  ).all(sinceTs)) m[r.user_id] = r.c;
+  return m;
+}
+
 // Когда сотрудник последний раз получал ЗВОНОК (для мягкого кулдауна на звонки).
 // Только локальный SELECT — HDE не трогаем. Окно кулдауна (минуты) на порядки
 // меньше ретенции журнала (7 дней), поэтому чистка ему не мешает.
