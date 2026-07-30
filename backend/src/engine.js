@@ -4,7 +4,7 @@ import {
   assignedCountsSince, assignedSince, getShiftsForDates, usersWithShiftsInMonth, operatorIds,
   getListSetting, operatorsList,
 } from "./db.js";
-import { pickRoundRobin, pickLeastLoaded, pickFairDaily } from "./picker.js";
+import { pickRoundRobin, pickLeastLoaded, pickFairDaily, filterByChannel } from "./picker.js";
 import { onShiftAt, mskDateStr, mskMonthStr, prevMonthStartStr, MSK_OFFSET_SEC } from "./schedule.js";
 
 // Начало окна дневного счётчика Варианта 3. windowSec>0 → скользящее окно;
@@ -129,6 +129,20 @@ export function createEngine({
     return Math.max(0, Number(getSetting(db, key, def)) || 0);
   }
 
+  // Политика каналов из настроек панели. Попадание сотрудника в оба списка —
+  // противоречие: считаем «получает всё» и пишем в «Проблемы», чтобы опечатка
+  // была видна. Только локальный SQLite.
+  function channelPolicy() {
+    const tgOnly = new Set(getListSetting(db, "channel_tg_only").map((u) => String(u.id)));
+    const otherOnly = new Set(getListSetting(db, "channel_other_only").map((u) => String(u.id)));
+    const both = [...tgOnly].filter((id) => otherOnly.has(id));
+    for (const id of both) {
+      tgOnly.delete(id); otherOnly.delete(id);
+      logError(db, "settings", `сотрудник ${id} в обоих списках каналов — считаем «все каналы»`, now());
+    }
+    return { tgOnly, otherOnly };
+  }
+
   function fairWindowSec() {
     return Math.max(0, Number(getSetting(db, "fair_window_sec", "0")) || 0);
   }
@@ -149,13 +163,14 @@ export function createEngine({
     return pickRoundRobin(candidates, lastMap);
   }
 
-  function submit(ticketId) {
-    const taskId = addTask(db, ticketId, now());
-    chain = chain.then(() => processTask(taskId, ticketId)).catch(() => {});
+  function submit(ticketId, meta = {}) {
+    const channel = meta.channel || "", kind = meta.kind || "";
+    const taskId = addTask(db, ticketId, now(), { channel, kind });
+    chain = chain.then(() => processTask(taskId, ticketId, { channel, kind })).catch(() => {});
     return taskId;
   }
 
-  async function processTask(taskId, ticketId) {
+  async function processTask(taskId, ticketId, meta = {}) {
     try {
       maybePrune();
       if (inQueue(db, ticketId) || handledRecently(db, ticketId, now() - dedupSec)) {
@@ -167,13 +182,13 @@ export function createEngine({
         // Вне окна расписания — молчаливый пропуск по той же причине: ночные
         // вебхуки не должны засорять журнал. Накопления в очередь нет (спека).
       } else {
-        await tryAssign(ticketId, { fromQueue: false });
+        await tryAssign(ticketId, { fromQueue: false, channel: meta.channel || "", kind: meta.kind || "" });
       }
     } catch (e) {
       // Любой сбой (HDE недоступен, бюджет, cooldown) → тикет в очередь, не теряем.
       logError(db, "task", `#${ticketId}: ${e.message}`, now());
-      queuePush(db, ticketId, now());
-      logResult(db, { ticketId, result: "queued", reason: "ошибка HDE: " + e.message }, now());
+      queuePush(db, ticketId, now(), { channel: meta.channel || "", kind: meta.kind || "" });
+      logResult(db, { ticketId, result: "queued", reason: "ошибка HDE: " + e.message, channel: meta.channel || "", kind: meta.kind || "" }, now());
       scheduleQueue();
     } finally {
       finishTask(db, taskId);
@@ -193,8 +208,8 @@ export function createEngine({
     const online = staff.filter((s) => s.online);
     if (!online.length) {
       if (!ctx.fromQueue) {
-        queuePush(db, ticketId, now());
-        logResult(db, { ticketId, result: "queued", reason: "никого «В сети» в отделе поддержки" }, now());
+        queuePush(db, ticketId, now(), { channel: ctx.channel || "", kind: ctx.kind || "" });
+        logResult(db, { ticketId, result: "queued", reason: "никого «В сети» в отделе поддержки", channel: ctx.channel || "", kind: ctx.kind || "" }, now());
         scheduleQueue();
       }
       return { status: "no_candidates" };
@@ -206,8 +221,20 @@ export function createEngine({
     const inShift = online.filter((s) => shifts.allows(s.id));
     if (!inShift.length) {
       if (!ctx.fromQueue) {
-        queuePush(db, ticketId, now());
-        logResult(db, { ticketId, result: "queued", reason: "никого в смене по табелю" }, now());
+        queuePush(db, ticketId, now(), { channel: ctx.channel || "", kind: ctx.kind || "" });
+        logResult(db, { ticketId, result: "queued", reason: "никого в смене по табелю", channel: ctx.channel || "", kind: ctx.kind || "" }, now());
+        scheduleQueue();
+      }
+      return { status: "no_candidates" };
+    }
+    // Канальный фильтр: жёсткий, в отличие от кулдауна звонков. Локальный —
+    // стоит до дорогого countInWork (если своих нет, в HDE не идём вовсе).
+    const channel = ctx.channel || "";
+    const byChannel = filterByChannel(inShift, ctx.channels || channelPolicy(), channel);
+    if (!byChannel.length) {
+      if (!ctx.fromQueue) {
+        queuePush(db, ticketId, now(), { channel, kind: ctx.kind || "" });
+        logResult(db, { ticketId, result: "queued", reason: `нет свободных на канал ${channel}`, channel, kind: ctx.kind || "" }, now());
         scheduleQueue();
       }
       return { status: "no_candidates" };
@@ -219,13 +246,13 @@ export function createEngine({
     const counts = (algorithm === "least_loaded" || limit > 0)
       ? (ctx.counts || (await hde.countInWork()))
       : null;
-    let candidates = inShift;
+    let candidates = byChannel;
     if (limit > 0) {
-      candidates = inShift.filter((s) => (counts[s.id] || 0) < limit);
+      candidates = byChannel.filter((s) => (counts[s.id] || 0) < limit);
       if (!candidates.length) {
         if (!ctx.fromQueue) {
-          queuePush(db, ticketId, now());
-          logResult(db, { ticketId, result: "queued", reason: `все сотрудники на лимите (${limit} «в работе»)` }, now());
+          queuePush(db, ticketId, now(), { channel: ctx.channel || "", kind: ctx.kind || "" });
+          logResult(db, { ticketId, result: "queued", reason: `все сотрудники на лимите (${limit} «в работе»)`, channel: ctx.channel || "", kind: ctx.kind || "" }, now());
           scheduleQueue();
         }
         return { status: "no_candidates" };
@@ -242,7 +269,7 @@ export function createEngine({
     // ts мог бы разойтись с журналом на самой границе окна.
     const assignedTs = now();
     touchOperator(db, picked.id, picked.name, assignedTs);
-    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned" }, assignedTs);
+    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned", channel, kind: ctx.kind || "" }, assignedTs);
     // Уведомление адресату (SSE). Целиком в try/catch: сбой доставки уведомления
     // не должен ронять конвейер назначения (принцип maybePrune). 0 вызовов HDE —
     // title взят из уже полученного ticket.
@@ -294,6 +321,7 @@ export function createEngine({
       const online = staff.filter((s) => s.online);
       if (online.length) {
         const shifts = shiftContext();
+        const channels = channelPolicy();
         const algorithm = getSetting(db, "algorithm", "round_robin");
         const limit = effectiveLimit(algorithm);
         const counts = (algorithm === "least_loaded" || limit > 0) ? await hde.countInWork() : null;
@@ -307,7 +335,7 @@ export function createEngine({
         for (const item of items) {
           try {
             if (fair) fair.advance(windowStartTs(now(), windowSec));
-            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts, shifts, dayCounts: fair ? fair.counts : null });
+            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts, shifts, channels, dayCounts: fair ? fair.counts : null, channel: item.channel || "", kind: item.kind || "" });
             if (r.status === "assigned") {
               assignedAny = true;
               if (counts) counts[r.picked.id] = (counts[r.picked.id] || 0) + 1; // батч остаётся честным
@@ -335,7 +363,7 @@ export function createEngine({
   function recover() {
     maybePrune();
     for (const t of pendingTasks(db)) {
-      chain = chain.then(() => processTask(t.id, t.ticket_id)).catch(() => {});
+      chain = chain.then(() => processTask(t.id, t.ticket_id, { channel: t.channel, kind: t.kind })).catch(() => {});
     }
     scheduleQueue();
   }

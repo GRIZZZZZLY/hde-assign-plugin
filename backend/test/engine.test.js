@@ -662,3 +662,73 @@ test("distributionSummary: сбой чтения → [] и ошибка в жу�
   assert.deepEqual(e.distributionSummary(), []);
   assert.equal(recentErrors(db, 1)[0].kind, "summary");
 });
+
+test("канальный фильтр: tg-заявка не уходит сотруднику «только прочие»", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg", kind: "chat" });
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "2"]]);
+});
+
+test("канальный фильтр: нет своих по каналу — тикет в очередь с причиной", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
+  const hde = mockHde({ staff: [{ id: "1", name: "Анна", online: true }] });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg", kind: "chat" });
+  await e.idle();
+  assert.equal(hde.calls.assignTicket.length, 0);
+  const r = recentResults(db, 1)[0];
+  assert.equal(r.result, "queued");
+  assert.match(r.reason, /канал tg/);
+});
+
+test("очередь помнит метки: после появления кандидатов раздача учитывает канал", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
+  const staff = [];
+  const hde = mockHde({ staff });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg", kind: "chat" });
+  await e.idle();
+  assert.equal(queueList(db)[0].channel, "tg");
+  staff.push({ id: "1", name: "Анна", online: true }, { id: "2", name: "Борис", online: true });
+  await e.runQueueNow();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "2"]]);
+});
+
+test("recover сохраняет метки после рестарта", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
+  addTask(db, "10", 900, { channel: "tg", kind: "chat" });
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.recover();
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "2"]]);
+});
+
+test("журнал назначения содержит метки", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  const r = recentResults(db, 1)[0];
+  assert.deepEqual([r.channel, r.kind], ["tg", "call"]);
+});
+
+test("сотрудник в обоих списках каналов получает всё, противоречие видно в «Проблемах»", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "channel_tg_only", JSON.stringify([{ id: "1", name: "" }]));
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
+  const hde = mockHde({ staff: [{ id: "1", name: "Анна", online: true }] });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "other", kind: "chat" });
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"]]);
+  assert.match(recentErrors(db, 1)[0].message, /в обоих списках/);
+});
