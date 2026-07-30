@@ -830,6 +830,36 @@ test("журнал назначения содержит метки", async () =
   assert.deepEqual([r.channel, r.kind], ["tg", "call"]);
 });
 
+// Бейдж канала/типа нужен именно на строках скипов и отказов: их администратор и
+// изучает, когда триггер ведёт себя не так, как он ожидает.
+test("метки есть и на скипах, и на отказе", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button");
+
+  queuePush(db, "10", 900, { channel: "tg", kind: "call" }); // уже в очереди → skipped_duplicate
+  const e1 = makeEngine(db, mockHde({ staff: ONLINE }));
+  e1.submit("10", { channel: "tg", kind: "call" });
+  await e1.idle();
+  const dup = recentResults(db, 10).find((r) => r.result === "skipped_duplicate");
+  assert.deepEqual([dup.channel, dup.kind], ["tg", "call"]);
+
+  const db2 = openDb(":memory:");
+  setSetting(db2, "trigger_mode", "tg_button");
+  const e2 = makeEngine(db2, mockHde({ ticketOwner: "9", staff: ONLINE }));
+  e2.submit("11", { channel: "other", kind: "chat" });
+  await e2.idle();
+  const owned = recentResults(db2, 10).find((r) => r.result === "skipped_has_owner");
+  assert.deepEqual([owned.channel, owned.kind], ["other", "chat"]);
+
+  const db3 = openDb(":memory:");
+  const hde3 = mockHde({ staff: ONLINE, assignError: { msg: "HTTP 500", code: "http" } });
+  const e3 = makeEngine(db3, hde3, { retries: 1, maxAttempts: 0 }); // первый же отказ финальный
+  queuePush(db3, "12", 900, { channel: "tg", kind: "call" });
+  await e3.runQueueNow();
+  const failed = recentResults(db3, 10).find((r) => r.result === "failed");
+  assert.deepEqual([failed.channel, failed.kind], ["tg", "call"]);
+});
+
 test("сотрудник в обоих списках каналов получает всё, противоречие видно в «Проблемах»", async () => {
   const db = openDb(":memory:");
   setSetting(db, "trigger_mode", "tg_button"); // тест про канальный фильтр, а не про режим триггера

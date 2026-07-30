@@ -317,14 +317,15 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
       if (!Number.isInteger(n) || n < 0 || n > 999) return res.status(400).json({ error: "invalid max_in_work" });
       maxInWork = n;
     }
-    // Настройки Варианта 3: целые в своих диапазонах, 0 = выкл. Прокси HDE шлёт строки.
-    // Валидируем до первой записи (как остальные ключи).
-    const fair = {};
+    // Целочисленные настройки с диапазоном: 0 = выкл. Прокси HDE шлёт строки.
+    // Валидируем до первой записи (как остальные ключи). Имя нейтральное, а не
+    // fair: call_cooldown_sec к Варианту 3 отношения не имеет — это пауза звонков.
+    const numeric = {};
     for (const [key, max] of [["fair_max_in_work", 1000], ["fair_cooldown_sec", 86400], ["fair_window_sec", 604800], ["call_cooldown_sec", 86400]]) {
       if (req.body && req.body[key] !== undefined) {
         const n = Number(req.body[key]);
         if (!Number.isInteger(n) || n < 0 || n > max) return res.status(400).json({ error: `invalid ${key}` });
-        fair[key] = n;
+        numeric[key] = n;
       }
     }
     if (algorithm !== undefined) setSetting(db, "algorithm", algorithm);
@@ -336,7 +337,7 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
     }
     for (const [key, value] of Object.entries(lists)) setSetting(db, key, JSON.stringify(value));
     if (maxInWork !== undefined) setSetting(db, "max_in_work", String(maxInWork));
-    for (const [key, value] of Object.entries(fair)) setSetting(db, key, String(value));
+    for (const [key, value] of Object.entries(numeric)) setSetting(db, key, String(value));
     if (triggerMode !== undefined) setSetting(db, "trigger_mode", triggerMode);
     res.json({ now: now(), ok: true, settings: settingsPayload() });
   });

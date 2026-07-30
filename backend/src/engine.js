@@ -207,7 +207,7 @@ export function createEngine({
     try {
       maybePrune();
       if (inQueue(db, ticketId) || handledRecently(db, ticketId, now() - dedupSec)) {
-        logResult(db, { ticketId, result: "skipped_duplicate", reason: "уже в очереди или обработан недавно" }, now());
+        logResult(db, { ticketId, result: "skipped_duplicate", reason: "уже в очереди или обработан недавно", channel: meta.channel || "", kind: meta.kind || "" }, now());
       } else if (getSetting(db, "enabled", "1") !== "1") {
         // Распределение выключено, а правило в HDE продолжает слать вебхуки —
         // пропускаем молча, иначе журнал засоряется записями «скип: выключено».
@@ -237,7 +237,7 @@ export function createEngine({
   async function tryAssign(ticketId, ctx) {
     const ticket = await hde.getTicket(ticketId);
     if (ticket.ownerId) {
-      logResult(db, { ticketId, result: "skipped_has_owner", reason: `исполнитель уже назначен (id ${ticket.ownerId})` }, now());
+      logResult(db, { ticketId, result: "skipped_has_owner", reason: `исполнитель уже назначен (id ${ticket.ownerId})`, channel: ctx.channel || "", kind: ctx.kind || "" }, now());
       queueRemove(db, ticketId);
       return { status: "skipped_has_owner" };
     }
@@ -401,7 +401,7 @@ export function createEngine({
             logError(db, "queue", `#${item.ticket_id}: ${e.message}`, now());
             if (item.attempts + 1 > maxAttempts) {
               queueRemove(db, item.ticket_id);
-              logResult(db, { ticketId: item.ticket_id, result: "failed", reason: `ошибка HDE: ${e.message} (попыток: ${item.attempts + 1})` }, now());
+              logResult(db, { ticketId: item.ticket_id, result: "failed", reason: `ошибка HDE: ${e.message} (попыток: ${item.attempts + 1})`, channel: item.channel || "", kind: item.kind || "" }, now());
             }
             if (e.code === "budget" || e.code === "cooldown") break; // бюджета нет — дальше в проходе делать нечего
           }
