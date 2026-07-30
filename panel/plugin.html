@@ -281,6 +281,14 @@
   .shg-imp-status.shg-imp-err { color: #b42318; font-weight: 600; }
   .shg-imp-report { flex: 1 1 100%; font-size: 12px; color: #4b5563; background: #f6f7f9; border-radius: 6px; padding: 6px 8px; }
   .shg-imp-report b { color: #1f2430; }
+  /* ——— Редактор маппинга «имя из шапки Google-листа → сотрудник HDE» ——— */
+  .shg-imp-map-editor { margin: 0 0 10px; }
+  .shg-imp-map-title { font-weight: 700; font-size: 12px; margin-bottom: 4px; color: #1f2430; }
+  .shg-imp-map-rows { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow: auto; border: 1px solid #e3e8ef; border-radius: 6px; padding: 6px 8px; background: #fff; margin-bottom: 8px; }
+  .shg-imp-map-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .shg-imp-map-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .shg-imp-map-warn { color: #b42318; font-weight: 600; font-size: 11px; white-space: nowrap; }
+  .shg-imp-map-select { min-width: 180px; }
   .shg-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #16a34a; margin-right: 6px; vertical-align: 1px; }
   .shg-soft { color: #8a93a3; font-size: 11px; margin-left: 6px; }
   .shg-excl { color: #b0605c; font-size: 11px; font-weight: 600; margin-left: 6px; } /* сотрудник исключён из раздачи, но есть смены в этом месяце */
@@ -469,6 +477,15 @@
       <span class="shg-imp-status" id="shg-imp-status"></span>
       <button type="button" class="shg-btn shg-btn-primary" id="shg-imp-apply" disabled>Применить импорт</button>
       <div class="shg-imp-report" id="shg-imp-report" hidden></div>
+    </div>
+    <!-- Редактор sheet_name_map: без него настройка правилась только через PATCH и, будучи
+         пустой, давала 0 ячеек импорта молча. Строки — из последнего предпросмотра И уже
+         сохранённой настройки (сотрудник, снятый или переименованный, остаётся виден и снимаем).
+         Скрыт, пока имён вовсе нет — до первого предпросмотра или при пустом sheet_name_map. -->
+    <div class="shg-imp-map-editor" id="shg-imp-map-editor" hidden>
+      <div class="shg-imp-map-title">Маппинг имён из таблицы → сотрудник HDE</div>
+      <div class="shg-imp-map-rows" id="shg-imp-map-rows"></div>
+      <button type="button" class="shg-btn shg-btn-primary" id="shg-imp-map-save">Сохранить маппинг</button>
     </div>
     <div class="shg-wrap"><table class="shg"><thead id="shg-head"></thead><tbody id="shg-body"></tbody></table></div>
     <p class="shg-legend">Кисть → клик или протяжка по ячейкам. Пустая ячейка — выходной. «по online» — график не заполнен: сотрудник получает тикеты по старой логике (только онлайн-статус). Ночная смена (конец ≤ начала) заканчивается на следующий день. Время — МСК. Источник истины по графику — Google-таблица: ночная синхронизация перезаписывает месяц её данными, поэтому ручные правки здесь живут до следующей ночи.</p>
@@ -1436,6 +1453,7 @@
     $("shg-badge-text").textContent = "загрузка…";
     return req("GET", "/panel/staff").then(function (st) {
       state.staff = (st.staff || []).slice().sort(function (a, b) { return a.name.localeCompare(b.name, "ru"); });
+      renderMapEditor(); // список сотрудников подгрузился — обновить <select> у уже показанных строк редактора
       return loadMonth();
     }).catch(function (e) { initError("сотрудники не загрузились: " + ((e && e.message) || e)); });
   }
@@ -1653,6 +1671,17 @@
   // ничего не пишет; «Применить» отправляет ровно то, что показано на экране.
   var imported = null; // последний успешный предпросмотр: { month, shifts }
 
+  // — редактор маппинга «имя из шапки листа → сотрудник HDE» (sheet_name_map) —
+  // nameMap — то, что реально сохранено на бекенде (заполняется из /panel/state при
+  // инициализации блока и после каждого успешного сохранения); mapDraft — несохранённые
+  // правки в селектах (по имени; пустая строка — явный выбор «не импортировать»).
+  // Разделение нужно, чтобы повторный рендер (новый preview, подгрузка staff) не терял
+  // то, что админ уже выбрал в селектах, но ещё не сохранил.
+  var nameMap = {};
+  var mapDraft = {};
+  var lastNames = [];    // все имена из шапки последнего preview (r.names)
+  var lastUnmapped = []; // несопоставленные имена последнего preview (r.unmapped)
+
   // Сброс состояния импорта при смене месяца (стрелки ← →): предпросмотр относится к
   // прежнему месяцу, и если оставить кнопку «Применить» активной и imported как есть,
   // клик после переключения молча применит данные не того месяца, что сейчас на
@@ -1690,16 +1719,94 @@
     box.hidden = false;
   }
 
-  $("shg-imp-load").addEventListener("click", function () {
-    if (!guardDirty()) return;
+  // Строки редактора — объединение имён последнего preview и уже сохранённых ключей
+  // sheet_name_map: снятый/переименованный сотрудник не исчезает из редактора молча,
+  // его сопоставление остаётся видимым и снимаемым.
+  function mapRowNames() {
+    var names = lastNames.slice();
+    var seen = {};
+    names.forEach(function (n) { seen[n] = 1; });
+    Object.keys(nameMap).forEach(function (n) { if (!seen[n]) { names.push(n); seen[n] = 1; } });
+    return names;
+  }
+  // Текущее значение строки: несохранённая правка (mapDraft) важнее сохранённого
+  // маппинга; пустая строка — валидное значение «явно снято».
+  function currentMapValue(name) {
+    return mapDraft.hasOwnProperty(name) ? mapDraft[name] : (nameMap[name] || "");
+  }
+  // Полный объект для PATCH: PATCH заменяет sheet_name_map целиком (как channel_tg_only
+  // и т.п.), поэтому в тело идут ВСЕ строки редактора, а не только изменённые.
+  function mapEntries() {
+    var out = {};
+    mapRowNames().forEach(function (name) {
+      var v = currentMapValue(name);
+      if (v) out[name] = String(v);
+    });
+    return out;
+  }
+  function renderMapEditor() {
+    var names = mapRowNames();
+    var editor = $("shg-imp-map-editor");
+    var box = $("shg-imp-map-rows");
+    if (!names.length) { editor.hidden = true; box.innerHTML = ""; return; } // ни разу не было preview и sheet_name_map пуст
+    editor.hidden = false;
+    var unmappedSet = {};
+    lastUnmapped.forEach(function (n) { unmappedSet[n] = 1; });
+    box.innerHTML = "";
+    names.forEach(function (name) {
+      var row = document.createElement("div");
+      row.className = "shg-imp-map-row";
+
+      var nameEl = document.createElement("span");
+      nameEl.className = "shg-imp-map-name";
+      nameEl.title = name;       // длинное имя обрежется эллипсисом — полное видно в title
+      nameEl.textContent = name; // имя из чужой Google-таблицы — только textContent, не innerHTML
+      row.appendChild(nameEl);
+
+      if (unmappedSet[name]) { // подсказка «это чинить»: скромная пометка, без новой цветовой схемы
+        var warn = document.createElement("span");
+        warn.className = "shg-imp-map-warn";
+        warn.textContent = "не сопоставлено";
+        row.appendChild(warn);
+      }
+
+      var sel = document.createElement("select");
+      sel.className = "shg-imp-map-select";
+      sel.setAttribute("aria-label", "Сотрудник HDE для «" + name + "»"); // setAttribute — не innerHTML, безопасно и для чужого имени
+      var opt0 = document.createElement("option");
+      opt0.value = "";
+      opt0.textContent = "— не импортировать —";
+      sel.appendChild(opt0);
+      var current = currentMapValue(name);
+      if (!current) opt0.selected = true;
+      state.staff.forEach(function (u) {
+        var o = document.createElement("option");
+        o.value = String(u.id);
+        o.textContent = u.name;
+        if (String(current) === String(u.id)) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.addEventListener("change", function () { mapDraft[name] = sel.value; }); // "" — явное «не импортировать»
+      row.appendChild(sel);
+
+      box.appendChild(row);
+    });
+  }
+
+  // Предпросмотр — общая функция: её же (не копию) зовёт и кнопка «Загрузить из
+  // Google», и автообновление после сохранения маппинга (п.4 требований).
+  function runPreview() {
     $("shg-imp-load").disabled = true;
     $("shg-imp-apply").disabled = true;
     imported = null;
     impStatus("читаю таблицу…");
-    req("POST", "/panel/schedule/import/preview", { month: state.month }).then(function (r) {
+    return req("POST", "/panel/schedule/import/preview", { month: state.month }).then(function (r) {
       $("shg-imp-load").disabled = false;
       if (!r || !r.diff) { impStatus("не прочиталось: " + JSON.stringify(r), true); return; }
       renderImport(r);
+      lastNames = r.names || [];
+      lastUnmapped = r.unmapped || [];
+      renderMapEditor();
       if (!r.count) { impStatus("в листе не нашлось ни одной ячейки для импорта", true); return; }
       imported = { month: r.month, shifts: r.shifts };
       $("shg-imp-apply").disabled = false;
@@ -1707,6 +1814,33 @@
     }).catch(function (e) {
       $("shg-imp-load").disabled = false;
       impStatus("не прочиталось: " + ((e && e.message) || e), true);
+    });
+  }
+
+  $("shg-imp-load").addEventListener("click", function () {
+    if (!guardDirty()) return;
+    runPreview();
+  });
+
+  $("shg-imp-map-save").addEventListener("click", function () {
+    var btn = $("shg-imp-map-save");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    var out = mapEntries();
+    impStatus("сохраняю маппинг…");
+    // sheet_name_map JSON-строкой: form-encoding прокси HDE.request ломает вложенные
+    // структуры (тот же приём, что у shifts/channel_tg_only выше).
+    req("PATCH", "/panel/settings", { sheet_name_map: JSON.stringify(out) }).then(function () {
+      nameMap = out;
+      mapDraft = {};
+      btn.disabled = false;
+      // Прежний предпросмотр относится к старому маппингу — сброс перед повторным
+      // запросом обязателен, иначе «Применить» могло бы применить устаревший импорт.
+      resetImportState();
+      runPreview();
+    }).catch(function (e) {
+      btn.disabled = false;
+      impStatus("маппинг не сохранился: " + ((e && e.message) || e), true);
     });
   });
 
@@ -1730,6 +1864,11 @@
   req("GET", "/panel/state").then(function (st) {
     var on = !!(st && st.settings && st.settings.sheet_sync_enabled);
     $("shg-imp-sync").checked = on;
+    // Тот же ответ несёт sheet_name_map — редактор можно показать сразу с уже
+    // сохранёнными строками, не дожидаясь первого предпросмотра (п.1 требований);
+    // имена из шапки листа появятся в объединении после первого preview.
+    nameMap = (st && st.settings && st.settings.sheet_name_map) || {};
+    renderMapEditor();
     if (st && st.problems && st.problems.sheetSync) {
       var s = st.problems.sheetSync;
       var bad = (s.months || []).filter(function (m) { return !m.applied; });
