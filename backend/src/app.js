@@ -5,7 +5,7 @@ import {
   getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logErrorThrottled,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
-import { SHEET_ID_RE } from "./sheets.js";
+import { SHEET_ID_RE, parseCsv, parseTimesheet, mapToShifts, tabForMonth } from "./sheets.js";
 
 // Список кандидатов из панели: массив {id, name}. id — строка цифр (как ticket_id),
 // name обрезается до 100 симв. null = невалидный ввод, вызывающий отвечает 400.
@@ -104,7 +104,7 @@ function normalizeNameMap(v) {
   return out;
 }
 
-export function createApp({ db, engine, hde, secret, notifySecret, notifier, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
+export function createApp({ db, engine, hde, sheets, secret, notifySecret, notifier, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
   const app = express();
 
   app.use(cors({
@@ -423,6 +423,100 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
   };
   app.put("/panel/schedule", saveSchedule);
   app.post("/panel/schedule", saveSchedule);
+
+  // — Импорт табеля из Google-таблицы —
+  // Разделение preview/apply снимает две вещи: гонку «таблицу поправили между
+  // просмотром и применением» (apply пишет ровно то, что человек видел) и затирание
+  // месяца кривым парсом (replaceShiftsMonth меняет месяц целиком, а пустой месяц
+  // делает всех «мягкими» и раскрывает окно раздачи в 24/7).
+
+  function diffShifts(current, next) {
+    const key = (r) => `${r.userId ?? r.user_id}|${r.date}`;
+    const cur = new Map(current.map((r) => [key(r), r]));
+    const nxt = new Map(next.map((r) => [key(r), r]));
+    let added = 0, changed = 0, removed = 0;
+    for (const [k, v] of nxt) {
+      const c = cur.get(k);
+      if (!c) { added++; continue; }
+      if (c.type !== v.type || (c.start || "") !== (v.start || "") || (c.end || "") !== (v.end || "")) changed++;
+    }
+    for (const k of cur.keys()) if (!nxt.has(k)) removed++;
+    return { added, changed, removed };
+  }
+
+  // Защита авто-применения (ручной путь её не использует — там решает человек).
+  // unrecognized/ambiguous НЕ блокируют: кривая ячейка в живом листе уже есть, из-за
+  // неё ночной импорт встал бы навсегда.
+  function guardAuto({ count, currentCount, diff, error }) {
+    if (error) return { ok: false, reason: error };
+    if (!count) return { ok: false, reason: "разбор дал 0 ячеек" };
+    if (currentCount > 0 && diff.removed > currentCount / 2 && diff.added < diff.removed / 4) {
+      return { ok: false, reason: `снесло бы ${diff.removed} из ${currentCount} ячеек — похоже, взят не тот лист` };
+    }
+    return { ok: true, reason: "" };
+  }
+
+  // Общий путь preview и ночного прогона: сеть + разбор, БЕЗ записи.
+  async function importPreview(month) {
+    const sheetId = getSetting(db, "sheet_id", "");
+    if (!SHEET_ID_RE.test(sheetId)) { const e = new Error("sheet_id не задан"); e.code = "config"; throw e; }
+    const pattern = getSetting(db, "sheet_tab_pattern", "Расписание {month} {year}");
+    const internshipHours = getSetting(db, "sheet_internship_hours", "09:00-18:00");
+    const nameMap = (() => { try { return JSON.parse(getSetting(db, "sheet_name_map", "{}")); } catch { return {}; } })();
+    const currentCount = getShiftsMonth(db, month).length;
+    const base = { now: now(), month, gid: "", count: 0, shifts: [], names: [], unmapped: [],
+                   unrecognized: [], ambiguous: [], foreignRows: [], diff: { added: 0, changed: 0, removed: currentCount } };
+
+    const tab = tabForMonth(await sheets.listTabs(sheetId), month, pattern);
+    if (tab.error) return { ...base, guard: { ok: false, reason: tab.error } };
+
+    const parsed = parseTimesheet(parseCsv(await sheets.fetchCsv(sheetId, tab.gid)), { internshipHours });
+    if (parsed.report.error) return { ...base, gid: tab.gid, guard: { ok: false, reason: parsed.report.error } };
+    if (parsed.month !== month) {
+      return { ...base, gid: tab.gid, guard: { ok: false, reason: `в листе даты месяца ${parsed.month}, а запрошен ${month}` } };
+    }
+    const { shifts, unmapped } = mapToShifts(parsed.cells, nameMap);
+    const diff = diffShifts(getShiftsMonth(db, month), shifts);
+    return {
+      ...base, gid: tab.gid, count: shifts.length, shifts, names: parsed.names, unmapped,
+      unrecognized: parsed.report.unrecognized, ambiguous: parsed.report.ambiguous,
+      foreignRows: parsed.report.foreignRows, diff,
+      guard: guardAuto({ count: shifts.length, currentCount, diff }),
+    };
+  }
+
+  function mskMonthNow() {
+    return new Date((now() + 3 * 3600) * 1000).toISOString().slice(0, 7);
+  }
+
+  app.post("/panel/schedule/import/preview", async (req, res) => {
+    const month = String((req.body && req.body.month) || mskMonthNow());
+    if (!MONTH_RE.test(month)) return res.status(400).json({ error: "invalid month" });
+    try {
+      const out = await importPreview(month);
+      // Причину отказа пишем в журнал: «лист на месяц не найден» — это и есть сигнал
+      // «график не заведён», он должен быть виден в «Проблемах», а не только на экране.
+      if (!out.guard.ok) logErrorThrottled(db, "sheets", `импорт ${month}: ${out.guard.reason}`, now());
+      res.json(out);
+    } catch (e) {
+      const msg = String((e && e.message) || e);
+      logErrorThrottled(db, "sheets", `импорт ${month}: ${msg}`, now());
+      res.status(e && e.code === "config" ? 400 : 502).json({ error: msg });
+    }
+  });
+
+  app.post("/panel/schedule/import/apply", (req, res) => {
+    const b = req.body || {};
+    const month = String(b.month || "");
+    if (!MONTH_RE.test(month)) return res.status(400).json({ error: "invalid month" });
+    const shifts = normalizeShifts(b.shifts, month);
+    if (shifts === null) return res.status(400).json({ error: "invalid shifts" });
+    // Пустой импорт не применяем: обнулять месяц — осознанное действие через
+    // POST /panel/schedule, а не побочный эффект импорта.
+    if (!shifts.length) return res.status(400).json({ error: "empty import" });
+    replaceShiftsMonth(db, month, shifts);
+    res.json({ now: now(), ok: true, month, count: shifts.length });
+  });
 
   return app;
 }
