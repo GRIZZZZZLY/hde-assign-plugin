@@ -665,6 +665,7 @@ test("distributionSummary: сбой чтения → [] и ошибка в жу�
 
 test("канальный фильтр: tg-заявка не уходит сотруднику «только прочие»", async () => {
   const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button"); // тест про канальный фильтр, а не про режим триггера
   setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
   const hde = mockHde({ staff: ONLINE });
   const e = makeEngine(db, hde);
@@ -675,6 +676,7 @@ test("канальный фильтр: tg-заявка не уходит сот�
 
 test("канальный фильтр: нет своих по каналу — тикет в очередь с причиной", async () => {
   const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button"); // тест про канальный фильтр, а не про режим триггера
   setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
   const hde = mockHde({ staff: [{ id: "1", name: "Анна", online: true }] });
   const e = makeEngine(db, hde);
@@ -688,6 +690,7 @@ test("канальный фильтр: нет своих по каналу — �
 
 test("очередь помнит метки: после появления кандидатов раздача учитывает канал", async () => {
   const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button"); // тест про канальный фильтр, а не про режим триггера
   setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
   const staff = [];
   const hde = mockHde({ staff });
@@ -713,6 +716,7 @@ test("recover сохраняет метки после рестарта", async 
 
 test("журнал назначения содержит метки", async () => {
   const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button"); // тест про метки в журнале, а не про режим триггера
   const hde = mockHde({ staff: ONLINE });
   const e = makeEngine(db, hde);
   e.submit("10", { channel: "tg", kind: "call" });
@@ -723,6 +727,7 @@ test("журнал назначения содержит метки", async () =
 
 test("сотрудник в обоих списках каналов получает всё, противоречие видно в «Проблемах»", async () => {
   const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button"); // тест про канальный фильтр, а не про режим триггера
   setSetting(db, "channel_tg_only", JSON.stringify([{ id: "1", name: "" }]));
   setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
   const hde = mockHde({ staff: [{ id: "1", name: "Анна", online: true }] });
@@ -731,4 +736,40 @@ test("сотрудник в обоих списках каналов получ�
   await e.idle();
   assert.deepEqual(hde.calls.assignTicket, [["10", "1"]]);
   assert.match(recentErrors(db, 1)[0].message, /в обоих списках/);
+});
+
+test("режим not_ok_all глушит кнопочные вебхуки, ничего не записывая", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  const taskId = e.submit("10", { channel: "tg", kind: "chat" });
+  await e.idle();
+  assert.equal(taskId, null);
+  assert.equal(pendingTasks(db).length, 0);
+  assert.equal(recentResults(db, 10).length, 0);
+  assert.equal(hde.calls.assignTicket.length, 0);
+  assert.equal(e.droppedButtonHooks(), 1);
+});
+
+test("режим not_ok_all пропускает вебхуки без kind", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg" });
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"]]);
+  assert.equal(e.droppedButtonHooks(), 0);
+});
+
+test("режим tg_button принимает оба повода", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg", kind: "chat" });
+  await e.idle();
+  e.submit("11", { channel: "other" });
+  await e.idle();
+  assert.equal(hde.calls.assignTicket.length, 2);
+  assert.equal(e.droppedButtonHooks(), 0);
 });

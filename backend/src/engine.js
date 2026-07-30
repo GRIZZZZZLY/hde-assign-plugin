@@ -46,6 +46,12 @@ export function createEngine({
   let queueTimer = null;
   let intervalMs = baseIntervalMs;
 
+  // Счётчик кнопочных вебхуков, отброшенных режимом. В памяти (рестарт обнуляет) —
+  // отброшенный вебхук по определению не должен ничего писать в БД. Панель
+  // показывает его в «Проблемах»: ненулевой счётчик в режиме not_ok_all означает,
+  // что кнопки в боте уже включены, а плагин не переключён (опасная комбинация).
+  let droppedButtonHooks = 0;
+
   // Снимок табеля «на сейчас»: ячейки сегодня+вчера (ночные хвосты) и множество тех,
   // у кого в текущем месяце МСК есть хоть одна ячейка (строгий режим). Только локальный
   // SQLite — 0 вызовов HDE. В разборе очереди переиспользуется на весь проход.
@@ -165,6 +171,12 @@ export function createEngine({
 
   function submit(ticketId, meta = {}) {
     const channel = meta.channel || "", kind = meta.kind || "";
+    // Наличие kind = кнопочный триггер. В режиме not_ok_all он не наш повод:
+    // отбрасываем молча и до записи в БД (как enabled=0 и «вне окна табеля»).
+    if (kind && getSetting(db, "trigger_mode", "not_ok_all") !== "tg_button") {
+      droppedButtonHooks++;
+      return null;
+    }
     const taskId = addTask(db, ticketId, now(), { channel, kind });
     chain = chain.then(() => processTask(taskId, ticketId, { channel, kind })).catch(() => {});
     return taskId;
@@ -380,5 +392,6 @@ export function createEngine({
     },
     idle: () => chain,
     queueIntervalMs: () => intervalMs,
+    droppedButtonHooks: () => droppedButtonHooks,
   };
 }

@@ -22,6 +22,7 @@ function stubEngine() {
   return {
     submitted, submit: (t) => { submitted.push(t); return 1; }, queueIntervalMs: () => 120000, inWindow: () => true,
     distributionSummary: () => [{ id: "1", name: "Анна", assignedToday: 2, shift: "on_shift" }],
+    droppedButtonHooks: () => 0,
   };
 }
 function stubHde(over = {}) {
@@ -356,6 +357,39 @@ test("panel/settings: fair_* — валидация, строки от прок�
   ]) {
     await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET).send(bad).expect(400);
   }
+});
+
+test("PATCH принимает trigger_mode и отбивает мусор", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ trigger_mode: "tg_button" }).expect(200);
+  assert.equal(res.body.settings.trigger_mode, "tg_button");
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ trigger_mode: "нечто" }).expect(400);
+  assert.equal(getSetting(db, "trigger_mode", "not_ok_all"), "tg_button"); // мусор не перезаписал
+});
+
+test("PATCH принимает списки каналов и call_cooldown_sec", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ channel_tg_only: [{ id: "5", name: "Анна" }], call_cooldown_sec: 900 }).expect(200);
+  assert.deepEqual(res.body.settings.channel_tg_only, [{ id: "5", name: "Анна" }]);
+  assert.equal(res.body.settings.call_cooldown_sec, 900);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ call_cooldown_sec: 99999 }).expect(400);
+  // Прокси HDE доставляет списки строкой — очистка должна доезжать (как у существующих списков).
+  const res2 = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ channel_tg_only: "[]" }).expect(200);
+  assert.deepEqual(res2.body.settings.channel_tg_only, []);
+});
+
+test("panel/state отдаёт счётчик отброшенных кнопочных вебхуков", async () => {
+  const db = openDb(":memory:");
+  const engine = { ...stubEngine(), droppedButtonHooks: () => 7 };
+  const res = await request(makeApp(db, engine)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(res.body.problems.droppedButtonHooks, 7);
 });
 
 test("panel/schedule: GET отдаёт месяц, PUT заменяет целиком (объект и form-строкой)", async () => {
