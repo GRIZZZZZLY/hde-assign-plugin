@@ -5,6 +5,7 @@ import {
   getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logErrorThrottled,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
+import { SHEET_ID_RE } from "./sheets.js";
 
 // Список кандидатов из панели: массив {id, name}. id — строка цифр (как ticket_id),
 // name обрезается до 100 симв. null = невалидный ввод, вызывающий отвечает 400.
@@ -82,6 +83,25 @@ function normalizeLabels(db, body, ts) {
     else logErrorThrottled(db, "webhook", `неизвестная метка kind: ${rawKind.slice(0, 40)}`, ts);
   }
   return { channel, kind };
+}
+
+// Маппинг «имя из шапки листа → HDE userId»: объект строк. Принимает и JSON-строку —
+// прокси HDE.request form-урлкодирует тело и ломает вложенные структуры (как списки
+// кандидатов выше). null = невалидно (400).
+const SHEET_HOURS_RE = /^([01]\d|2[0-3]):[0-5]\d\s*-\s*([01]\d|2[0-3]):[0-5]\d$/;
+function normalizeNameMap(v) {
+  if (typeof v === "string") {
+    try { v = JSON.parse(v); } catch { return null; }
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const out = {};
+  for (const [rawName, rawId] of Object.entries(v)) {
+    const name = String(rawName).replace(/\s+/g, " ").trim();
+    const id = String(rawId ?? "").trim();
+    if (!name || name.length > 100 || !/^\d{1,20}$/.test(id)) return null;
+    out[name] = id;
+  }
+  return out;
 }
 
 export function createApp({ db, engine, hde, secret, notifySecret, notifier, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
@@ -188,6 +208,11 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
       call_cooldown_sec: Number(getSetting(db, "call_cooldown_sec", "600")),
       channel_tg_only: getListSetting(db, "channel_tg_only"),
       channel_other_only: getListSetting(db, "channel_other_only"),
+      sheet_id: getSetting(db, "sheet_id", ""),
+      sheet_name_map: normalizeNameMap(getSetting(db, "sheet_name_map", "{}")) || {},
+      sheet_tab_pattern: getSetting(db, "sheet_tab_pattern", "Расписание {month} {year}"),
+      sheet_internship_hours: getSetting(db, "sheet_internship_hours", "09:00-18:00"),
+      sheet_sync_enabled: getSetting(db, "sheet_sync_enabled", "1") === "1",
     };
   }
 
@@ -328,6 +353,36 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
         numeric[key] = n;
       }
     }
+    // Настройки импорта из Google-таблицы. Валидация до первой записи, как и остальные.
+    const sheetStrings = {};
+    if (req.body && req.body.sheet_id !== undefined) {
+      const v = String(req.body.sheet_id).trim();
+      // Только id, не ссылка: URL снаружи не принимается принципиально (SSRF).
+      if (v && !SHEET_ID_RE.test(v)) return res.status(400).json({ error: "invalid sheet_id" });
+      sheetStrings.sheet_id = v;
+    }
+    if (req.body && req.body.sheet_tab_pattern !== undefined) {
+      const v = String(req.body.sheet_tab_pattern).trim();
+      if (!v || v.length > 80 || !v.includes("{month}") || !v.includes("{year}")) {
+        return res.status(400).json({ error: "invalid sheet_tab_pattern" });
+      }
+      sheetStrings.sheet_tab_pattern = v;
+    }
+    if (req.body && req.body.sheet_internship_hours !== undefined) {
+      const v = String(req.body.sheet_internship_hours).trim();
+      if (!SHEET_HOURS_RE.test(v)) return res.status(400).json({ error: "invalid sheet_internship_hours" });
+      sheetStrings.sheet_internship_hours = v;
+    }
+    if (req.body && req.body.sheet_name_map !== undefined) {
+      const map = normalizeNameMap(req.body.sheet_name_map);
+      if (map === null) return res.status(400).json({ error: "invalid sheet_name_map" });
+      sheetStrings.sheet_name_map = JSON.stringify(map);
+    }
+    let sheetSync;
+    if (req.body && req.body.sheet_sync_enabled !== undefined) {
+      const v = req.body.sheet_sync_enabled;
+      sheetSync = (v === true || v === "1" || v === "true") ? "1" : "0";
+    }
     if (algorithm !== undefined) setSetting(db, "algorithm", algorithm);
     // Прокси HDE.request может доставить тело form-urlencoded → enabled приходит строкой,
     // а "false"/"0" в JS truthy — без нормализации выключение молча включало бы обратно.
@@ -339,6 +394,8 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
     if (maxInWork !== undefined) setSetting(db, "max_in_work", String(maxInWork));
     for (const [key, value] of Object.entries(numeric)) setSetting(db, key, String(value));
     if (triggerMode !== undefined) setSetting(db, "trigger_mode", triggerMode);
+    for (const [key, value] of Object.entries(sheetStrings)) setSetting(db, key, value);
+    if (sheetSync !== undefined) setSetting(db, "sheet_sync_enabled", sheetSync);
     res.json({ now: now(), ok: true, settings: settingsPayload() });
   });
 

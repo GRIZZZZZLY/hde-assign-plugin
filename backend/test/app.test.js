@@ -597,3 +597,49 @@ test("вебхук без меток работает как раньше", asyn
   assert.deepEqual(calls, [["10", { channel: "", kind: "" }]]);
   assert.equal(recentErrors(db, 10).length, 0);
 });
+
+test("settings: дефолты импорта из таблицы", async () => {
+  const db = openDb(":memory:");
+  const r = await request(makeApp(db)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(r.body.settings.sheet_id, "");
+  assert.deepEqual(r.body.settings.sheet_name_map, {});
+  assert.equal(r.body.settings.sheet_tab_pattern, "Расписание {month} {year}");
+  assert.equal(r.body.settings.sheet_internship_hours, "09:00-18:00");
+  assert.equal(r.body.settings.sheet_sync_enabled, true);
+});
+
+test("settings: sheet_id и маппинг сохраняются, маппинг принимается JSON-строкой", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ sheet_id: "1UMN5Wgxja43jtocAtVuXps5RE3RKGpUXe2CCfujpymQ", sheet_name_map: JSON.stringify({ "Бурденюк А.": "65" }) })
+    .expect(200);
+  const r = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(r.body.settings.sheet_id, "1UMN5Wgxja43jtocAtVuXps5RE3RKGpUXe2CCfujpymQ");
+  assert.deepEqual(r.body.settings.sheet_name_map, { "Бурденюк А.": "65" });
+});
+
+test("settings: мусор в настройках импорта → 400 и ничего не записано", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const bad = [
+    { sheet_id: "https://docs.google.com/spreadsheets/d/x" },
+    { sheet_name_map: JSON.stringify({ "Бурденюк А.": "не-число" }) },
+    { sheet_name_map: "[1,2]" },
+    { sheet_tab_pattern: "Расписание" },            // нет {month}/{year}
+    { sheet_internship_hours: "9-18-20" },
+  ];
+  for (const body of bad) {
+    await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET).send(body).expect(400);
+  }
+  assert.equal(getSetting(db, "sheet_id", ""), "");
+  assert.equal(getSetting(db, "sheet_name_map", ""), "");
+});
+
+test("settings: ночная синхронизация выключается строкой '0' (прокси form-encoding)", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET).send({ sheet_sync_enabled: "0" }).expect(200);
+  const r = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(r.body.settings.sheet_sync_enabled, false);
+});
