@@ -886,6 +886,22 @@ test("режим not_ok_all глушит кнопочные вебхуки, ни
   assert.equal(e.droppedButtonHooks(), 1);
 });
 
+// Счётчик — сигнал «бот переключён на кнопки, а плагин нет». При выключенном
+// распределении раздачи нет по решению администратора, поэтому сигнал стал бы
+// негасимым ложным алярмом в «Проблемах» — и приучал бы их игнорировать.
+test("выключенное распределение не наращивает счётчик кнопочных вебхуков", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "enabled", "0");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  const taskId = e.submit("10", { channel: "tg", kind: "chat" });
+  await e.idle();
+  assert.equal(taskId, null);
+  assert.equal(recentResults(db, 10).length, 0);
+  assert.equal(hde.calls.assignTicket.length, 0);
+  assert.equal(e.droppedButtonHooks(), 0);
+});
+
 test("режим not_ok_all пропускает вебхуки без kind", async () => {
   const db = openDb(":memory:");
   const hde = mockHde({ staff: ONLINE });

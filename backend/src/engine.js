@@ -195,7 +195,10 @@ export function createEngine({
     // Наличие kind = кнопочный триггер. В режиме not_ok_all он не наш повод:
     // отбрасываем молча и до записи в БД (как enabled=0 и «вне окна табеля»).
     if (kind && getSetting(db, "trigger_mode", "not_ok_all") !== "tg_button") {
-      droppedButtonHooks++;
+      // Счётчик растёт только при включённой раздаче: он сигналит «бот уже на
+      // кнопках, а плагин нет». При enabled=0 раздачи нет по решению админа —
+      // негасимая красная строка в «Проблемах» приучала бы их игнорировать.
+      if (getSetting(db, "enabled", "1") === "1") droppedButtonHooks++;
       return null;
     }
     const taskId = addTask(db, ticketId, now(), { channel, kind });
