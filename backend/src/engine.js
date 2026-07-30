@@ -175,6 +175,18 @@ export function createEngine({
     return pickRoundRobin(candidates, lastMap);
   }
 
+  // Триплет «в очередь + запись в журнал + переармировать таймер» повторялся пятью
+  // копиями, и в каждой вручную дублировался суффикс меток — расхождение в одной из
+  // копий тихо теряло бы channel/kind у тикета в очереди. Одна метка времени на оба
+  // вызова: строка журнала и элемент очереди не должны разъезжаться на границе секунды.
+  function queueAndLog(ticketId, reason, ctx = {}) {
+    const meta = { channel: ctx.channel || "", kind: ctx.kind || "" };
+    const ts = now();
+    queuePush(db, ticketId, ts, meta);
+    logResult(db, { ticketId, result: "queued", reason, ...meta }, ts);
+    scheduleQueue();
+  }
+
   function submit(ticketId, meta = {}) {
     const channel = meta.channel || "", kind = meta.kind || "";
     // Наличие kind = кнопочный триггер. В режиме not_ok_all он не наш повод:
@@ -205,16 +217,20 @@ export function createEngine({
     } catch (e) {
       // Любой сбой (HDE недоступен, бюджет, cooldown) → тикет в очередь, не теряем.
       logError(db, "task", `#${ticketId}: ${e.message}`, now());
-      queuePush(db, ticketId, now(), { channel: meta.channel || "", kind: meta.kind || "" });
-      logResult(db, { ticketId, result: "queued", reason: "ошибка HDE: " + e.message, channel: meta.channel || "", kind: meta.kind || "" }, now());
-      scheduleQueue();
+      queueAndLog(ticketId, "ошибка HDE: " + e.message, meta);
     } finally {
       finishTask(db, taskId);
     }
   }
 
   // Общий путь вебхука и очереди. ctx.staff/ctx.counts переиспользуются в батче очереди.
-  // Возвращает {status: 'assigned'|'skipped_has_owner'|'no_candidates', picked?}.
+  // Возвращает {status: 'assigned'|'skipped_has_owner'|'no_candidates', scope?, picked?}.
+  // scope у no_candidates говорит разбору очереди, насколько широка причина отказа:
+  //   'pass'   — причина общая для всего прохода (никого online, никого в смене, все
+  //              на лимите при одинаковом для всех пуле) → перебирать остаток очереди
+  //              бессмысленно, проход прерывается;
+  //   'ticket' — причина в метках ЭТОГО тикета (канальный фильтр) → соседям по очереди
+  //              она ничего не говорит, их надо попробовать.
   async function tryAssign(ticketId, ctx) {
     const ticket = await hde.getTicket(ticketId);
     if (ticket.ownerId) {
@@ -225,12 +241,8 @@ export function createEngine({
     const staff = ctx.staff || (await hde.listSupportStaff());
     const online = staff.filter((s) => s.online);
     if (!online.length) {
-      if (!ctx.fromQueue) {
-        queuePush(db, ticketId, now(), { channel: ctx.channel || "", kind: ctx.kind || "" });
-        logResult(db, { ticketId, result: "queued", reason: "никого «В сети» в отделе поддержки", channel: ctx.channel || "", kind: ctx.kind || "" }, now());
-        scheduleQueue();
-      }
-      return { status: "no_candidates" };
+      if (!ctx.fromQueue) queueAndLog(ticketId, "никого «В сети» в отделе поддержки", ctx);
+      return { status: "no_candidates", scope: "pass" };
     }
     // Фильтр по табелю: строгие (есть график в месяце) — только в свою смену,
     // мягкие (без графика) — по online, как раньше. Снимок ctx.shifts переиспользуется
@@ -238,24 +250,18 @@ export function createEngine({
     const shifts = ctx.shifts || shiftContext();
     const inShift = online.filter((s) => shifts.allows(s.id));
     if (!inShift.length) {
-      if (!ctx.fromQueue) {
-        queuePush(db, ticketId, now(), { channel: ctx.channel || "", kind: ctx.kind || "" });
-        logResult(db, { ticketId, result: "queued", reason: "никого в смене по табелю", channel: ctx.channel || "", kind: ctx.kind || "" }, now());
-        scheduleQueue();
-      }
-      return { status: "no_candidates" };
+      if (!ctx.fromQueue) queueAndLog(ticketId, "никого в смене по табелю", ctx);
+      return { status: "no_candidates", scope: "pass" };
     }
     // Канальный фильтр: жёсткий, в отличие от кулдауна звонков. Локальный —
     // стоит до дорогого countInWork (если своих нет, в HDE не идём вовсе).
     const channel = ctx.channel || "";
     const byChannel = filterByChannel(inShift, ctx.channels || channelPolicy(), channel);
     if (!byChannel.length) {
-      if (!ctx.fromQueue) {
-        queuePush(db, ticketId, now(), { channel, kind: ctx.kind || "" });
-        logResult(db, { ticketId, result: "queued", reason: `нет свободных на канал ${channel}`, channel, kind: ctx.kind || "" }, now());
-        scheduleQueue();
-      }
-      return { status: "no_candidates" };
+      if (!ctx.fromQueue) queueAndLog(ticketId, `нет свободных на канал ${channel}`, ctx);
+      // scope 'ticket': отказ зависит от канала именно этого тикета — у соседей по
+      // очереди канал другой, и для них кандидаты могут быть.
+      return { status: "no_candidates", scope: "ticket" };
     }
     // Кулдаун звонков: только для kind='call' и только мягко — если в кулдауне
     // все, раздаём всё равно. Локальный SELECT, до countInWork.
@@ -279,12 +285,12 @@ export function createEngine({
     if (limit > 0) {
       candidates = pool.filter((s) => (counts[s.id] || 0) < limit);
       if (!candidates.length) {
-        if (!ctx.fromQueue) {
-          queuePush(db, ticketId, now(), { channel: ctx.channel || "", kind: ctx.kind || "" });
-          logResult(db, { ticketId, result: "queued", reason: `все сотрудники на лимите (${limit} «в работе»)`, channel: ctx.channel || "", kind: ctx.kind || "" }, now());
-          scheduleQueue();
-        }
-        return { status: "no_candidates" };
+        if (!ctx.fromQueue) queueAndLog(ticketId, `все сотрудники на лимите (${limit} «в работе»)`, ctx);
+        // Лимит считается по пулу ПОСЛЕ пер-тикетных фильтров (канал, кулдаун звонков).
+        // Если они никого не убрали, пул у всех элементов прохода одинаков и стена лимита
+        // общая — прерываем проход, как было до канальных меток. Если убрали — стена может
+        // быть только у этого тикета, и остаток очереди надо попробовать.
+        return { status: "no_candidates", scope: pool.length < inShift.length ? "ticket" : "pass" };
       }
     }
     const lastMap = lastAssignedMap(db);
@@ -375,7 +381,18 @@ export function createEngine({
               if (fair) fair.add(r.picked.id, r.assignedTs); // та же метка, что ушла в журнал
               if (lastCalls && item.kind === "call") lastCalls[r.picked.id] = r.assignedTs; // тот же приём, что у counts/fair
             }
-            if (r.status === "no_candidates") break;
+            // Причина, общая для прохода (никого online/в смене, общая стена лимита),
+            // прерывает перебор: у остальных элементов тот же набор данных, и getTicket
+            // на каждого был бы сожжённым бюджетом. Пер-тикетный отказ (канальный фильтр)
+            // прерывать проход не должен — иначе tg-тикет в голове очереди блокировал бы
+            // other-тикет, которого свободный подходящий сотрудник мог взять (плюс
+            // assignedAny остался бы false и интервал разбора удвоился бы до 15 минут).
+            // Цена continue — один getTicket на пропущенный элемент, ровно та же, что
+            // цикл платит за каждый обрабатываемый элемент; очередь в проде мала.
+            if (r.status === "no_candidates") {
+              if (r.scope === "ticket") continue;
+              break;
+            }
           } catch (e) {
             queueInc(db, item.ticket_id);
             logError(db, "queue", `#${item.ticket_id}: ${e.message}`, now());

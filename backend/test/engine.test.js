@@ -745,6 +745,69 @@ test("очередь помнит метки: после появления ка
   assert.deepEqual(hde.calls.assignTicket, [["10", "2"]]);
 });
 
+// Канальный фильтр сделал исчерпание кандидатов пер-тикетным: у элементов очереди
+// разные каналы, поэтому «некому отдать этот тикет» больше не значит «некому отдать
+// ни один». Голова очереди не должна блокировать хвост, которому есть кому уйти.
+test("tg-тикет в голове очереди не блокирует other-тикет в хвосте", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button");
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }])); // «1» — только прочие
+  const staff = [];
+  const hde = mockHde({ staff });
+  const e = makeEngine(db, hde);
+  e.submit("100", { channel: "tg", kind: "chat" });
+  await e.idle();
+  e.submit("101", { channel: "other", kind: "chat" });
+  await e.idle();
+  assert.deepEqual(queueList(db).map((q) => q.ticket_id), ["100", "101"]); // FIFO: tg первым
+  staff.push({ id: "1", name: "Анна", online: true }); // онлайн только «только прочие»
+  await e.runQueueNow();
+  assert.deepEqual(hde.calls.assignTicket, [["101", "1"]]); // хвост разобран
+  assert.deepEqual(queueList(db).map((q) => q.ticket_id), ["100"]); // tg честно ждёт своих
+});
+
+test("пер-тикетный пропуск не сбрасывает backoff: назначение в проходе было — интервал базовый", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button");
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
+  const staff = [];
+  const hde = mockHde({ staff });
+  const e = makeEngine(db, hde, { baseIntervalMs: 120000, maxIntervalMs: 900000 });
+  e.submit("100", { channel: "tg", kind: "chat" });
+  await e.idle();
+  e.submit("101", { channel: "other", kind: "chat" });
+  await e.idle();
+  staff.push({ id: "1", name: "Анна", online: true });
+  await e.runQueueNow();
+  assert.equal(e.queueIntervalMs(), 120000); // без continue проход был бы «пустым» → 240000
+});
+
+test("общая для прохода причина (никого online) прерывает проход, не перебирая очередь", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: [] });
+  const e = makeEngine(db, hde);
+  queuePush(db, "1", 900, { channel: "tg", kind: "" });
+  queuePush(db, "2", 900, { channel: "other", kind: "" });
+  await e.runQueueNow();
+  // Никого online — в проходе HDE спрашивают один раз (listSupportStaff), getTicket
+  // не зовётся вовсе: бюджет не тратится на заведомо безнадёжный перебор.
+  assert.equal(hde.calls.getTicket, 0);
+  assert.equal(queueList(db).length, 2);
+});
+
+test("«все на лимите» без канальной политики прерывает проход (getTicket не на каждый элемент)", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "max_in_work", "1");
+  const hde = mockHde({ staff: ONLINE, counts: { 1: 5, 2: 5 } });
+  const e = makeEngine(db, hde);
+  queuePush(db, "1", 900, {});
+  queuePush(db, "2", 900, {});
+  queuePush(db, "3", 900, {});
+  await e.runQueueNow();
+  assert.equal(hde.calls.getTicket, 1); // сломался на первом же — остальные не опрашиваем
+  assert.equal(queueList(db).length, 3);
+});
+
 test("recover сохраняет метки после рестарта", async () => {
   const db = openDb(":memory:");
   setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
