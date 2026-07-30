@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openDb, setSetting, getSetting, queueList, queuePush, queueRemove, recentResults, recentErrors, pendingTasks, addTask, lastAssignedMap, inQueue, logResult, logError, touchOperator, replaceShiftsMonth, getShiftsMonth } from "../src/db.js";
 import { createEngine } from "../src/engine.js";
+import { createNotifier } from "../src/notify.js";
 
 // Мок hde: программируемые ответы, счётчик вызовов.
 function mockHde({ ticketOwner = null, staff = [], counts = {}, assignError = null, title = undefined } = {}) {
@@ -628,6 +629,22 @@ test("уведомление содержит тип обращения", async 
   await e.idle();
   assert.equal(published.length, 1);
   assert.equal(published[0].kind, "call");
+});
+
+// Стыковой тест engine ↔ notify: проверка на стабе выше прошла бы и при полностью
+// сломанной сериализации (именно так kind и потерялся) — здесь настоящий notifier
+// и настоящий фрейм в сокете.
+test("уведомление доезжает до сокета вместе с типом обращения", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button");
+  const notifier = createNotifier({ now: () => 1000, setIntervalImpl: () => 1, clearIntervalImpl: () => {} });
+  const chunks = [];
+  notifier.subscribe({ write: (s) => chunks.push(s) }, "1");
+  const e = makeEngine(db, mockHde({ staff: ONLINE, title: "Тест" }), { notifier });
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  notifier.close();
+  assert.ok(chunks.join("").includes('"kind":"call"'), "фрейм в сокете должен нести kind");
 });
 
 test("уведомление: сбой publish не роняет назначение (тикет назначен, в журнале assigned)", async () => {
