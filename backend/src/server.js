@@ -5,6 +5,7 @@ import { createEngine } from "./engine.js";
 import { createApp } from "./app.js";
 import { createStats } from "./stats.js";
 import { createNotifier } from "./notify.js";
+import { createSheets } from "./sheets.js";
 
 const REQUIRED = ["PLUGIN_SECRET", "NOTIFY_SECRET", "HDE_ORIGIN", "HDE_BASE_URL", "HDE_AUTH_USER", "HDE_AUTH_TOKEN", "HDE_DEPARTMENT_ID", "HDE_IN_WORK_STATUSES"];
 const missing = REQUIRED.filter((k) => !process.env[k]);
@@ -46,8 +47,11 @@ const hde = createHde({
 });
 const notifier = createNotifier();
 const engine = createEngine({ db, hde, notifier });
+// Импорт табеля из Google-таблицы. Единственная точка исходящих вызовов к
+// docs.google.com; настройки (id таблицы, маппинг имён) живут в SQLite, не в env.
+const sheets = createSheets();
 const app = createApp({
-  db, engine, hde, notifier,
+  db, engine, hde, notifier, sheets,
   secret: process.env.PLUGIN_SECRET,
   notifySecret: process.env.NOTIFY_SECRET,
   hdeOrigin: process.env.HDE_ORIGIN, stats,
