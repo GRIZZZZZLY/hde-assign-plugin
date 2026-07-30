@@ -8,7 +8,7 @@ import {
   touchOperator, lastAssignedMap, logResult, recentResults, handledRecently, assignedCountsSince, assignedSince, assignedForUserSince,
   queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, recentErrors,
   getListSetting, seedListSetting, pruneOld, getShiftsForDates, usersWithShiftsInMonth, getShiftsMonth, replaceShiftsMonth, operatorIds,
-  operatorsList,
+  operatorsList, migrateLabels,
 } from "../src/db.js";
 
 test("settings: дефолт и запись", () => {
@@ -237,4 +237,38 @@ test("operatorsList: id и имена операторов", () => {
   touchOperator(db, "9", "", 200);
   const list = operatorsList(db).sort((a, b) => a.user_id.localeCompare(b.user_id));
   assert.deepEqual(list, [{ user_id: "7", name: "Анна" }, { user_id: "9", name: "" }]);
+});
+
+test("миграция добавляет channel/kind в базу, созданную прежней схемой", () => {
+  const db = openDb(":memory:");
+  // Имитируем прежнюю схему: удаляем колонки, пересоздав таблицу без них.
+  db.exec(`DROP TABLE tasks;
+    CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id TEXT NOT NULL,
+      received_ts INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending');`);
+  db.prepare("INSERT INTO tasks(ticket_id, received_ts) VALUES('1', 100)").run();
+  migrateLabels(db); // идемпотентно: второй вызов ничего не делает
+  migrateLabels(db);
+  const row = db.prepare("SELECT * FROM tasks WHERE ticket_id = '1'").get();
+  assert.equal(row.channel, "");
+  assert.equal(row.kind, "");
+});
+
+test("addTask и queuePush сохраняют метки, pendingTasks и queueList их отдают", () => {
+  const db = openDb(":memory:");
+  addTask(db, "10", 100, { channel: "tg", kind: "call" });
+  addTask(db, "11", 100);
+  queuePush(db, "10", 100, { channel: "tg", kind: "call" });
+  const tasks = pendingTasks(db);
+  assert.deepEqual(tasks.map((t) => [t.ticket_id, t.channel, t.kind]),
+    [["10", "tg", "call"], ["11", "", ""]]);
+  const q = queueList(db);
+  assert.deepEqual([q[0].channel, q[0].kind], ["tg", "call"]);
+});
+
+test("logResult пишет метки в журнал", () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "10", userId: "5", result: "assigned", channel: "tg", kind: "call" }, 100);
+  const r = recentResults(db, 1)[0];
+  assert.equal(r.channel, "tg");
+  assert.equal(r.kind, "call");
 });
