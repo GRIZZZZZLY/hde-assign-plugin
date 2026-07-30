@@ -276,6 +276,11 @@
   .shg td.shg-cell.shg-shift { font-weight: 500; }               /* цвет и фон задаются inline по пресету (presetStyle) */
   .shg td.shg-cell.shg-shift.shg-shift-bold { font-weight: 700; } /* 12ч смены (ДН/НЧ) — полужирный */
   .shg td.shg-cell.shg-vac { background: #faedcd; color: #92400e; font-weight: 600; box-shadow: inset 0 0 0 1px #eeda9e; }
+  .shg-import { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 10px; }
+  .shg-imp-status { font-size: 12px; color: #4b5563; }
+  .shg-imp-status.shg-imp-err { color: #b42318; font-weight: 600; }
+  .shg-imp-report { flex: 1 1 100%; font-size: 12px; color: #4b5563; background: #f6f7f9; border-radius: 6px; padding: 6px 8px; }
+  .shg-imp-report b { color: #1f2430; }
   .shg-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #16a34a; margin-right: 6px; vertical-align: 1px; }
   .shg-soft { color: #8a93a3; font-size: 11px; margin-left: 6px; }
   .shg-excl { color: #b0605c; font-size: 11px; font-weight: 600; margin-left: 6px; } /* сотрудник исключён из раздачи, но есть смены в этом месяце */
@@ -458,8 +463,15 @@
       <span class="shg-dirty" id="shg-dirty">есть несохранённые правки</span>
     </div>
     <div class="shg-brushes" id="shg-brushes"></div>
+    <div class="shg-import" id="shg-import">
+      <button type="button" class="shg-btn" id="shg-imp-load">Загрузить из Google</button>
+      <label class="shg-imp-sync"><input type="checkbox" id="shg-imp-sync"> ночная синхронизация</label>
+      <span class="shg-imp-status" id="shg-imp-status"></span>
+      <button type="button" class="shg-btn shg-btn-primary" id="shg-imp-apply" disabled>Применить импорт</button>
+      <div class="shg-imp-report" id="shg-imp-report" hidden></div>
+    </div>
     <div class="shg-wrap"><table class="shg"><thead id="shg-head"></thead><tbody id="shg-body"></tbody></table></div>
-    <p class="shg-legend">Кисть → клик или протяжка по ячейкам. Пустая ячейка — выходной. «по online» — график не заполнен: сотрудник получает тикеты по старой логике (только онлайн-статус). Ночная смена (конец ≤ начала) заканчивается на следующий день. Время — МСК.</p>
+    <p class="shg-legend">Кисть → клик или протяжка по ячейкам. Пустая ячейка — выходной. «по online» — график не заполнен: сотрудник получает тикеты по старой логике (только онлайн-статус). Ночная смена (конец ≤ начала) заканчивается на следующий день. Время — МСК. Источник истины по графику — Google-таблица: ночная синхронизация перезаписывает месяц её данными, поэтому ручные правки здесь живут до следующей ночи.</p>
   </div>
   </div><!-- /asg-tab-sched -->
 </div>
@@ -1625,6 +1637,94 @@
       $("shg-badge-text").textContent = "сохранено: " + r.count + " ячеек";
       $("shg-badge").className = "shg-badge";
     }).catch(function (e) { $("shg-save").disabled = false; initError("не сохранилось: " + ((e && e.message) || e)); });
+  });
+
+  // — импорт из Google-таблицы —
+  // Тот же принцип, что у «Обновить из HDE»: сеть только по клику. Предпросмотр
+  // ничего не пишет; «Применить» отправляет ровно то, что показано на экране.
+  var imported = null; // последний успешный предпросмотр: { month, shifts }
+
+  function impStatus(text, isErr) {
+    var el = $("shg-imp-status");
+    el.textContent = text;
+    el.className = "shg-imp-status" + (isErr ? " shg-imp-err" : "");
+  }
+  function impList(title, arr) {
+    if (!arr || !arr.length) return "";
+    var names = arr.map(function (x) { return typeof x === "string" ? x : (x.name + " " + x.date + ": " + x.value); });
+    return "<div><b>" + title + " (" + arr.length + "):</b> " + names.join("; ") + "</div>";
+  }
+  function renderImport(r) {
+    var box = $("shg-imp-report");
+    // Данные листа — через textContent-безопасную сборку: имена берутся из чужой
+    // таблицы, в innerHTML их пускать нельзя.
+    var esc = function (s) { var d = document.createElement("div"); d.textContent = String(s); return d.innerHTML; };
+    var html = "<div><b>Лист:</b> gid " + esc(r.gid || "—") + ", месяц " + esc(r.month)
+      + ", ячеек " + esc(r.count) + " (+" + esc(r.diff.added) + " / ~" + esc(r.diff.changed) + " / −" + esc(r.diff.removed) + ")</div>";
+    html += impList("не сопоставлены", (r.unmapped || []).map(esc));
+    html += impList("непонятные ячейки", (r.ambiguous || []).concat(r.unrecognized || []).map(function (x) {
+      return { name: esc(x.name), date: esc(x.date), value: esc(x.value) };
+    }));
+    if (!r.guard.ok) html += "<div><b>Автоприменение заблокировано:</b> " + esc(r.guard.reason) + "</div>";
+    box.innerHTML = html;
+    box.hidden = false;
+  }
+
+  $("shg-imp-load").addEventListener("click", function () {
+    if (!guardDirty()) return;
+    $("shg-imp-load").disabled = true;
+    $("shg-imp-apply").disabled = true;
+    imported = null;
+    impStatus("читаю таблицу…");
+    req("POST", "/panel/schedule/import/preview", { month: state.month }).then(function (r) {
+      $("shg-imp-load").disabled = false;
+      if (!r || !r.diff) { impStatus("не прочиталось: " + JSON.stringify(r), true); return; }
+      renderImport(r);
+      if (!r.count) { impStatus("в листе не нашлось ни одной ячейки для импорта", true); return; }
+      imported = { month: r.month, shifts: r.shifts };
+      $("shg-imp-apply").disabled = false;
+      impStatus("готово к применению: " + r.count + " ячеек");
+    }).catch(function (e) {
+      $("shg-imp-load").disabled = false;
+      impStatus("не прочиталось: " + ((e && e.message) || e), true);
+    });
+  });
+
+  $("shg-imp-apply").addEventListener("click", function () {
+    if (!imported) return;
+    if (!confirm("Заменить график за " + imported.month + " данными таблицы? Текущие ячейки месяца будут перезаписаны.")) return;
+    $("shg-imp-apply").disabled = true;
+    // shifts JSON-строкой: form-encoding прокси HDE ломает вложенные структуры.
+    req("POST", "/panel/schedule/import/apply", { month: imported.month, shifts: JSON.stringify(imported.shifts) }).then(function (r) {
+      if (!r || r.ok !== true) { impStatus("не применилось: " + JSON.stringify(r), true); $("shg-imp-apply").disabled = false; return; }
+      impStatus("применено: " + r.count + " ячеек");
+      imported = null;
+      loadMonth();
+    }).catch(function (e) {
+      $("shg-imp-apply").disabled = false;
+      impStatus("не применилось: " + ((e && e.message) || e), true);
+    });
+  });
+
+  // Состояние выключателя ночной синхронизации — из локального /panel/state.
+  req("GET", "/panel/state").then(function (st) {
+    var on = !!(st && st.settings && st.settings.sheet_sync_enabled);
+    $("shg-imp-sync").checked = on;
+    if (st && st.problems && st.problems.sheetSync) {
+      var s = st.problems.sheetSync;
+      var bad = (s.months || []).filter(function (m) { return !m.applied; });
+      if (bad.length) impStatus("ночью не применилось: " + bad.map(function (m) { return m.month + " — " + m.reason; }).join("; "), true);
+    }
+  }).catch(function () {});
+
+  $("shg-imp-sync").addEventListener("change", function (e) {
+    var on = e.target.checked;
+    req("PATCH", "/panel/settings", { sheet_sync_enabled: on ? "1" : "0" }).then(function () {
+      impStatus(on ? "ночная синхронизация включена" : "ночная синхронизация выключена");
+    }).catch(function (err) {
+      e.target.checked = !on;
+      impStatus("не переключилось: " + ((err && err.message) || err), true);
+    });
   });
 
   renderBrushes();
