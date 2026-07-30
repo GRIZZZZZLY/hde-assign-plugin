@@ -173,3 +173,47 @@ export function mapToShifts(cells, nameMap) {
   }
   return { shifts, unmapped: [...unmapped] };
 }
+
+// spreadsheetId, а не URL: снаружи URL не принимается вообще, иначе endpoint панели
+// стал бы SSRF-примитивом (бекенд ходит из прод-сети).
+export const SHEET_ID_RE = /^[A-Za-z0-9_-]{20,60}$/;
+const GID_RE = /^\d{1,20}$/;
+const BASE = "https://docs.google.com/spreadsheets/d";
+
+export function createSheets({ fetchImpl = fetch, timeoutMs = 10000, maxBytes = 2000000 } = {}) {
+  async function get(url, { expectCsv = false } = {}) {
+    const ac = new AbortController();
+    // Таймаут локальный: таймер живёт только внутри запроса и снимается в finally —
+    // «новых таймеров в процессе» это не создаёт (event loop не держится).
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const r = await fetchImpl(url, { redirect: "follow", signal: ac.signal });
+      const type = String((r.headers && r.headers.get("content-type")) || "");
+      if (!r.ok) throw new Error(`источник ответил HTTP ${r.status}`);
+      const body = await r.text();
+      if (body.length > maxBytes) throw new Error(`ответ слишком велик (${body.length} байт)`);
+      // Ловушка «страница логина», та же, что у HDE: на закрытую таблицу Google отдаёт
+      // HTML, а не 403 — без этой проверки в парсер уехал бы HTML и месяц обнулился бы.
+      if (expectCsv && !/text\/csv/i.test(type)) {
+        throw new Error(`вместо CSV пришёл ${type || "неизвестный тип"} — таблица недоступна анонимно?`);
+      }
+      return body;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  function checkId(sheetId) {
+    if (!SHEET_ID_RE.test(String(sheetId || ""))) throw new Error("невалидный sheet_id");
+  }
+  return {
+    async listTabs(sheetId) {
+      checkId(sheetId);
+      return parseTabs(await get(`${BASE}/${sheetId}/htmlview`));
+    },
+    async fetchCsv(sheetId, gid) {
+      checkId(sheetId);
+      if (!GID_RE.test(String(gid || ""))) throw new Error("невалидный gid");
+      return get(`${BASE}/${sheetId}/export?format=csv&gid=${gid}`, { expectCsv: true });
+    },
+  };
+}

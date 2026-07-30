@@ -99,3 +99,56 @@ test("mapToShifts: несопоставленные имена не попада
   assert.deepEqual(r.shifts, [{ userId: "65", date: "2026-07-01", type: "shift", start: "08:00", end: "20:00" }]);
   assert.deepEqual(r.unmapped, ["Пискунов А."]);
 });
+
+// Тесты для сетевого слоя createSheets
+import { createSheets, SHEET_ID_RE } from "../src/sheets.js";
+
+const OK_ID = "1UMN5Wgxja43jtocAtVuXps5RE3RKGpUXe2CCfujpymQ";
+function res(body, { status = 200, type = "text/csv" } = {}) {
+  return { status, ok: status >= 200 && status < 300, headers: { get: () => type }, text: async () => body };
+}
+
+test("SHEET_ID_RE: живой id проходит, мусор и URL — нет", () => {
+  assert.equal(SHEET_ID_RE.test(OK_ID), true);
+  assert.equal(SHEET_ID_RE.test("https://docs.google.com/spreadsheets/d/" + OK_ID), false);
+  assert.equal(SHEET_ID_RE.test("short"), false);
+});
+
+test("fetchCsv: URL строится сам, снаружи принимается только id", async () => {
+  const seen = [];
+  const s = createSheets({ fetchImpl: async (url) => { seen.push(url); return res("a,b\n"); } });
+  const csv = await s.fetchCsv(OK_ID, "1171187536");
+  assert.equal(csv, "a,b\n");
+  assert.equal(seen[0], `https://docs.google.com/spreadsheets/d/${OK_ID}/export?format=csv&gid=1171187536`);
+});
+
+test("fetchCsv: HTML вместо CSV — ошибка про недоступную таблицу, а не молчаливый мусор", async () => {
+  const s = createSheets({ fetchImpl: async () => res("<html>login</html>", { type: "text/html; charset=utf-8" }) });
+  await assert.rejects(() => s.fetchCsv(OK_ID, "1"), /анонимно|CSV/);
+});
+
+test("fetchCsv: невалидный id и gid до сети не доходят", async () => {
+  let called = 0;
+  const s = createSheets({ fetchImpl: async () => { called++; return res("x"); } });
+  await assert.rejects(() => s.fetchCsv("bad", "1"), /sheet_id/);
+  await assert.rejects(() => s.fetchCsv(OK_ID, "abc"), /gid/);
+  assert.equal(called, 0);
+});
+
+test("fetchCsv: HTTP-ошибка источника пробрасывается с кодом", async () => {
+  const s = createSheets({ fetchImpl: async () => res("nope", { status: 401, type: "text/html" }) });
+  await assert.rejects(() => s.fetchCsv(OK_ID, "1"), /401/);
+});
+
+test("listTabs: тянет htmlview и отдаёт карту листов", async () => {
+  const html = 'items.push({name: "Расписание Август 2026", pageUrl: "https:\\/\\/x?gid=2054402531"});';
+  const seen = [];
+  const s = createSheets({ fetchImpl: async (url) => { seen.push(url); return res(html, { type: "text/html" }); } });
+  assert.deepEqual(await s.listTabs(OK_ID), [{ name: "Расписание Август 2026", gid: "2054402531" }]);
+  assert.equal(seen[0], `https://docs.google.com/spreadsheets/d/${OK_ID}/htmlview`);
+});
+
+test("лимит тела: слишком большой ответ отклоняется", async () => {
+  const s = createSheets({ maxBytes: 10, fetchImpl: async () => res("0123456789012345") });
+  await assert.rejects(() => s.fetchCsv(OK_ID, "1"), /велик/);
+});
