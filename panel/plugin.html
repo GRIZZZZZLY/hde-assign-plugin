@@ -1044,10 +1044,19 @@
       parts.push("<b>Отброшено кнопочных сигналов:</b> " + esc(p.droppedButtonHooks)
         + " — повод «Не ОК», а бот, похоже, уже переключён на кнопки");
     }
-    // Кривые метки в правилах и противоречия в настройках каналов пишутся в errors;
-    // без этой строки они оставались бы невидимыми — /panel/state их отдаёт давно,
-    // но панель их не показывала.
-    var cfgErrors = (p.recentErrors || []).filter(function (er) { return er.kind === "webhook" || er.kind === "settings"; });
+    // Пустой текущий месяц в табеле — тихий регресс (все сотрудники становятся
+    // «мягкими», окно раздачи раскрывается в 24/7), но только когда импорт настроен:
+    // без sheet_id график может вестись руками или не вестись вовсе, и негасимая
+    // красная карточка приучила бы игнорировать «Проблемы» (тот же приём, что у
+    // droppedButtonHooks в режиме tg_button).
+    if (p.scheduleEmptyMonth && st.settings.sheet_id) {
+      parts.push("<b>Табель пуст на текущий месяц:</b> импорт из таблицы не подтянул график — все сотрудники «мягкие», окно раздачи 24/7");
+    }
+    // Кривые метки в правилах, противоречия в настройках каналов и сбои импорта
+    // табеля (kind sheets — ночной прогон упал, лист месяца не найден, HTML вместо
+    // CSV) пишутся в errors; без этой строки они оставались бы невидимыми —
+    // /panel/state их отдаёт давно, но панель показывала только webhook/settings.
+    var cfgErrors = (p.recentErrors || []).filter(function (er) { return er.kind === "webhook" || er.kind === "settings" || er.kind === "sheets"; });
     if (cfgErrors.length) parts.push("<b>Настройки и метки:</b> " + cfgErrors.map(function (er) {
       return esc(er.message) + " (" + fmt(er.ts) + ")";
     }).join("; "));
@@ -1726,7 +1735,15 @@
       var bad = (s.months || []).filter(function (m) { return !m.applied; });
       if (bad.length) impStatus("ночью не применилось: " + bad.map(function (m) { return m.month + " — " + m.reason; }).join("; "), true);
     }
-  }).catch(function () {});
+  }).catch(function (e) {
+    // Пустой catch молча оставлял бы чекбокс unchecked (дефолт разметки) — админ
+    // увидел бы ложное «синхронизация выключена», хотя она может быть включена,
+    // просто состояние не прочиталось. indeterminate рисует чекбокс как «неизвестно»
+    // вместо ложного «выключено», а ошибка идёт в ту же строку статуса, что и
+    // остальные пути блока импорта.
+    $("shg-imp-sync").indeterminate = true;
+    impStatus("не удалось прочитать состояние синхронизации: " + ((e && e.message) || e), true);
+  });
 
   $("shg-imp-sync").addEventListener("change", function (e) {
     var on = e.target.checked;
