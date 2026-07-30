@@ -1779,13 +1779,27 @@
       sel.appendChild(opt0);
       var current = currentMapValue(name);
       if (!current) opt0.selected = true;
+      var matched = false;
       state.staff.forEach(function (u) {
         var o = document.createElement("option");
         o.value = String(u.id);
         o.textContent = u.name;
-        if (String(current) === String(u.id)) o.selected = true;
+        if (String(current) === String(u.id)) { o.selected = true; matched = true; }
         sel.appendChild(o);
       });
+      // Сохранённый id есть, а среди state.staff (текущий справочник HDE) его нет —
+      // уволенный/переименованный сотрудник. Строки-из-маппинга в редакторе существуют
+      // ровно ради этого случая («сопоставление видно и снимаемо»), поэтому без отдельного
+      // пункта такой <select> молча падал бы на «— не импортировать —»: сопоставление
+      // выглядело бы снятым, хотя оно есть, и «Сохранить маппинг» без вмешательства
+      // админа стёрло бы его (текст id — через textContent, не строкой в innerHTML).
+      if (current && !matched) {
+        var ghost = document.createElement("option");
+        ghost.value = String(current);
+        ghost.textContent = "id " + current + " (нет в справочнике HDE)";
+        ghost.selected = true;
+        sel.appendChild(ghost);
+      }
       sel.addEventListener("change", function () { mapDraft[name] = sel.value; }); // "" — явное «не импортировать»
       row.appendChild(sel);
 
