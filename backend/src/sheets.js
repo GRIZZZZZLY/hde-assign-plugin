@@ -65,3 +65,111 @@ export function tabForMonth(tabs, month, pattern = "Расписание {month}
   if (hits.length > 1) return { error: `листов «${want}» больше одного (${hits.length})` };
   return { gid: String(hits[0].gid) };
 }
+
+const DATE_RE = /^(\d{2})\.(\d{2})\.(\d{4})$/;
+// Интервал часов: скобки не обязательны, минуты опциональны («08-20», «09:30-18:30»).
+const RANGE_RE = /(\d{1,2})(?::(\d{2}))?\s*[-–]\s*(\d{1,2})(?::(\d{2}))?/;
+const RANGE_ALL_RE = /\d{1,2}(?::\d{2})?\s*[-–]\s*\d{1,2}(?::\d{2})?/g;
+
+function hhmm(h, m) {
+  const H = Number(h), M = Number(m || 0);
+  if (!(H >= 0 && H <= 23 && M >= 0 && M <= 59)) return null;
+  return String(H).padStart(2, "0") + ":" + String(M).padStart(2, "0");
+}
+
+// Разбор одной ячейки. Мягкий: непонятное не пишется, но и не роняет импорт —
+// состав непонятого уезжает в report и виден в предпросмотре.
+function parseCell(raw, internship) {
+  const v = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (!v) return { kind: "none" };
+  const low = v.toLowerCase();
+  // Два интервала в одной ячейке («П (09-18) и ( 21-07» — такая в живом листе есть):
+  // угадывать, какой из них рабочий, нельзя. Считаем по «свободному» шаблону, потому
+  // что у второго интервала в этой ячейке нет закрывающей скобки.
+  const found = v.match(RANGE_ALL_RE) || [];
+  if (found.length > 1) return { kind: "ambiguous" };
+  if (found.length === 1) {
+    const m = v.match(RANGE_RE);
+    const start = hhmm(m[1], m[2]), end = hhmm(m[3], m[4]);
+    return start && end ? { kind: "shift", start, end } : { kind: "unrecognized" };
+  }
+  // Правило «пн-пт» из легенды листа в коде не дублируется: выходные стажёра в самом
+  // листе уже помечены day|time off, и текст ячейки главнее легенды.
+  if (low === "стажировка") return { kind: "shift", start: internship.start, end: internship.end };
+  if (low === "отпуск" || low === "больничный") return { kind: "vacation" };
+  if (low === "day|time off") return { kind: "none" };
+  return { kind: "unrecognized" };
+}
+
+function parseInternship(spec) {
+  const m = String(spec || "").match(RANGE_RE);
+  const start = m && hhmm(m[1], m[2]), end = m && hhmm(m[3], m[4]);
+  return { start: start || "09:00", end: end || "18:00" };
+}
+
+// Раскладка листа: строка данных = дата DD.MM.YYYY в колонке A (итог «Раб.дн. в мес.»
+// и строки-легенда под таблицей отваливаются сами), шапка = последняя непустая строка
+// выше первой строки данных, сотрудники — её ячейки от колонки C.
+export function parseTimesheet(rows, { internshipHours = "09:00-18:00" } = {}) {
+  const internship = parseInternship(internshipHours);
+  const empty = { month: "", names: [], cells: [], report: { foreignRows: [], ambiguous: [], unrecognized: [] } };
+  const isData = (r) => DATE_RE.test(String((r && r[0]) ?? "").trim());
+  const firstData = (rows || []).findIndex(isData);
+  if (firstData < 0) return { ...empty, report: { ...empty.report, error: "в листе нет строк с датой DD.MM.YYYY" } };
+
+  let header = null;
+  for (let i = firstData - 1; i >= 0; i--) {
+    if ((rows[i] || []).some((c, idx) => idx >= 2 && String(c ?? "").trim())) { header = rows[i]; break; }
+  }
+  if (!header) return { ...empty, report: { ...empty.report, error: "не найдена строка-шапка с именами" } };
+
+  const names = [], colName = new Map();
+  for (let col = 2; col < header.length; col++) {
+    const name = String(header[col] ?? "").replace(/\s+/g, " ").trim();
+    if (!name) continue;
+    names.push(name);
+    colName.set(col, name);
+  }
+
+  // Месяц — мода месяцев дат колонки A: подпись в шапке врёт (в живом июльском листе
+  // A2 = «Июнь 2026»), имя листа тоже не источник истины.
+  const dataRows = rows.filter(isData);
+  const tally = new Map();
+  for (const r of dataRows) {
+    const m = String(r[0]).trim().match(DATE_RE);
+    const key = `${m[3]}-${m[2]}`;
+    tally.set(key, (tally.get(key) || 0) + 1);
+  }
+  const month = [...tally.entries()].sort((a, b) => b[1] - a[1])[0][0];
+
+  const cells = [], report = { foreignRows: [], ambiguous: [], unrecognized: [] };
+  for (const r of dataRows) {
+    const m = String(r[0]).trim().match(DATE_RE);
+    const date = `${m[3]}-${m[2]}-${m[1]}`;
+    if (!date.startsWith(month + "-")) { report.foreignRows.push(String(r[0]).trim()); continue; }
+    for (const [col, name] of colName) {
+      const value = String(r[col] ?? "").replace(/\s+/g, " ").trim();
+      const c = parseCell(value, internship);
+      if (c.kind === "none") continue;
+      if (c.kind === "ambiguous") { report.ambiguous.push({ name, date, value }); continue; }
+      if (c.kind === "unrecognized") { report.unrecognized.push({ name, date, value }); continue; }
+      cells.push(c.kind === "vacation"
+        ? { name, date, type: "vacation", start: null, end: null }
+        : { name, date, type: "shift", start: c.start, end: c.end });
+    }
+  }
+  return { month, names, cells, report };
+}
+
+// Имя из шапки → HDE userId по настройке. Кого нет в маппинге — в unmapped: так лист
+// с колонками чужой команды фильтруется без отдельной настройки.
+export function mapToShifts(cells, nameMap) {
+  const byNorm = new Map(Object.entries(nameMap || {}).map(([k, v]) => [normName(k), String(v)]));
+  const shifts = [], unmapped = new Set();
+  for (const c of cells || []) {
+    const userId = byNorm.get(normName(c.name));
+    if (!userId) { unmapped.add(c.name); continue; }
+    shifts.push({ userId, date: c.date, type: c.type, start: c.start, end: c.end });
+  }
+  return { shifts, unmapped: [...unmapped] };
+}

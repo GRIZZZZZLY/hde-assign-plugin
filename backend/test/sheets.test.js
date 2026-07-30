@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseCsv, parseTabs, tabForMonth } from "../src/sheets.js";
+import { readFileSync } from "node:fs";
+import { parseCsv, parseTabs, tabForMonth, parseTimesheet, mapToShifts } from "../src/sheets.js";
 
 test("parseCsv: неквотированный формат export", () => {
   const rows = parseCsv("a,b,c\r\n1,,3\r\n");
@@ -39,4 +40,62 @@ test("tabForMonth: нет листа и несколько листов — от
   assert.match(none.error, /не найден/);
   const many = tabForMonth(tabs, "2026-07");
   assert.match(many.error, /больше одного/);
+});
+
+const fixture = (name) => parseCsv(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"));
+
+test("parseTimesheet: месяц берётся из дат колонки A, а не из подписи в шапке", () => {
+  const r = parseTimesheet(fixture("schedule-july-2026.csv"));
+  assert.equal(r.month, "2026-07"); // в шапке стоит «Июнь 2026» — живая ловушка листа
+  assert.deepEqual(r.names, ["Бурденюк А.", "Даниил Ф.", "Пискунов А.", "Зеленов Д."]);
+});
+
+test("parseTimesheet: часы, ночные смены, отпуск, больничный, стажировка, выходной", () => {
+  const r = parseTimesheet(fixture("schedule-july-2026.csv"));
+  const cell = (name, date) => r.cells.find((c) => c.name === name && c.date === date);
+  assert.deepEqual(cell("Бурденюк А.", "2026-07-01"), { name: "Бурденюк А.", date: "2026-07-01", type: "shift", start: "08:00", end: "20:00" });
+  assert.deepEqual(cell("Бурденюк А.", "2026-07-02"), { name: "Бурденюк А.", date: "2026-07-02", type: "shift", start: "20:00", end: "08:00" }); // ночная
+  assert.deepEqual(cell("Пискунов А.", "2026-07-04"), { name: "Пискунов А.", date: "2026-07-04", type: "shift", start: "09:30", end: "18:30" }); // минуты
+  assert.deepEqual(cell("Даниил Ф.", "2026-07-02"), { name: "Даниил Ф.", date: "2026-07-02", type: "shift", start: "09:00", end: "18:00" }); // Стажировка
+  assert.equal(cell("Зеленов Д.", "2026-07-02").type, "vacation");   // отпуск
+  assert.equal(cell("Бурденюк А.", "2026-07-03").type, "vacation");  // Больничный
+  assert.equal(cell("Бурденюк А.", "2026-07-04"), undefined);        // day|time off → ячейки нет
+});
+
+test("parseTimesheet: часы стажировки настраиваются", () => {
+  const r = parseTimesheet(fixture("schedule-july-2026.csv"), { internshipHours: "10:00-19:00" });
+  const c = r.cells.find((x) => x.name === "Даниил Ф." && x.date === "2026-07-02");
+  assert.deepEqual([c.start, c.end], ["10:00", "19:00"]);
+});
+
+test("parseTimesheet: два интервала — ambiguous, мусор — unrecognized, чужой месяц и итог — в отчёт", () => {
+  const r = parseTimesheet(fixture("schedule-july-2026.csv"));
+  assert.deepEqual(r.report.ambiguous, [{ name: "Зеленов Д.", date: "2026-07-03", value: "П (09-18) и ( 21-07" }]);
+  assert.deepEqual(r.report.unrecognized, [{ name: "Зеленов Д.", date: "2026-07-04", value: "вопрос?" }]);
+  assert.deepEqual(r.report.foreignRows, ["01.06.2026"]);
+  // строки «Раб.дн. в мес.» и легенды не имеют даты в колонке A → в cells их нет
+  assert.equal(r.cells.some((c) => /стажировку/.test(c.name)), false);
+});
+
+test("parseTimesheet: другой порядок колонок в другом месяце не ломает привязку к имени", () => {
+  const r = parseTimesheet(fixture("schedule-august-2026.csv"));
+  assert.equal(r.month, "2026-08");
+  const c = r.cells.find((x) => x.name === "Бурденюк А." && x.date === "2026-08-02");
+  assert.deepEqual([c.start, c.end], ["10:00", "19:00"]);
+});
+
+test("parseTimesheet: нет ни одной строки с датой → error, пустой результат", () => {
+  const r = parseTimesheet([["Уроки"], ["", ""]]);
+  assert.equal(r.cells.length, 0);
+  assert.match(r.report.error, /дат/);
+});
+
+test("mapToShifts: несопоставленные имена не попадают в импорт, а в unmapped", () => {
+  const cells = [
+    { name: "Бурденюк А.", date: "2026-07-01", type: "shift", start: "08:00", end: "20:00" },
+    { name: "Пискунов А.", date: "2026-07-01", type: "vacation", start: null, end: null },
+  ];
+  const r = mapToShifts(cells, { "  бурденюк   а. ": "65" }); // регистр и пробелы нормализуются
+  assert.deepEqual(r.shifts, [{ userId: "65", date: "2026-07-01", type: "shift", start: "08:00", end: "20:00" }]);
+  assert.deepEqual(r.unmapped, ["Пискунов А."]);
 });
