@@ -153,7 +153,9 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
     const bufferStale = lastEventId > notifier.currentId();
     if (!lastEventId || bufferStale) {
       for (const r of assignedForUserSince(db, userId, now() - NOTIFY_CATCHUP_SEC)) {
-        res.write(`data: ${JSON.stringify({ ticketId: r.ticket_id, userId, title: "", ts: r.ts })}\n\n`);
+        // kind — из журнала (уже был на момент назначения), title тут не восстанавливаем
+        // (второй getTicket ради дозвона нарушил бы инвариант «0 вызовов HDE»).
+        res.write(`data: ${JSON.stringify({ ticketId: r.ticket_id, userId, title: "", kind: r.kind || "", ts: r.ts })}\n\n`);
       }
     }
     const unsubscribe = notifier.subscribe(res, userId, lastEventId);

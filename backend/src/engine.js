@@ -303,7 +303,7 @@ export function createEngine({
     // не должен ронять конвейер назначения (принцип maybePrune). 0 вызовов HDE —
     // title взят из уже полученного ticket.
     try {
-      notifier.publish({ ticketId, userId: picked.id, title: ticket.title, ts: assignedTs });
+      notifier.publish({ ticketId, userId: picked.id, title: ticket.title, kind: ctx.kind || "", ts: assignedTs });
     } catch (e) {
       logError(db, "notify", `#${ticketId}: ${e.message}`, now());
     }

@@ -224,9 +224,14 @@
       "border-left:3px solid #00a5b5;" +
       (reduce ? "" : "opacity:0;transform:translateY(8px);transition:opacity .2s ease-out, transform .2s ease-out;");
 
+    // Звонок требует более быстрой реакции, чем чат — заголовок тоста маркирует
+    // это отдельным значком, не открывая тикет. data.kind === "" (старые записи
+    // журнала до этой правки, либо вебхук без метки) — прежний текст, без регресса.
+    var head = data.kind === "call" ? "📞 Звонок · тикет #" + data.ticketId
+                                    : "Тикет #" + data.ticketId + " назначен вам";
     var line1 = doc.createElement("div");
     line1.style.cssText = "font-weight:650;";
-    line1.textContent = "Тикет #" + data.ticketId + " назначен вам";
+    line1.textContent = head; // только textContent — см. дисциплину файла выше
     t.appendChild(line1);
 
     if (data.title) {

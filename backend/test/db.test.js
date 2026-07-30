@@ -177,6 +177,13 @@ test("assignedForUserSince: только assigned этого юзера в ок�
   assert.deepEqual(rows.map((r) => r.ts), [100, 200]);
 });
 
+test("догон из журнала отдаёт тип обращения", () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "10", userId: "5", result: "assigned", kind: "call" }, 900);
+  const rows = assignedForUserSince(db, "5", 0);
+  assert.equal(rows[0].kind, "call");
+});
+
 test("shifts: replaceShiftsMonth пишет месяц и заменяет его целиком; vacation без времени", () => {
   const db = openDb(":memory:");
   replaceShiftsMonth(db, "2026-07", [

@@ -195,9 +195,10 @@ export function assignedSince(db, sinceTs) {
 
 // Догон уведомления адресату при первом коннекте SSE: assigned этому user_id за
 // окно (по умолчанию 10 мин). Только локальный SELECT — HDE не трогаем.
+// kind нужен догону, чтобы клиент показал «📞 Звонок», а не только «Тикет #N назначен».
 export function assignedForUserSince(db, userId, sinceTs) {
   return db.prepare(
-    "SELECT ticket_id, ts FROM assignments WHERE result = 'assigned' AND user_id = ? AND ts >= ? ORDER BY ts"
+    "SELECT ticket_id, ts, kind FROM assignments WHERE result = 'assigned' AND user_id = ? AND ts >= ? ORDER BY ts"
   ).all(String(userId), sinceTs);
 }
 

@@ -618,6 +618,18 @@ test("уведомление: publish НЕ вызван, если исполни
   assert.equal(published.length, 0);
 });
 
+test("уведомление содержит тип обращения", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button");
+  const published = [];
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde, { notifier: { publish: (ev) => published.push(ev) } });
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  assert.equal(published.length, 1);
+  assert.equal(published[0].kind, "call");
+});
+
 test("уведомление: сбой publish не роняет назначение (тикет назначен, в журнале assigned)", async () => {
   const db = openDb(":memory:");
   const notifier = { publish: () => { throw new Error("SSE упал"); } };
