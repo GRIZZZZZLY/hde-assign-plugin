@@ -1603,8 +1603,8 @@
   function guardDirty() {
     return !state.dirty || confirm("Есть несохранённые правки — уйти без сохранения?");
   }
-  $("shg-prev").addEventListener("click", function () { if (guardDirty()) { state.month = shiftMonth(state.month, -1); render.scrolled = true; loadMonth(); } });
-  $("shg-next").addEventListener("click", function () { if (guardDirty()) { state.month = shiftMonth(state.month, 1); render.scrolled = true; loadMonth(); } });
+  $("shg-prev").addEventListener("click", function () { if (guardDirty()) { state.month = shiftMonth(state.month, -1); render.scrolled = true; resetImportState(); loadMonth(); } });
+  $("shg-next").addEventListener("click", function () { if (guardDirty()) { state.month = shiftMonth(state.month, 1); render.scrolled = true; resetImportState(); loadMonth(); } });
   $("shg-search").addEventListener("input", function (e) { state.filter = e.target.value; render(); });
   $("shg-copy").addEventListener("click", function () {
     var prev = shiftMonth(state.month, -1);
@@ -1643,6 +1643,17 @@
   // Тот же принцип, что у «Обновить из HDE»: сеть только по клику. Предпросмотр
   // ничего не пишет; «Применить» отправляет ровно то, что показано на экране.
   var imported = null; // последний успешный предпросмотр: { month, shifts }
+
+  // Сброс состояния импорта при смене месяца (стрелки ← →): предпросмотр относится к
+  // прежнему месяцу, и если оставить кнопку «Применить» активной и imported как есть,
+  // клик после переключения молча применит данные не того месяца, что сейчас на
+  // экране — ровно то, от чего разделение preview/apply должно защищать.
+  function resetImportState() {
+    imported = null;
+    $("shg-imp-apply").disabled = true;
+    $("shg-imp-report").hidden = true;
+    impStatus("");
+  }
 
   function impStatus(text, isErr) {
     var el = $("shg-imp-status");
