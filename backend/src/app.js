@@ -5,6 +5,7 @@ import {
   getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logErrorThrottled,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
+import { SHEET_ID_RE, parseCsv, parseTimesheet, mapToShifts, tabForMonth } from "./sheets.js";
 
 // Список кандидатов из панели: массив {id, name}. id — строка цифр (как ticket_id),
 // name обрезается до 100 симв. null = невалидный ввод, вызывающий отвечает 400.
@@ -84,7 +85,26 @@ function normalizeLabels(db, body, ts) {
   return { channel, kind };
 }
 
-export function createApp({ db, engine, hde, secret, notifySecret, notifier, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
+// Маппинг «имя из шапки листа → HDE userId»: объект строк. Принимает и JSON-строку —
+// прокси HDE.request form-урлкодирует тело и ломает вложенные структуры (как списки
+// кандидатов выше). null = невалидно (400).
+const SHEET_HOURS_RE = /^([01]\d|2[0-3]):[0-5]\d\s*-\s*([01]\d|2[0-3]):[0-5]\d$/;
+function normalizeNameMap(v) {
+  if (typeof v === "string") {
+    try { v = JSON.parse(v); } catch { return null; }
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const out = {};
+  for (const [rawName, rawId] of Object.entries(v)) {
+    const name = String(rawName).replace(/\s+/g, " ").trim();
+    const id = String(rawId ?? "").trim();
+    if (!name || name.length > 100 || !/^\d{1,20}$/.test(id)) return null;
+    out[name] = id;
+  }
+  return out;
+}
+
+export function createApp({ db, engine, hde, sheets, secret, notifySecret, notifier, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
   const app = express();
 
   app.use(cors({
@@ -117,8 +137,11 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
     res.type("html").send(renderStatsHtml(snap, hdeSnap));
   });
 
-  app.use(express.json());
-  app.use(express.urlencoded({ extended: true })); // HDE-вебхук может слать form-urlencoded
+  // Лимит поднят с дефолтных 100 КБ: полный месяц табеля на ~16 человек — это ~40 КБ
+  // JSON, а прокси HDE.request заворачивает тело панели в form-urlencoded (~74 КБ) —
+  // с ростом штата (~22+ человек) apply/save начали бы получать 413 (m7).
+  app.use(express.json({ limit: "1mb" }));
+  app.use(express.urlencoded({ extended: true, limit: "1mb" })); // HDE-вебхук может слать form-urlencoded
 
   // Вебхук эскалации. До auth-middleware: HDE-вебхук свой заголовок не шлёт → секрет в key.
   // Persist-first: engine.submit пишет задачу в SQLite синхронно, 200 уходит после записи.
@@ -188,6 +211,11 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
       call_cooldown_sec: Number(getSetting(db, "call_cooldown_sec", "600")),
       channel_tg_only: getListSetting(db, "channel_tg_only"),
       channel_other_only: getListSetting(db, "channel_other_only"),
+      sheet_id: getSetting(db, "sheet_id", ""),
+      sheet_name_map: normalizeNameMap(getSetting(db, "sheet_name_map", "{}")) || {},
+      sheet_tab_pattern: getSetting(db, "sheet_tab_pattern", "Расписание {month} {year}"),
+      sheet_internship_hours: getSetting(db, "sheet_internship_hours", "09:00-18:00"),
+      sheet_sync_enabled: getSetting(db, "sheet_sync_enabled", "1") === "1",
     };
   }
 
@@ -230,6 +258,13 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
         oldestQueuedTs: queue.length ? queue[0].enqueued_ts : null,
         queueIntervalMs: engine.queueIntervalMs(),
         droppedButtonHooks: engine.droppedButtonHooks(),
+        sheetSync: (() => {
+          // Локальное чтение метки последнего прогона: 0 запросов куда-либо.
+          try { return JSON.parse(getSetting(db, "sheet_last_sync", "null")); } catch { return null; }
+        })(),
+        // Пустой текущий месяц в табеле: раздача не встаёт, но табель молча
+        // выключается (все «мягкие», окно 24/7) — тихий регресс, нужен алярм.
+        scheduleEmptyMonth: getShiftsMonth(db, mskMonthNow()).length === 0,
       },
       queue,
       journal,
@@ -328,6 +363,36 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
         numeric[key] = n;
       }
     }
+    // Настройки импорта из Google-таблицы. Валидация до первой записи, как и остальные.
+    const sheetStrings = {};
+    if (req.body && req.body.sheet_id !== undefined) {
+      const v = String(req.body.sheet_id).trim();
+      // Только id, не ссылка: URL снаружи не принимается принципиально (SSRF).
+      if (v && !SHEET_ID_RE.test(v)) return res.status(400).json({ error: "invalid sheet_id" });
+      sheetStrings.sheet_id = v;
+    }
+    if (req.body && req.body.sheet_tab_pattern !== undefined) {
+      const v = String(req.body.sheet_tab_pattern).trim();
+      if (!v || v.length > 80 || !v.includes("{month}") || !v.includes("{year}")) {
+        return res.status(400).json({ error: "invalid sheet_tab_pattern" });
+      }
+      sheetStrings.sheet_tab_pattern = v;
+    }
+    if (req.body && req.body.sheet_internship_hours !== undefined) {
+      const v = String(req.body.sheet_internship_hours).trim();
+      if (!SHEET_HOURS_RE.test(v)) return res.status(400).json({ error: "invalid sheet_internship_hours" });
+      sheetStrings.sheet_internship_hours = v;
+    }
+    if (req.body && req.body.sheet_name_map !== undefined) {
+      const map = normalizeNameMap(req.body.sheet_name_map);
+      if (map === null) return res.status(400).json({ error: "invalid sheet_name_map" });
+      sheetStrings.sheet_name_map = JSON.stringify(map);
+    }
+    let sheetSync;
+    if (req.body && req.body.sheet_sync_enabled !== undefined) {
+      const v = req.body.sheet_sync_enabled;
+      sheetSync = (v === true || v === "1" || v === "true") ? "1" : "0";
+    }
     if (algorithm !== undefined) setSetting(db, "algorithm", algorithm);
     // Прокси HDE.request может доставить тело form-urlencoded → enabled приходит строкой,
     // а "false"/"0" в JS truthy — без нормализации выключение молча включало бы обратно.
@@ -339,6 +404,8 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
     if (maxInWork !== undefined) setSetting(db, "max_in_work", String(maxInWork));
     for (const [key, value] of Object.entries(numeric)) setSetting(db, key, String(value));
     if (triggerMode !== undefined) setSetting(db, "trigger_mode", triggerMode);
+    for (const [key, value] of Object.entries(sheetStrings)) setSetting(db, key, value);
+    if (sheetSync !== undefined) setSetting(db, "sheet_sync_enabled", sheetSync);
     res.json({ now: now(), ok: true, settings: settingsPayload() });
   });
 
@@ -366,6 +433,189 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
   };
   app.put("/panel/schedule", saveSchedule);
   app.post("/panel/schedule", saveSchedule);
+
+  // — Импорт табеля из Google-таблицы —
+  // Разделение preview/apply снимает две вещи: гонку «таблицу поправили между
+  // просмотром и применением» (apply пишет ровно то, что человек видел) и затирание
+  // месяца кривым парсом (replaceShiftsMonth меняет месяц целиком, а пустой месяц
+  // делает всех «мягкими» и раскрывает окно раздачи в 24/7).
+
+  function diffShifts(current, next) {
+    const key = (r) => `${r.userId ?? r.user_id}|${r.date}`;
+    const cur = new Map(current.map((r) => [key(r), r]));
+    const nxt = new Map(next.map((r) => [key(r), r]));
+    let added = 0, changed = 0, removed = 0;
+    for (const [k, v] of nxt) {
+      const c = cur.get(k);
+      if (!c) { added++; continue; }
+      if (c.type !== v.type || (c.start || "") !== (v.start || "") || (c.end || "") !== (v.end || "")) changed++;
+    }
+    for (const k of cur.keys()) if (!nxt.has(k)) removed++;
+    return { added, changed, removed };
+  }
+
+  // userId, у которых в текущем месяце была хоть одна ячейка, а в новом импорте — ни
+  // одной. Отдельно от diff.removed: снос 22 ячеек одного человека из ~200 в месяце
+  // порог «половины месяца» не пробивает, а сотрудник тем временем пропадает из
+  // табеля целиком (движок увидит «оператора без графика» → окно раздачи 24/7, а сам
+  // он станет кандидатом круглосуточно по online). Типичная причина — переименование
+  // в шапке листа или в sheet_name_map. Принимает готовые массивы (не трогает БД сама
+  // — currentRows уже прочитаны один раз вызывающим).
+  function lostOperators(currentRows, nextShifts) {
+    const cur = new Set(currentRows.map((r) => String(r.userId ?? r.user_id)));
+    const next = new Set(nextShifts.map((r) => String(r.userId)));
+    return [...cur].filter((id) => !next.has(id));
+  }
+
+  // Защита авто-применения (ручной путь её не использует — там решает человек).
+  // unrecognized/ambiguous НЕ блокируют: кривая ячейка в живом листе уже есть, из-за
+  // неё ночной импорт встал бы навсегда.
+  function guardAuto({ count, currentCount, diff, error, duplicates, lostOperators: lost }) {
+    if (error) return { ok: false, reason: error };
+    if (!count) return { ok: false, reason: "разбор дал 0 ячеек" };
+    // Дубль (userId, date) — ошибка данных (две колонки на одного сотрудника), а не
+    // случайность: ночью такое применять нельзя, PK shifts (user_id, date) всё равно
+    // откатил бы транзакцию по UNIQUE (I6).
+    if (duplicates && duplicates.length) {
+      const names = [...new Set(duplicates.map((d) => d.name))].join(", ");
+      return { ok: false, reason: `дубль колонок на одного сотрудника (${names}, ${duplicates.length} ячеек) — опечатка в шапке листа или в sheet_name_map` };
+    }
+    if (lost && lost.length) {
+      return { ok: false, reason: `сотрудники ${lost.join(", ")} потеряли все ячейки месяца — переименование в шапке листа?` };
+    }
+    if (currentCount > 0 && diff.removed > currentCount / 2 && diff.added < diff.removed / 4) {
+      return { ok: false, reason: `снесло бы ${diff.removed} из ${currentCount} ячеек — похоже, взят не тот лист` };
+    }
+    return { ok: true, reason: "" };
+  }
+
+  // Общий путь preview и ночного прогона: сеть + разбор, БЕЗ записи.
+  async function importPreview(month) {
+    const sheetId = getSetting(db, "sheet_id", "");
+    if (!SHEET_ID_RE.test(sheetId)) { const e = new Error("sheet_id не задан"); e.code = "config"; throw e; }
+    const pattern = getSetting(db, "sheet_tab_pattern", "Расписание {month} {year}");
+    const internshipHours = getSetting(db, "sheet_internship_hours", "09:00-18:00");
+    const nameMap = (() => { try { return JSON.parse(getSetting(db, "sheet_name_map", "{}")); } catch { return {}; } })();
+    const current = getShiftsMonth(db, month); // один снимок: и count, и diff, и lostOperators — из него
+    const currentCount = current.length;
+    const base = { now: now(), month, gid: "", count: 0, shifts: [], names: [], unmapped: [], duplicates: [],
+                   unrecognized: [], ambiguous: [], foreignRows: [], diff: { added: 0, changed: 0, removed: currentCount } };
+
+    const tab = tabForMonth(await sheets.listTabs(sheetId), month, pattern);
+    if (tab.error) return { ...base, guard: { ok: false, reason: tab.error } };
+
+    const parsed = parseTimesheet(parseCsv(await sheets.fetchCsv(sheetId, tab.gid)), { internshipHours });
+    if (parsed.report.error) return { ...base, gid: tab.gid, guard: { ok: false, reason: parsed.report.error } };
+    if (parsed.month !== month) {
+      return { ...base, gid: tab.gid, guard: { ok: false, reason: `в листе даты месяца ${parsed.month}, а запрошен ${month}` } };
+    }
+    const { shifts, unmapped, duplicates } = mapToShifts(parsed.cells, nameMap);
+    const diff = diffShifts(current, shifts);
+    return {
+      ...base, gid: tab.gid, count: shifts.length, shifts, names: parsed.names, unmapped, duplicates,
+      unrecognized: parsed.report.unrecognized, ambiguous: parsed.report.ambiguous,
+      foreignRows: parsed.report.foreignRows, diff,
+      guard: guardAuto({ count: shifts.length, currentCount, diff, duplicates, lostOperators: lostOperators(current, shifts) }),
+    };
+  }
+
+  function mskMonthNow() {
+    return new Date((now() + 3 * 3600) * 1000).toISOString().slice(0, 7);
+  }
+
+  // Запись в errors о сбоях импорта — вынесена в общую обёртку, потому что и preview,
+  // и run вызывают её из своих catch-блоков: если бы logErrorThrottled сам бросил
+  // (напр. errors распухла/SQLITE_FULL), это исключение убежало бы из catch без
+  // дальнейшей защиты и уронило бы обработчик (двойной сбой, см. m11).
+  function safeLogSheets(message) {
+    try { logErrorThrottled(db, "sheets", message, now()); } catch { /* не даём сбою логирования уронить обработчик */ }
+  }
+
+  app.post("/panel/schedule/import/preview", async (req, res) => {
+    let month = "";
+    try {
+      month = String((req.body && req.body.month) || mskMonthNow());
+      if (!MONTH_RE.test(month)) return res.status(400).json({ error: "invalid month" });
+      const out = await importPreview(month);
+      // Причину отказа пишем в журнал: «лист на месяц не найден» — это и есть сигнал
+      // «график не заведён», он должен быть виден в «Проблемах», а не только на экране.
+      if (!out.guard.ok) safeLogSheets(`импорт ${month}: ${out.guard.reason}`);
+      res.json(out);
+    } catch (e) {
+      // Весь обработчик в try: чтение month/mskMonthNow тоже не должно уронить
+      // процесс необработанным rejection'ом, если вдруг бросит (Express 4 + async, m11).
+      const msg = String((e && e.message) || e);
+      safeLogSheets(`импорт ${month || "?"}: ${msg}`);
+      res.status(e && e.code === "config" ? 400 : 502).json({ error: msg });
+    }
+  });
+
+  app.post("/panel/schedule/import/apply", (req, res) => {
+    const b = req.body || {};
+    const month = String(b.month || "");
+    if (!MONTH_RE.test(month)) return res.status(400).json({ error: "invalid month" });
+    const shifts = normalizeShifts(b.shifts, month);
+    if (shifts === null) return res.status(400).json({ error: "invalid shifts" });
+    // Пустой импорт не применяем: обнулять месяц — осознанное действие через
+    // POST /panel/schedule, а не побочный эффект импорта.
+    if (!shifts.length) return res.status(400).json({ error: "empty import" });
+    replaceShiftsMonth(db, month, shifts);
+    res.json({ now: now(), ok: true, month, count: shifts.length });
+  });
+
+  // Ночной прогон (системный cron на проде; в процессе Node таймеров не появляется).
+  // Текущий месяц всегда, следующий — с 25-го числа: к этому времени лист следующего
+  // месяца обычно уже заведён (августовский был готов 30 июля).
+  app.post("/panel/schedule/import/run", async (req, res) => {
+    try {
+      if (getSetting(db, "sheet_sync_enabled", "1") !== "1") return res.json({ now: now(), skipped: "disabled" });
+      // Неконфигурированная установка: sheet_id по умолчанию пуст, а sheet_sync_enabled
+      // по умолчанию "1" — без этой развилки каждая ночь писала бы «sheet_id не задан»
+      // в errors, и одно и то же сообщение занимало бы большинство из 10 слотов
+      // recentErrors (троттл logErrorThrottled не спасает — окно 1ч короче суток
+      // между прогонами). В сеть не ходим, ничего не пишем (I4).
+      if (!SHEET_ID_RE.test(getSetting(db, "sheet_id", ""))) return res.json({ now: now(), skipped: "unconfigured" });
+      let months = req.body && req.body.months;
+      if (typeof months === "string") { try { months = JSON.parse(months); } catch { months = null; } }
+      if (!Array.isArray(months) || !months.length) {
+        const cur = mskMonthNow();
+        const day = Number(new Date((now() + 3 * 3600) * 1000).toISOString().slice(8, 10));
+        months = [cur];
+        if (day >= 25) {
+          const [y, m] = cur.split("-").map(Number);
+          months.push(new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7));
+        }
+      }
+      const out = [];
+      for (const raw of months) {
+        const month = String(raw);
+        if (!MONTH_RE.test(month)) { out.push({ month, applied: false, count: 0, reason: "invalid month" }); continue; }
+        try {
+          const p = await importPreview(month);
+          if (!p.guard.ok) {
+            safeLogSheets(`ночной импорт ${month}: ${p.guard.reason}`);
+            out.push({ month, applied: false, count: p.count, reason: p.guard.reason, unmapped: p.unmapped.length, skippedCells: p.unrecognized.length + p.ambiguous.length });
+            continue;
+          }
+          replaceShiftsMonth(db, month, p.shifts);
+          out.push({ month, applied: true, count: p.count, reason: "", unmapped: p.unmapped.length, skippedCells: p.unrecognized.length + p.ambiguous.length, diff: p.diff });
+        } catch (e) {
+          const msg = String((e && e.message) || e);
+          safeLogSheets(`ночной импорт ${month}: ${msg}`);
+          out.push({ month, applied: false, count: 0, reason: msg });
+        }
+      }
+      const summary = { ts: now(), months: out };
+      setSetting(db, "sheet_last_sync", JSON.stringify(summary));
+      res.json({ now: now(), ...summary });
+    } catch (e) {
+      // Внешняя обёртка: чтение sheet_sync_enabled/sheet_id и финальная запись
+      // sheet_last_sync лежат вне цикла по месяцам — без этого try/catch их сбой
+      // (напр. SQLITE_FULL) ушёл бы unhandledRejection'ом и уронил процесс на
+      // Node 22 (Express 4 не ловит исключения из async-обработчиков сам, m11).
+      res.status(502).json({ error: String((e && e.message) || e) });
+    }
+  });
 
   return app;
 }
