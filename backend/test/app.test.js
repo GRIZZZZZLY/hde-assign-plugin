@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
-import { openDb, getSetting, setSetting, queuePush, logResult, pendingTasks } from "../src/db.js";
+import { openDb, getSetting, setSetting, queuePush, logResult, pendingTasks, recentErrors } from "../src/db.js";
 import { createApp } from "../src/app.js";
 
 const SECRET = "s3cret";
@@ -22,6 +22,7 @@ function stubEngine() {
   return {
     submitted, submit: (t) => { submitted.push(t); return 1; }, queueIntervalMs: () => 120000, inWindow: () => true,
     distributionSummary: () => [{ id: "1", name: "Анна", assignedToday: 2, shift: "on_shift" }],
+    droppedButtonHooks: () => 0,
   };
 }
 function stubHde(over = {}) {
@@ -41,6 +42,10 @@ function makeAppN(db, { engine = stubEngine(), hde = stubHde(), notifier = stubN
     secret: SECRET, notifySecret: NOTIFY_SECRET,
     hdeOrigin: "https://acc.example", now: () => 1000,
   });
+}
+
+function engineCapturing(calls) {
+  return { ...stubEngine(), submit: (t, meta) => { calls.push([t, meta]); return 1; } };
 }
 
 test("webhook: без секрета 401, engine не тронут", async () => {
@@ -354,6 +359,39 @@ test("panel/settings: fair_* — валидация, строки от прок�
   }
 });
 
+test("PATCH принимает trigger_mode и отбивает мусор", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ trigger_mode: "tg_button" }).expect(200);
+  assert.equal(res.body.settings.trigger_mode, "tg_button");
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ trigger_mode: "нечто" }).expect(400);
+  assert.equal(getSetting(db, "trigger_mode", "not_ok_all"), "tg_button"); // мусор не перезаписал
+});
+
+test("PATCH принимает списки каналов и call_cooldown_sec", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ channel_tg_only: [{ id: "5", name: "Анна" }], call_cooldown_sec: 900 }).expect(200);
+  assert.deepEqual(res.body.settings.channel_tg_only, [{ id: "5", name: "Анна" }]);
+  assert.equal(res.body.settings.call_cooldown_sec, 900);
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ call_cooldown_sec: 99999 }).expect(400);
+  // Прокси HDE доставляет списки строкой — очистка должна доезжать (как у существующих списков).
+  const res2 = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ channel_tg_only: "[]" }).expect(200);
+  assert.deepEqual(res2.body.settings.channel_tg_only, []);
+});
+
+test("panel/state отдаёт счётчик отброшенных кнопочных вебхуков", async () => {
+  const db = openDb(":memory:");
+  const engine = { ...stubEngine(), droppedButtonHooks: () => 7 };
+  const res = await request(makeApp(db, engine)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(res.body.problems.droppedButtonHooks, 7);
+});
+
 test("panel/schedule: GET отдаёт месяц, PUT заменяет целиком (объект и form-строкой)", async () => {
   const db = openDb(":memory:");
   const app = makeApp(db);
@@ -489,4 +527,73 @@ test("panel/state: содержит distribution из engine", async () => {
   const db = openDb(":memory:");
   const res = await request(makeApp(db)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
   assert.deepEqual(res.body.distribution, [{ id: "1", name: "Анна", assignedToday: 2, shift: "on_shift" }]);
+});
+
+test("вебхук передаёт метки в engine.submit", async () => {
+  const db = openDb(":memory:");
+  const calls = [];
+  await request(makeApp(db, engineCapturing(calls))).post(`/webhook?key=${SECRET}`)
+    .send({ ticket_id: "10", channel: "tg", kind: "call" }).expect(200);
+  assert.deepEqual(calls, [["10", { channel: "tg", kind: "call" }]]);
+});
+
+// Незнакомый kind должен давать "", а не "chat": непустой kind движок трактует как
+// кнопочный повод и в дефолтном режиме not_ok_all отбрасывает вебхук молча — то есть
+// опечатка в правиле «Не ОК» стоила бы заявки. "" безопасно в обоих режимах.
+test("вебхук нормализует кривые метки, а не отбивает заявку", async () => {
+  const db = openDb(":memory:");
+  const calls = [];
+  await request(makeApp(db, engineCapturing(calls))).post(`/webhook?key=${SECRET}`)
+    .send({ ticket_id: "10", channel: "ЖУТЬ!!", kind: "voice" }).expect(200);
+  assert.deepEqual(calls, [["10", { channel: "", kind: "" }]]);
+  assert.equal(recentErrors(db, 10).length, 2); // обе кривые метки попали в «Проблемы»
+});
+
+test("незнакомый kind не превращает повод «Не ОК» в кнопочный", async () => {
+  const db = openDb(":memory:");
+  const calls = [];
+  const app = makeApp(db, engineCapturing(calls));
+  // "chat" сделал бы этот вебхук кнопочным поводом, и в дефолтном not_ok_all
+  // движок отбросил бы его молча — заявка потерялась бы из-за опечатки в правиле.
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "10", kind: "Call" }).expect(200);
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "11", kind: "voice" }).expect(200);
+  assert.deepEqual(calls.map((c) => c[1].kind), ["", ""]);
+});
+
+// Реалистичный триггер: правило шлёт "channel":"Telegram" с большой буквы — метка
+// не проходит CHANNEL_RE на КАЖДОМ сообщении клиента. Без троттла одно сообщение
+// заняло бы все 10 слотов recentErrors и вытеснило бы из «Проблем» всё остальное.
+test("поток вебхуков с одной и той же кривой меткой не затапливает «Проблемы»", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db, engineCapturing([]));
+  for (let i = 0; i < 5; i++) {
+    await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: String(10 + i), channel: "Telegram" }).expect(200);
+  }
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "99", kind: "voice" }).expect(200);
+  const msgs = recentErrors(db, 10).map((er) => er.message);
+  assert.equal(msgs.filter((m) => m.includes("Telegram")).length, 1); // повтор задросселирован
+  assert.equal(msgs.filter((m) => m.includes("voice")).length, 1);    // другая ошибка видна
+});
+
+test("границы CHANNEL_RE: 16 символов валидно, 17 — нет, верхний регистр — нет", async () => {
+  const db = openDb(":memory:");
+  const calls = [];
+  const app = makeApp(db, engineCapturing(calls));
+  const ok16 = "abcdefghij012345";       // ровно 16 — валидно
+  const bad17 = ok16 + "6";              // 17 — за границей
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "10", channel: ok16 }).expect(200);
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "11", channel: bad17 }).expect(200);
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "12", channel: "Telegram" }).expect(200);
+  assert.deepEqual(calls.map((c) => c[1].channel), [ok16, "", ""]);
+  // Обе невалидные метки видны админу в «Проблемах», заявки при этом приняты.
+  assert.equal(recentErrors(db, 10).filter((er) => er.kind === "webhook").length, 2);
+});
+
+test("вебхук без меток работает как раньше", async () => {
+  const db = openDb(":memory:");
+  const calls = [];
+  await request(makeApp(db, engineCapturing(calls))).post(`/webhook?key=${SECRET}`)
+    .send({ ticket_id: "10" }).expect(200);
+  assert.deepEqual(calls, [["10", { channel: "", kind: "" }]]);
+  assert.equal(recentErrors(db, 10).length, 0);
 });

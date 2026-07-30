@@ -41,10 +41,16 @@ export function createNotifier({
     return function unsubscribe() { subscribers.delete(sub); };
   }
 
-  function publish({ ticketId, userId, title = "", ts = now() }) {
+  // kind (тип обращения) сериализуется наравне с остальными полями: деструктуризация
+  // здесь — единственное место, где формируется тело живого события, и поле, не
+  // перечисленное тут, молча исчезает по пути от движка к агенту. Порядок ключей
+  // совпадает с догоном из журнала в app.js — фрейм должен быть один и тот же.
+  // Дефолт "" (а не undefined) — клиент сравнивает kind с "call", и отсутствующее
+  // поле не должно отличаться от «метки нет».
+  function publish({ ticketId, userId, title = "", kind = "", ts = now() }) {
     const uid = String(userId);
     const id = ++seq;
-    const data = JSON.stringify({ ticketId: String(ticketId), userId: uid, title: String(title), ts });
+    const data = JSON.stringify({ ticketId: String(ticketId), userId: uid, title: String(title), kind: String(kind), ts });
     const frame = `id: ${id}\ndata: ${data}\n\n`;
     buffer.push({ id, userId: uid, frame });
     if (buffer.length > bufferSize) buffer.shift();

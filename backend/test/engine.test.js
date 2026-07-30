@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openDb, setSetting, getSetting, queueList, queuePush, queueRemove, recentResults, recentErrors, pendingTasks, addTask, lastAssignedMap, inQueue, logResult, logError, touchOperator, replaceShiftsMonth, getShiftsMonth } from "../src/db.js";
 import { createEngine } from "../src/engine.js";
+import { createNotifier } from "../src/notify.js";
 
 // Мок hde: программируемые ответы, счётчик вызовов.
 function mockHde({ ticketOwner = null, staff = [], counts = {}, assignError = null, title = undefined } = {}) {
@@ -618,6 +619,34 @@ test("уведомление: publish НЕ вызван, если исполни
   assert.equal(published.length, 0);
 });
 
+test("уведомление содержит тип обращения", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button");
+  const published = [];
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde, { notifier: { publish: (ev) => published.push(ev) } });
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  assert.equal(published.length, 1);
+  assert.equal(published[0].kind, "call");
+});
+
+// Стыковой тест engine ↔ notify: проверка на стабе выше прошла бы и при полностью
+// сломанной сериализации (именно так kind и потерялся) — здесь настоящий notifier
+// и настоящий фрейм в сокете.
+test("уведомление доезжает до сокета вместе с типом обращения", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button");
+  const notifier = createNotifier({ now: () => 1000, setIntervalImpl: () => 1, clearIntervalImpl: () => {} });
+  const chunks = [];
+  notifier.subscribe({ write: (s) => chunks.push(s) }, "1");
+  const e = makeEngine(db, mockHde({ staff: ONLINE, title: "Тест" }), { notifier });
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  notifier.close();
+  assert.ok(chunks.join("").includes('"kind":"call"'), "фрейм в сокете должен нести kind");
+});
+
 test("уведомление: сбой publish не роняет назначение (тикет назначен, в журнале assigned)", async () => {
   const db = openDb(":memory:");
   const notifier = { publish: () => { throw new Error("SSE упал"); } };
@@ -649,10 +678,23 @@ test("distributionSummary: состав, счётчик за день, сост�
   const e = makeEngine(db, mockHde({ staff: [] }));
   const sum = e.distributionSummary().sort((a, b) => a.id.localeCompare(b.id));
   assert.deepEqual(sum, [
-    { id: "1", name: "Анна", assignedToday: 2, shift: "on_shift" },
-    { id: "2", name: "", assignedToday: 0, shift: "off_shift" },
-    { id: "3", name: "Мягкий", assignedToday: 0, shift: "no_schedule" },
+    { id: "1", name: "Анна", assignedToday: 2, callsToday: 0, shift: "on_shift" },
+    { id: "2", name: "", assignedToday: 0, callsToday: 0, shift: "off_shift" },
+    { id: "3", name: "Мягкий", assignedToday: 0, callsToday: 0, shift: "no_schedule" },
   ]);
+});
+
+test("distributionSummary отдаёт число звонков за окно", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "fair_window_sec", "3600"); // скользящее окно, чтобы не зависеть от полуночи МСК
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  logResult(db, { ticketId: "1", userId: "1", userName: "Анна", result: "assigned", kind: "call" }, 900);
+  logResult(db, { ticketId: "2", userId: "1", userName: "Анна", result: "assigned", kind: "chat" }, 950);
+  touchOperator(db, "1", "Анна", 950);
+  const row = e.distributionSummary().find((r) => r.id === "1");
+  assert.equal(row.assignedToday, 2);
+  assert.equal(row.callsToday, 1);
 });
 
 test("distributionSummary: сбой чтения → [] и ошибка в журнале, не бросает", async () => {
@@ -661,4 +703,286 @@ test("distributionSummary: сбой чтения → [] и ошибка в жу�
   db.exec("DROP TABLE shifts;"); // ломаем источник
   assert.deepEqual(e.distributionSummary(), []);
   assert.equal(recentErrors(db, 1)[0].kind, "summary");
+});
+
+test("канальный фильтр: tg-заявка не уходит сотруднику «только прочие»", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button"); // тест про канальный фильтр, а не про режим триггера
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg", kind: "chat" });
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "2"]]);
+});
+
+test("канальный фильтр: нет своих по каналу — тикет в очередь с причиной", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button"); // тест про канальный фильтр, а не про режим триггера
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
+  const hde = mockHde({ staff: [{ id: "1", name: "Анна", online: true }] });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg", kind: "chat" });
+  await e.idle();
+  assert.equal(hde.calls.assignTicket.length, 0);
+  const r = recentResults(db, 1)[0];
+  assert.equal(r.result, "queued");
+  assert.match(r.reason, /канал tg/);
+});
+
+test("очередь помнит метки: после появления кандидатов раздача учитывает канал", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button"); // тест про канальный фильтр, а не про режим триггера
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
+  const staff = [];
+  const hde = mockHde({ staff });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg", kind: "chat" });
+  await e.idle();
+  assert.equal(queueList(db)[0].channel, "tg");
+  staff.push({ id: "1", name: "Анна", online: true }, { id: "2", name: "Борис", online: true });
+  await e.runQueueNow();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "2"]]);
+});
+
+// Канальный фильтр сделал исчерпание кандидатов пер-тикетным: у элементов очереди
+// разные каналы, поэтому «некому отдать этот тикет» больше не значит «некому отдать
+// ни один». Голова очереди не должна блокировать хвост, которому есть кому уйти.
+test("tg-тикет в голове очереди не блокирует other-тикет в хвосте", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button");
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }])); // «1» — только прочие
+  const staff = [];
+  const hde = mockHde({ staff });
+  const e = makeEngine(db, hde);
+  e.submit("100", { channel: "tg", kind: "chat" });
+  await e.idle();
+  e.submit("101", { channel: "other", kind: "chat" });
+  await e.idle();
+  assert.deepEqual(queueList(db).map((q) => q.ticket_id), ["100", "101"]); // FIFO: tg первым
+  staff.push({ id: "1", name: "Анна", online: true }); // онлайн только «только прочие»
+  await e.runQueueNow();
+  assert.deepEqual(hde.calls.assignTicket, [["101", "1"]]); // хвост разобран
+  assert.deepEqual(queueList(db).map((q) => q.ticket_id), ["100"]); // tg честно ждёт своих
+});
+
+test("пер-тикетный пропуск не сбрасывает backoff: назначение в проходе было — интервал базовый", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button");
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
+  const staff = [];
+  const hde = mockHde({ staff });
+  const e = makeEngine(db, hde, { baseIntervalMs: 120000, maxIntervalMs: 900000 });
+  e.submit("100", { channel: "tg", kind: "chat" });
+  await e.idle();
+  e.submit("101", { channel: "other", kind: "chat" });
+  await e.idle();
+  staff.push({ id: "1", name: "Анна", online: true });
+  await e.runQueueNow();
+  assert.equal(e.queueIntervalMs(), 120000); // без continue проход был бы «пустым» → 240000
+});
+
+test("общая для прохода причина (никого online) прерывает проход, не перебирая очередь", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: [] });
+  const e = makeEngine(db, hde);
+  queuePush(db, "1", 900, { channel: "tg", kind: "" });
+  queuePush(db, "2", 900, { channel: "other", kind: "" });
+  await e.runQueueNow();
+  // Никого online — в проходе HDE спрашивают один раз (listSupportStaff), getTicket
+  // не зовётся вовсе: бюджет не тратится на заведомо безнадёжный перебор.
+  assert.equal(hde.calls.getTicket, 0);
+  assert.equal(queueList(db).length, 2);
+});
+
+test("«все на лимите» без канальной политики прерывает проход (getTicket не на каждый элемент)", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "max_in_work", "1");
+  const hde = mockHde({ staff: ONLINE, counts: { 1: 5, 2: 5 } });
+  const e = makeEngine(db, hde);
+  queuePush(db, "1", 900, {});
+  queuePush(db, "2", 900, {});
+  queuePush(db, "3", 900, {});
+  await e.runQueueNow();
+  assert.equal(hde.calls.getTicket, 1); // сломался на первом же — остальные не опрашиваем
+  assert.equal(queueList(db).length, 3);
+});
+
+test("recover сохраняет метки после рестарта", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
+  addTask(db, "10", 900, { channel: "tg", kind: "chat" });
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.recover();
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "2"]]);
+});
+
+test("журнал назначения содержит метки", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button"); // тест про метки в журнале, а не про режим триггера
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  const r = recentResults(db, 1)[0];
+  assert.deepEqual([r.channel, r.kind], ["tg", "call"]);
+});
+
+// Бейдж канала/типа нужен именно на строках скипов и отказов: их администратор и
+// изучает, когда триггер ведёт себя не так, как он ожидает.
+test("метки есть и на скипах, и на отказе", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button");
+
+  queuePush(db, "10", 900, { channel: "tg", kind: "call" }); // уже в очереди → skipped_duplicate
+  const e1 = makeEngine(db, mockHde({ staff: ONLINE }));
+  e1.submit("10", { channel: "tg", kind: "call" });
+  await e1.idle();
+  const dup = recentResults(db, 10).find((r) => r.result === "skipped_duplicate");
+  assert.deepEqual([dup.channel, dup.kind], ["tg", "call"]);
+
+  const db2 = openDb(":memory:");
+  setSetting(db2, "trigger_mode", "tg_button");
+  const e2 = makeEngine(db2, mockHde({ ticketOwner: "9", staff: ONLINE }));
+  e2.submit("11", { channel: "other", kind: "chat" });
+  await e2.idle();
+  const owned = recentResults(db2, 10).find((r) => r.result === "skipped_has_owner");
+  assert.deepEqual([owned.channel, owned.kind], ["other", "chat"]);
+
+  const db3 = openDb(":memory:");
+  const hde3 = mockHde({ staff: ONLINE, assignError: { msg: "HTTP 500", code: "http" } });
+  const e3 = makeEngine(db3, hde3, { retries: 1, maxAttempts: 0 }); // первый же отказ финальный
+  queuePush(db3, "12", 900, { channel: "tg", kind: "call" });
+  await e3.runQueueNow();
+  const failed = recentResults(db3, 10).find((r) => r.result === "failed");
+  assert.deepEqual([failed.channel, failed.kind], ["tg", "call"]);
+});
+
+test("сотрудник в обоих списках каналов получает всё, противоречие видно в «Проблемах»", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button"); // тест про канальный фильтр, а не про режим триггера
+  setSetting(db, "channel_tg_only", JSON.stringify([{ id: "1", name: "" }]));
+  setSetting(db, "channel_other_only", JSON.stringify([{ id: "1", name: "" }]));
+  const hde = mockHde({ staff: [{ id: "1", name: "Анна", online: true }] });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "other", kind: "chat" });
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"]]);
+  assert.match(recentErrors(db, 1)[0].message, /в обоих списках/);
+});
+
+test("режим not_ok_all глушит кнопочные вебхуки, ничего не записывая", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  const taskId = e.submit("10", { channel: "tg", kind: "chat" });
+  await e.idle();
+  assert.equal(taskId, null);
+  assert.equal(pendingTasks(db).length, 0);
+  assert.equal(recentResults(db, 10).length, 0);
+  assert.equal(hde.calls.assignTicket.length, 0);
+  assert.equal(e.droppedButtonHooks(), 1);
+});
+
+test("режим not_ok_all пропускает вебхуки без kind", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg" });
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"]]);
+  assert.equal(e.droppedButtonHooks(), 0);
+});
+
+test("режим tg_button принимает оба повода", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "trigger_mode", "tg_button");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg", kind: "chat" });
+  await e.idle();
+  e.submit("11", { channel: "other" });
+  await e.idle();
+  assert.equal(hde.calls.assignTicket.length, 2);
+  assert.equal(e.droppedButtonHooks(), 0);
+});
+
+// Кулдаун звонков: least_loaded с нагрузкой {1: 0, 2: 5} — «1» выигрывает всегда
+// по нагрузке, поэтому переход на «2» возможен только из-за кулдауна звонков.
+// На round_robin тест прошёл бы и без кулдауна (ротация сама развела бы тикеты).
+function callSetup(db, staff) {
+  setSetting(db, "trigger_mode", "tg_button");
+  setSetting(db, "algorithm", "least_loaded");
+  return mockHde({ staff, counts: { 1: 0, 2: 5 } });
+}
+
+test("два звонка подряд не уходят одному сотруднику", async () => {
+  const db = openDb(":memory:");
+  let t = 1000;
+  const hde = callSetup(db, ONLINE);
+  const e = makeEngine(db, hde, { now: () => t });
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  t += 60; // меньше дефолтных 600 сек кулдауна
+  e.submit("11", { channel: "tg", kind: "call" });
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"], ["11", "2"]]);
+});
+
+test("кулдаун звонков не трогает чаты", async () => {
+  const db = openDb(":memory:");
+  let t = 1000;
+  const hde = callSetup(db, ONLINE);
+  const e = makeEngine(db, hde, { now: () => t });
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  t += 60;
+  e.submit("11", { channel: "tg", kind: "chat" });
+  await e.idle();
+  // Чат не фильтруется кулдауном, поэтому least_loaded снова выбирает сотрудника 1.
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"], ["11", "1"]]);
+});
+
+test("в кулдауне все — звонок всё равно раздаётся", async () => {
+  const db = openDb(":memory:");
+  let t = 1000;
+  const hde = callSetup(db, [{ id: "1", name: "Анна", online: true }]);
+  const e = makeEngine(db, hde, { now: () => t });
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  t += 10;
+  e.submit("11", { channel: "tg", kind: "call" });
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"], ["11", "1"]]);
+});
+
+test("call_cooldown_sec=0 выключает развод звонков", async () => {
+  const db = openDb(":memory:");
+  let t = 1000;
+  const hde = callSetup(db, ONLINE);
+  setSetting(db, "call_cooldown_sec", "0");
+  const e = makeEngine(db, hde, { now: () => t });
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  t += 60;
+  e.submit("11", { channel: "tg", kind: "call" });
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"], ["11", "1"]]);
+});
+
+test("в одном проходе очереди два звонка уходят разным", async () => {
+  const db = openDb(":memory:");
+  const staff = [];
+  const hde = callSetup(db, staff);
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  e.submit("11", { channel: "tg", kind: "call" });
+  await e.idle();
+  assert.equal(queueList(db).length, 2);
+  staff.push({ id: "1", name: "Анна", online: true }, { id: "2", name: "Борис", online: true });
+  await e.runQueueNow();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"], ["11", "2"]]);
 });

@@ -1,5 +1,18 @@
 import { DatabaseSync } from "node:sqlite";
 
+// Метки вебхука (канал, тип обращения) хранятся рядом с тикетом: решение может
+// приниматься позже — после очереди или рестарта. Колонки добавляются миграцией,
+// а не в CREATE TABLE: на проде базы уже существуют. Дефолт '' = «метки нет» =
+// прежнее поведение, поэтому старые строки не требуют особых случаев в коде.
+export function migrateLabels(db) {
+  for (const table of ["tasks", "queue", "assignments"]) {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    for (const col of ["channel", "kind"]) {
+      if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
+    }
+  }
+}
+
 export function openDb(path) {
   const db = new DatabaseSync(path);
   if (path !== ":memory:") db.exec("PRAGMA journal_mode = WAL;");
@@ -60,6 +73,11 @@ export function openDb(path) {
     -- с user_id и по date не помогает.
     CREATE INDEX IF NOT EXISTS idx_shifts_date ON shifts(date);
   `);
+  migrateLabels(db);
+  // Частичный индекс под кулдаун звонков: создаётся ПОСЛЕ миграции, иначе колонки
+  // kind ещё нет. Покрывающий (ts, user_id) — lastCallMap идёт без SCAN.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_assign_call_ts_user
+    ON assignments(ts, user_id) WHERE result = 'assigned' AND kind = 'call';`);
   // «скип: выключено» больше не пишется (вебхуки при выключенном распределении
   // пропускаются молча) — накопленные записи вычищаем при старте.
   db.exec("DELETE FROM assignments WHERE result = 'skipped_disabled';");
@@ -99,8 +117,9 @@ export function seedListSetting(db, key, csv) {
   setSetting(db, key, JSON.stringify(items));
 }
 
-export function addTask(db, ticketId, ts) {
-  return db.prepare("INSERT INTO tasks(ticket_id, received_ts) VALUES(?, ?)").run(ticketId, ts).lastInsertRowid;
+export function addTask(db, ticketId, ts, meta = {}) {
+  return db.prepare("INSERT INTO tasks(ticket_id, received_ts, channel, kind) VALUES(?, ?, ?, ?)")
+    .run(ticketId, ts, meta.channel || "", meta.kind || "").lastInsertRowid;
 }
 export function pendingTasks(db) {
   return db.prepare("SELECT * FROM tasks WHERE state = 'pending' ORDER BY id").all();
@@ -121,9 +140,9 @@ export function lastAssignedMap(db) {
   return m;
 }
 
-export function logResult(db, { ticketId, userId = "", userName = "", algorithm = "", result, reason = "" }, ts) {
-  db.prepare("INSERT INTO assignments(ticket_id, user_id, user_name, algorithm, result, reason, ts) VALUES(?, ?, ?, ?, ?, ?, ?)")
-    .run(String(ticketId), String(userId), userName, algorithm, result, reason, ts);
+export function logResult(db, { ticketId, userId = "", userName = "", algorithm = "", result, reason = "", channel = "", kind = "" }, ts) {
+  db.prepare("INSERT INTO assignments(ticket_id, user_id, user_name, algorithm, result, reason, ts, channel, kind) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(String(ticketId), String(userId), userName, algorithm, result, reason, ts, channel, kind);
 }
 export function recentResults(db, limit = 500) {
   return db.prepare("SELECT * FROM assignments ORDER BY id DESC LIMIT ?").all(limit);
@@ -144,6 +163,26 @@ export function assignedCountsSince(db, sinceTs) {
   return m;
 }
 
+// Число ЗВОНКОВ за окно по сотрудникам — для колонки «звонков» в панели.
+export function callCountsSince(db, sinceTs) {
+  const m = {};
+  for (const r of db.prepare(
+    "SELECT user_id, COUNT(*) c FROM assignments WHERE result = 'assigned' AND kind = 'call' AND ts >= ? GROUP BY user_id"
+  ).all(sinceTs)) m[r.user_id] = r.c;
+  return m;
+}
+
+// Когда сотрудник последний раз получал ЗВОНОК (для мягкого кулдауна на звонки).
+// Только локальный SELECT — HDE не трогаем. Окно кулдауна (минуты) на порядки
+// меньше ретенции журнала (7 дней), поэтому чистка ему не мешает.
+export function lastCallMap(db, sinceTs) {
+  const m = {};
+  for (const r of db.prepare(
+    "SELECT user_id, MAX(ts) t FROM assignments WHERE result = 'assigned' AND kind = 'call' AND ts >= ? GROUP BY user_id"
+  ).all(sinceTs)) m[r.user_id] = r.t;
+  return m;
+}
+
 // Сырые assigned-записи с ts >= sinceTs, по возрастанию ts. Для батча разбора очереди:
 // один запрос на проход, дальше стареющие записи выкидываются локально (окно движется /
 // полночь МСК), а успешные назначения дописываются — счётчик остаётся точным без O(Q) SELECT.
@@ -156,9 +195,10 @@ export function assignedSince(db, sinceTs) {
 
 // Догон уведомления адресату при первом коннекте SSE: assigned этому user_id за
 // окно (по умолчанию 10 мин). Только локальный SELECT — HDE не трогаем.
+// kind нужен догону, чтобы клиент показал «📞 Звонок», а не только «Тикет #N назначен».
 export function assignedForUserSince(db, userId, sinceTs) {
   return db.prepare(
-    "SELECT ticket_id, ts FROM assignments WHERE result = 'assigned' AND user_id = ? AND ts >= ? ORDER BY ts"
+    "SELECT ticket_id, ts, kind FROM assignments WHERE result = 'assigned' AND user_id = ? AND ts >= ? ORDER BY ts"
   ).all(String(userId), sinceTs);
 }
 
@@ -211,8 +251,9 @@ export function operatorsList(db) {
   return db.prepare("SELECT user_id, name FROM operators").all().map((r) => ({ user_id: r.user_id, name: r.name }));
 }
 
-export function queuePush(db, ticketId, ts) {
-  db.prepare("INSERT OR IGNORE INTO queue(ticket_id, enqueued_ts) VALUES(?, ?)").run(String(ticketId), ts);
+export function queuePush(db, ticketId, ts, meta = {}) {
+  db.prepare("INSERT OR IGNORE INTO queue(ticket_id, enqueued_ts, channel, kind) VALUES(?, ?, ?, ?)")
+    .run(String(ticketId), ts, meta.channel || "", meta.kind || "");
 }
 export function queueList(db) {
   return db.prepare("SELECT * FROM queue ORDER BY id").all();
@@ -236,6 +277,23 @@ export function logError(db, kind, message, ts) {
 }
 export function recentErrors(db, limit = 10) {
   return db.prepare("SELECT * FROM errors ORDER BY id DESC LIMIT ?").all(limit);
+}
+
+// Для ошибок КОНФИГУРАЦИИ (кривая метка в правиле диспетчера, противоречие в списках
+// каналов): они повторяются на каждом вебхуке, весь день, одним и тем же текстом.
+// Панель показывает только recentErrors(db, 10) — без троттла одно сообщение занимает
+// все десять слотов и вытесняет оттуда всё остальное, то есть та самая диагностика,
+// ради которой запись и делается, слепнет. Дедуп по (kind, message) в окне: локальный
+// SELECT по idx_errors_ts, без таймеров и без состояния в памяти (переживает рестарт).
+// Сообщение сравниваем ПОСЛЕ обрезки до 500 — иначе длинный текст всегда «новый».
+// Для рантайм-ошибок (HDE недоступен, сбой очереди) троттл не нужен: там важен каждый случай.
+export function logErrorThrottled(db, kind, message, ts, windowSec = 3600) {
+  const msg = String(message).slice(0, 500);
+  const dup = db.prepare("SELECT 1 FROM errors WHERE kind = ? AND message = ? AND ts >= ? LIMIT 1")
+    .get(kind, msg, ts - windowSec);
+  if (dup) return false;
+  logError(db, kind, msg, ts);
+  return true;
 }
 
 // Ретенция: чистим журнал и ошибки старше окна. Локальный DELETE, HDE не трогаем.

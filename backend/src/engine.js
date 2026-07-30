@@ -2,9 +2,9 @@ import {
   getSetting, setSetting, addTask, pendingTasks, finishTask, touchOperator, lastAssignedMap,
   logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, pruneOld,
   assignedCountsSince, assignedSince, getShiftsForDates, usersWithShiftsInMonth, operatorIds,
-  getListSetting, operatorsList,
+  getListSetting, operatorsList, lastCallMap, callCountsSince, logErrorThrottled,
 } from "./db.js";
-import { pickRoundRobin, pickLeastLoaded, pickFairDaily } from "./picker.js";
+import { pickRoundRobin, pickLeastLoaded, pickFairDaily, filterByChannel, filterCallCooldown } from "./picker.js";
 import { onShiftAt, mskDateStr, mskMonthStr, prevMonthStartStr, MSK_OFFSET_SEC } from "./schedule.js";
 
 // Начало окна дневного счётчика Варианта 3. windowSec>0 → скользящее окно;
@@ -45,6 +45,12 @@ export function createEngine({
   let chain = Promise.resolve();
   let queueTimer = null;
   let intervalMs = baseIntervalMs;
+
+  // Счётчик кнопочных вебхуков, отброшенных режимом. В памяти (рестарт обнуляет) —
+  // отброшенный вебхук по определению не должен ничего писать в БД. Панель
+  // показывает его в «Проблемах»: ненулевой счётчик в режиме not_ok_all означает,
+  // что кнопки в боте уже включены, а плагин не переключён (опасная комбинация).
+  let droppedButtonHooks = 0;
 
   // Снимок табеля «на сейчас»: ячейки сегодня+вчера (ночные хвосты) и множество тех,
   // у кого в текущем месяце МСК есть хоть одна ячейка (строгий режим). Только локальный
@@ -90,6 +96,7 @@ export function createEngine({
       const names = {};
       for (const o of operatorsList(db)) names[o.user_id] = o.name;
       const counts = assignedCountsSince(db, windowStartTs(now(), fairWindowSec()));
+      const calls = callCountsSince(db, windowStartTs(now(), fairWindowSec()));
       const out = [];
       for (const id of new Set([...ctx.monthUsers, ...Object.keys(names)])) {
         if (excluded.has(id)) continue;
@@ -97,6 +104,7 @@ export function createEngine({
           id,
           name: names[id] || "",
           assignedToday: counts[id] || 0,
+          callsToday: calls[id] || 0,
           shift: ctx.monthUsers.has(id) ? (ctx.onShift(id) ? "on_shift" : "off_shift") : "no_schedule",
         });
       }
@@ -129,8 +137,29 @@ export function createEngine({
     return Math.max(0, Number(getSetting(db, key, def)) || 0);
   }
 
+  // Политика каналов из настроек панели. Попадание сотрудника в оба списка —
+  // противоречие: считаем «получает всё» и пишем в «Проблемы», чтобы опечатка
+  // была видна. Только локальный SQLite.
+  function channelPolicy() {
+    const tgOnly = new Set(getListSetting(db, "channel_tg_only").map((u) => String(u.id)));
+    const otherOnly = new Set(getListSetting(db, "channel_other_only").map((u) => String(u.id)));
+    const both = [...tgOnly].filter((id) => otherOnly.has(id));
+    for (const id of both) {
+      tgOnly.delete(id); otherOnly.delete(id);
+      // Троттл: channelPolicy() пересчитывается на КАЖДЫЙ тикет, а противоречие в
+      // списках живёт до правки админом — без окна одна опечатка вытеснила бы из
+      // «Проблем» (recentErrors, 10 строк) всё остальное.
+      logErrorThrottled(db, "settings", `сотрудник ${id} в обоих списках каналов — считаем «все каналы»`, now());
+    }
+    return { tgOnly, otherOnly };
+  }
+
   function fairWindowSec() {
     return Math.max(0, Number(getSetting(db, "fair_window_sec", "0")) || 0);
+  }
+  // Кулдаун звонков (0 = выключен): развод двух звонков подряд, не трогает чаты.
+  function callCooldownSec() {
+    return Math.max(0, Number(getSetting(db, "call_cooldown_sec", "600")) || 0);
   }
   // Дневной счётчик Варианта 3 из локального журнала (один SELECT) для пути вебхука.
   function fairDayCounts() {
@@ -149,17 +178,36 @@ export function createEngine({
     return pickRoundRobin(candidates, lastMap);
   }
 
-  function submit(ticketId) {
-    const taskId = addTask(db, ticketId, now());
-    chain = chain.then(() => processTask(taskId, ticketId)).catch(() => {});
+  // Триплет «в очередь + запись в журнал + переармировать таймер» повторялся пятью
+  // копиями, и в каждой вручную дублировался суффикс меток — расхождение в одной из
+  // копий тихо теряло бы channel/kind у тикета в очереди. Одна метка времени на оба
+  // вызова: строка журнала и элемент очереди не должны разъезжаться на границе секунды.
+  function queueAndLog(ticketId, reason, ctx = {}) {
+    const meta = { channel: ctx.channel || "", kind: ctx.kind || "" };
+    const ts = now();
+    queuePush(db, ticketId, ts, meta);
+    logResult(db, { ticketId, result: "queued", reason, ...meta }, ts);
+    scheduleQueue();
+  }
+
+  function submit(ticketId, meta = {}) {
+    const channel = meta.channel || "", kind = meta.kind || "";
+    // Наличие kind = кнопочный триггер. В режиме not_ok_all он не наш повод:
+    // отбрасываем молча и до записи в БД (как enabled=0 и «вне окна табеля»).
+    if (kind && getSetting(db, "trigger_mode", "not_ok_all") !== "tg_button") {
+      droppedButtonHooks++;
+      return null;
+    }
+    const taskId = addTask(db, ticketId, now(), { channel, kind });
+    chain = chain.then(() => processTask(taskId, ticketId, { channel, kind })).catch(() => {});
     return taskId;
   }
 
-  async function processTask(taskId, ticketId) {
+  async function processTask(taskId, ticketId, meta = {}) {
     try {
       maybePrune();
       if (inQueue(db, ticketId) || handledRecently(db, ticketId, now() - dedupSec)) {
-        logResult(db, { ticketId, result: "skipped_duplicate", reason: "уже в очереди или обработан недавно" }, now());
+        logResult(db, { ticketId, result: "skipped_duplicate", reason: "уже в очереди или обработан недавно", channel: meta.channel || "", kind: meta.kind || "" }, now());
       } else if (getSetting(db, "enabled", "1") !== "1") {
         // Распределение выключено, а правило в HDE продолжает слать вебхуки —
         // пропускаем молча, иначе журнал засоряется записями «скип: выключено».
@@ -167,37 +215,37 @@ export function createEngine({
         // Вне окна расписания — молчаливый пропуск по той же причине: ночные
         // вебхуки не должны засорять журнал. Накопления в очередь нет (спека).
       } else {
-        await tryAssign(ticketId, { fromQueue: false });
+        await tryAssign(ticketId, { fromQueue: false, channel: meta.channel || "", kind: meta.kind || "" });
       }
     } catch (e) {
       // Любой сбой (HDE недоступен, бюджет, cooldown) → тикет в очередь, не теряем.
       logError(db, "task", `#${ticketId}: ${e.message}`, now());
-      queuePush(db, ticketId, now());
-      logResult(db, { ticketId, result: "queued", reason: "ошибка HDE: " + e.message }, now());
-      scheduleQueue();
+      queueAndLog(ticketId, "ошибка HDE: " + e.message, meta);
     } finally {
       finishTask(db, taskId);
     }
   }
 
   // Общий путь вебхука и очереди. ctx.staff/ctx.counts переиспользуются в батче очереди.
-  // Возвращает {status: 'assigned'|'skipped_has_owner'|'no_candidates', picked?}.
+  // Возвращает {status: 'assigned'|'skipped_has_owner'|'no_candidates', scope?, picked?}.
+  // scope у no_candidates говорит разбору очереди, насколько широка причина отказа:
+  //   'pass'   — причина общая для всего прохода (никого online, никого в смене, все
+  //              на лимите при одинаковом для всех пуле) → перебирать остаток очереди
+  //              бессмысленно, проход прерывается;
+  //   'ticket' — причина в метках ЭТОГО тикета (канальный фильтр) → соседям по очереди
+  //              она ничего не говорит, их надо попробовать.
   async function tryAssign(ticketId, ctx) {
     const ticket = await hde.getTicket(ticketId);
     if (ticket.ownerId) {
-      logResult(db, { ticketId, result: "skipped_has_owner", reason: `исполнитель уже назначен (id ${ticket.ownerId})` }, now());
+      logResult(db, { ticketId, result: "skipped_has_owner", reason: `исполнитель уже назначен (id ${ticket.ownerId})`, channel: ctx.channel || "", kind: ctx.kind || "" }, now());
       queueRemove(db, ticketId);
       return { status: "skipped_has_owner" };
     }
     const staff = ctx.staff || (await hde.listSupportStaff());
     const online = staff.filter((s) => s.online);
     if (!online.length) {
-      if (!ctx.fromQueue) {
-        queuePush(db, ticketId, now());
-        logResult(db, { ticketId, result: "queued", reason: "никого «В сети» в отделе поддержки" }, now());
-        scheduleQueue();
-      }
-      return { status: "no_candidates" };
+      if (!ctx.fromQueue) queueAndLog(ticketId, "никого «В сети» в отделе поддержки", ctx);
+      return { status: "no_candidates", scope: "pass" };
     }
     // Фильтр по табелю: строгие (есть график в месяце) — только в свою смену,
     // мягкие (без графика) — по online, как раньше. Снимок ctx.shifts переиспользуется
@@ -205,12 +253,29 @@ export function createEngine({
     const shifts = ctx.shifts || shiftContext();
     const inShift = online.filter((s) => shifts.allows(s.id));
     if (!inShift.length) {
-      if (!ctx.fromQueue) {
-        queuePush(db, ticketId, now());
-        logResult(db, { ticketId, result: "queued", reason: "никого в смене по табелю" }, now());
-        scheduleQueue();
+      if (!ctx.fromQueue) queueAndLog(ticketId, "никого в смене по табелю", ctx);
+      return { status: "no_candidates", scope: "pass" };
+    }
+    // Канальный фильтр: жёсткий, в отличие от кулдауна звонков. Локальный —
+    // стоит до дорогого countInWork (если своих нет, в HDE не идём вовсе).
+    const channel = ctx.channel || "";
+    const byChannel = filterByChannel(inShift, ctx.channels || channelPolicy(), channel);
+    if (!byChannel.length) {
+      if (!ctx.fromQueue) queueAndLog(ticketId, `нет свободных на канал ${channel}`, ctx);
+      // scope 'ticket': отказ зависит от канала именно этого тикета — у соседей по
+      // очереди канал другой, и для них кандидаты могут быть.
+      return { status: "no_candidates", scope: "ticket" };
+    }
+    // Кулдаун звонков: только для kind='call' и только мягко — если в кулдауне
+    // все, раздаём всё равно. Локальный SELECT, до countInWork.
+    let pool = byChannel;
+    const kind = ctx.kind || "";
+    if (kind === "call") {
+      const cd = callCooldownSec();
+      if (cd > 0) {
+        const calls = ctx.lastCalls || lastCallMap(db, now() - cd);
+        pool = filterCallCooldown(byChannel, calls, { cooldownSec: cd, now: now() });
       }
-      return { status: "no_candidates" };
     }
     const algorithm = getSetting(db, "algorithm", "round_robin");
     // Лимит «в работе»: 0 = выключен. Нагрузка нужна для лимита и least_loaded —
@@ -219,16 +284,16 @@ export function createEngine({
     const counts = (algorithm === "least_loaded" || limit > 0)
       ? (ctx.counts || (await hde.countInWork()))
       : null;
-    let candidates = inShift;
+    let candidates = pool;
     if (limit > 0) {
-      candidates = inShift.filter((s) => (counts[s.id] || 0) < limit);
+      candidates = pool.filter((s) => (counts[s.id] || 0) < limit);
       if (!candidates.length) {
-        if (!ctx.fromQueue) {
-          queuePush(db, ticketId, now());
-          logResult(db, { ticketId, result: "queued", reason: `все сотрудники на лимите (${limit} «в работе»)` }, now());
-          scheduleQueue();
-        }
-        return { status: "no_candidates" };
+        if (!ctx.fromQueue) queueAndLog(ticketId, `все сотрудники на лимите (${limit} «в работе»)`, ctx);
+        // Лимит считается по пулу ПОСЛЕ пер-тикетных фильтров (канал, кулдаун звонков).
+        // Если они никого не убрали, пул у всех элементов прохода одинаков и стена лимита
+        // общая — прерываем проход, как было до канальных меток. Если убрали — стена может
+        // быть только у этого тикета, и остаток очереди надо попробовать.
+        return { status: "no_candidates", scope: pool.length < inShift.length ? "ticket" : "pass" };
       }
     }
     const lastMap = lastAssignedMap(db);
@@ -242,12 +307,12 @@ export function createEngine({
     // ts мог бы разойтись с журналом на самой границе окна.
     const assignedTs = now();
     touchOperator(db, picked.id, picked.name, assignedTs);
-    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned" }, assignedTs);
+    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned", channel, kind: ctx.kind || "" }, assignedTs);
     // Уведомление адресату (SSE). Целиком в try/catch: сбой доставки уведомления
     // не должен ронять конвейер назначения (принцип maybePrune). 0 вызовов HDE —
     // title взят из уже полученного ticket.
     try {
-      notifier.publish({ ticketId, userId: picked.id, title: ticket.title, ts: assignedTs });
+      notifier.publish({ ticketId, userId: picked.id, title: ticket.title, kind: ctx.kind || "", ts: assignedTs });
     } catch (e) {
       logError(db, "notify", `#${ticketId}: ${e.message}`, now());
     }
@@ -294,6 +359,11 @@ export function createEngine({
       const online = staff.filter((s) => s.online);
       if (online.length) {
         const shifts = shiftContext();
+        const channels = channelPolicy();
+        // Снимок кулдауна звонков на весь проход (как counts/fair): без этого второй
+        // звонок в батче не увидел бы назначение первого секунду назад и ушёл бы тому же.
+        const callCd = callCooldownSec();
+        const lastCalls = callCd > 0 ? lastCallMap(db, now() - callCd) : null;
         const algorithm = getSetting(db, "algorithm", "round_robin");
         const limit = effectiveLimit(algorithm);
         const counts = (algorithm === "least_loaded" || limit > 0) ? await hde.countInWork() : null;
@@ -307,19 +377,31 @@ export function createEngine({
         for (const item of items) {
           try {
             if (fair) fair.advance(windowStartTs(now(), windowSec));
-            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts, shifts, dayCounts: fair ? fair.counts : null });
+            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts, shifts, channels, lastCalls, dayCounts: fair ? fair.counts : null, channel: item.channel || "", kind: item.kind || "" });
             if (r.status === "assigned") {
               assignedAny = true;
               if (counts) counts[r.picked.id] = (counts[r.picked.id] || 0) + 1; // батч остаётся честным
               if (fair) fair.add(r.picked.id, r.assignedTs); // та же метка, что ушла в журнал
+              if (lastCalls && item.kind === "call") lastCalls[r.picked.id] = r.assignedTs; // тот же приём, что у counts/fair
             }
-            if (r.status === "no_candidates") break;
+            // Причина, общая для прохода (никого online/в смене, общая стена лимита),
+            // прерывает перебор: у остальных элементов тот же набор данных, и getTicket
+            // на каждого был бы сожжённым бюджетом. Пер-тикетный отказ (канальный фильтр)
+            // прерывать проход не должен — иначе tg-тикет в голове очереди блокировал бы
+            // other-тикет, которого свободный подходящий сотрудник мог взять (плюс
+            // assignedAny остался бы false и интервал разбора удвоился бы до 15 минут).
+            // Цена continue — один getTicket на пропущенный элемент, ровно та же, что
+            // цикл платит за каждый обрабатываемый элемент; очередь в проде мала.
+            if (r.status === "no_candidates") {
+              if (r.scope === "ticket") continue;
+              break;
+            }
           } catch (e) {
             queueInc(db, item.ticket_id);
             logError(db, "queue", `#${item.ticket_id}: ${e.message}`, now());
             if (item.attempts + 1 > maxAttempts) {
               queueRemove(db, item.ticket_id);
-              logResult(db, { ticketId: item.ticket_id, result: "failed", reason: `ошибка HDE: ${e.message} (попыток: ${item.attempts + 1})` }, now());
+              logResult(db, { ticketId: item.ticket_id, result: "failed", reason: `ошибка HDE: ${e.message} (попыток: ${item.attempts + 1})`, channel: item.channel || "", kind: item.kind || "" }, now());
             }
             if (e.code === "budget" || e.code === "cooldown") break; // бюджета нет — дальше в проходе делать нечего
           }
@@ -335,7 +417,7 @@ export function createEngine({
   function recover() {
     maybePrune();
     for (const t of pendingTasks(db)) {
-      chain = chain.then(() => processTask(t.id, t.ticket_id)).catch(() => {});
+      chain = chain.then(() => processTask(t.id, t.ticket_id, { channel: t.channel, kind: t.kind })).catch(() => {});
     }
     scheduleQueue();
   }
@@ -352,5 +434,6 @@ export function createEngine({
     },
     idle: () => chain,
     queueIntervalMs: () => intervalMs,
+    droppedButtonHooks: () => droppedButtonHooks,
   };
 }

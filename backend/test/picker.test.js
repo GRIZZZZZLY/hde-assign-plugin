@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickRoundRobin, pickLeastLoaded, pickFairDaily } from "../src/picker.js";
+import { pickRoundRobin, pickLeastLoaded, pickFairDaily, filterByChannel, filterCallCooldown } from "../src/picker.js";
 
 const A = { id: "1", name: "Анна" }, B = { id: "2", name: "Борис" }, C = { id: "3", name: "Вера" };
 
@@ -56,4 +56,42 @@ test("fair_daily: пустой список — null", () => {
 
 test("fair_daily: полный тай — по id, стабильно", () => {
   assert.equal(pickFairDaily([B, A], {}, {}, {}).id, "1");
+});
+
+const candidates = [{ id: "1" }, { id: "2" }, { id: "3" }];
+const policy = { tgOnly: new Set(["1"]), otherOnly: new Set(["2"]) };
+
+test("filterByChannel: tg-заявку не получает «только прочие»", () => {
+  assert.deepEqual(filterByChannel(candidates, policy, "tg").map((c) => c.id), ["1", "3"]);
+});
+
+test("filterByChannel: other-заявку не получает «только telegram»", () => {
+  assert.deepEqual(filterByChannel(candidates, policy, "other").map((c) => c.id), ["2", "3"]);
+});
+
+test("filterByChannel: без метки и с незнакомым каналом фильтр не применяется", () => {
+  assert.deepEqual(filterByChannel(candidates, policy, "").length, 3);
+  assert.deepEqual(filterByChannel(candidates, policy, "max").length, 3);
+});
+
+test("filterByChannel: пустая политика пропускает всех", () => {
+  assert.deepEqual(filterByChannel(candidates, {}, "tg").length, 3);
+  assert.deepEqual(filterByChannel(candidates, null, "tg").length, 3);
+});
+
+test("filterCallCooldown убирает недавно получившего звонок", () => {
+  const c = [{ id: "1" }, { id: "2" }];
+  const out = filterCallCooldown(c, { 1: 950 }, { cooldownSec: 600, now: 1000 });
+  assert.deepEqual(out.map((x) => x.id), ["2"]);
+});
+
+test("filterCallCooldown мягкий: в кулдауне все — не блокируем поток", () => {
+  const c = [{ id: "1" }, { id: "2" }];
+  const out = filterCallCooldown(c, { 1: 950, 2: 990 }, { cooldownSec: 600, now: 1000 });
+  assert.deepEqual(out.map((x) => x.id), ["1", "2"]);
+});
+
+test("filterCallCooldown с cooldownSec=0 выключен", () => {
+  const c = [{ id: "1" }];
+  assert.deepEqual(filterCallCooldown(c, { 1: 999 }, { cooldownSec: 0, now: 1000 }).length, 1);
 });

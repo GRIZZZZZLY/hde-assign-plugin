@@ -25,7 +25,7 @@ test("publish доставляет событие только подписчи�
   assert.deepEqual(payloads(b), []); // чужому не ушло
 });
 
-test("событие несёт ticketId, userId, title, ts и монотонный id", () => {
+test("событие несёт ticketId, userId, title, kind, ts и монотонный id", () => {
   const n = createNotifier({ now: () => 1234 });
   const a = mockRes();
   n.subscribe(a, "7");
@@ -33,8 +33,35 @@ test("событие несёт ticketId, userId, title, ts и монотонн�
   const id2 = n.publish({ ticketId: "2", userId: "7", title: "B" });
   assert.equal(id2, id1 + 1);
   const evs = payloads(a);
-  assert.deepEqual(evs[0], { ticketId: "1", userId: "7", title: "A", ts: 1234 });
+  assert.deepEqual(evs[0], { ticketId: "1", userId: "7", title: "A", kind: "", ts: 1234 });
   assert.ok(a.chunks.join("").includes("id: " + id1 + "\n"));
+});
+
+// Проверяем именно записанный в сокет ФРЕЙМ, а не аргумент publish: kind терялся
+// на сериализации, и стабовые проверки в engine.test.js этого не видели.
+test("kind доезжает до фрейма, отданного в сокет", () => {
+  const n = createNotifier({ now: () => 1000 });
+  const a = mockRes();
+  n.subscribe(a, "7");
+  n.publish({ ticketId: "42", userId: "7", title: "Тест", kind: "call" });
+  assert.ok(a.chunks.join("").includes('"kind":"call"'), "в теле фрейма должен быть kind");
+  assert.equal(payloads(a)[0].kind, "call");
+});
+
+test("событие без kind даёт kind: \"\" (старые данные и вебхуки без метки)", () => {
+  const n = createNotifier({ now: () => 1000 });
+  const a = mockRes();
+  n.subscribe(a, "7");
+  n.publish({ ticketId: "42", userId: "7", title: "Тест" });
+  assert.equal(payloads(a)[0].kind, ""); // notify.html сравнивает с "call" — "" даёт прежний текст
+});
+
+test("replay из буфера тоже несёт kind (реконнект не теряет значок звонка)", () => {
+  const n = createNotifier({ now: () => 1000 });
+  const id1 = n.publish({ ticketId: "1", userId: "7", title: "A", kind: "call" });
+  const late = mockRes();
+  n.subscribe(late, "7", id1 - 1);
+  assert.equal(payloads(late)[0].kind, "call");
 });
 
 test("replay из буфера: события с id > lastEventId и тем же userId", () => {

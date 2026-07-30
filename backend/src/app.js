@@ -2,7 +2,7 @@ import express from "express";
 import cors from "cors";
 import {
   getSetting, setSetting, getListSetting, queueList, recentResults, recentErrors,
-  getShiftsMonth, replaceShiftsMonth, assignedForUserSince,
+  getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logErrorThrottled,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
 
@@ -59,6 +59,31 @@ function normalizeShifts(v, month) {
   return out;
 }
 
+// Метки вебхука. Кривая метка не должна стоить заявки (спека §4): любая метка,
+// которую мы не узнали, отбрасывается — заявка идёт дальше без неё. Оба случая
+// пишем в errors, чтобы опечатка в правиле диспетчера была видна в «Проблемах».
+// Незнакомый kind нельзя подменять на "chat": непустой kind = кнопочный повод, и в
+// дефолтном режиме not_ok_all движок отбросил бы такой вебхук молча — опечатка в
+// правиле «Не ОК» (или будущее значение вроде "voice") стоила бы заявки. Пустой kind
+// безопасен в обоих режимах: в tg_button вебхук без kind тоже принимается, теряется
+// только значок типа в тосте.
+const CHANNEL_RE = /^[a-z0-9_-]{1,16}$/;
+function normalizeLabels(db, body, ts) {
+  const rawChannel = String(body.channel ?? "").trim();
+  const rawKind = String(body.kind ?? "").trim();
+  let channel = "";
+  if (rawChannel) {
+    if (CHANNEL_RE.test(rawChannel)) channel = rawChannel;
+    else logErrorThrottled(db, "webhook", `невалидная метка channel: ${rawChannel.slice(0, 40)}`, ts);
+  }
+  let kind = "";
+  if (rawKind) {
+    if (rawKind === "chat" || rawKind === "call") kind = rawKind;
+    else logErrorThrottled(db, "webhook", `неизвестная метка kind: ${rawKind.slice(0, 40)}`, ts);
+  }
+  return { channel, kind };
+}
+
 export function createApp({ db, engine, hde, secret, notifySecret, notifier, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
   const app = express();
 
@@ -104,7 +129,7 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
     const ticketId = String(b.ticket_id || b.ticketId || b.id || req.query.ticket_id || "").trim();
     if (!ticketId) return res.status(400).json({ error: "ticket_id required" });
     if (!/^\d{1,20}$/.test(ticketId)) return res.status(400).json({ error: "invalid ticket_id" }); // id тикета HDE — число; шальные строки не пускаем в БД/URL
-    engine.submit(ticketId);
+    engine.submit(ticketId, normalizeLabels(db, b, now()));
     res.json({ now: now(), ok: true });
   });
 
@@ -133,7 +158,9 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
     const bufferStale = lastEventId > notifier.currentId();
     if (!lastEventId || bufferStale) {
       for (const r of assignedForUserSince(db, userId, now() - NOTIFY_CATCHUP_SEC)) {
-        res.write(`data: ${JSON.stringify({ ticketId: r.ticket_id, userId, title: "", ts: r.ts })}\n\n`);
+        // kind — из журнала (уже был на момент назначения), title тут не восстанавливаем
+        // (второй getTicket ради дозвона нарушил бы инвариант «0 вызовов HDE»).
+        res.write(`data: ${JSON.stringify({ ticketId: r.ticket_id, userId, title: "", kind: r.kind || "", ts: r.ts })}\n\n`);
       }
     }
     const unsubscribe = notifier.subscribe(res, userId, lastEventId);
@@ -157,6 +184,10 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
       fair_cooldown_sec: Number(getSetting(db, "fair_cooldown_sec", "120")),
       fair_window_sec: Number(getSetting(db, "fair_window_sec", "0")),
       department_ids: getListSetting(db, "department_ids"),
+      trigger_mode: getSetting(db, "trigger_mode", "not_ok_all"),
+      call_cooldown_sec: Number(getSetting(db, "call_cooldown_sec", "600")),
+      channel_tg_only: getListSetting(db, "channel_tg_only"),
+      channel_other_only: getListSetting(db, "channel_other_only"),
     };
   }
 
@@ -198,6 +229,7 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
         lastOkTs: hdeSnap.lastOkTs,
         oldestQueuedTs: queue.length ? queue[0].enqueued_ts : null,
         queueIntervalMs: engine.queueIntervalMs(),
+        droppedButtonHooks: engine.droppedButtonHooks(),
       },
       queue,
       journal,
@@ -261,10 +293,14 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
       && algorithm !== "round_robin" && algorithm !== "least_loaded" && algorithm !== "fair_daily") {
       return res.status(400).json({ error: "invalid algorithm" });
     }
+    const { trigger_mode: triggerMode } = req.body || {};
+    if (triggerMode !== undefined && triggerMode !== "not_ok_all" && triggerMode !== "tg_button") {
+      return res.status(400).json({ error: "invalid trigger_mode" });
+    }
     // Валидируем ВСЁ до первой записи: частичная запись при мусоре в одном из
     // ключей оставила бы настройки в неожиданном состоянии.
     const lists = {};
-    for (const key of ["exclude_users", "pilot_users", "department_ids"]) {
+    for (const key of ["exclude_users", "pilot_users", "department_ids", "channel_tg_only", "channel_other_only"]) {
       if (req.body && req.body[key] !== undefined) {
         const norm = normalizeUserList(req.body[key]);
         // Пустой пул департаментов запрещён: молча остановил бы распределение.
@@ -281,14 +317,15 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
       if (!Number.isInteger(n) || n < 0 || n > 999) return res.status(400).json({ error: "invalid max_in_work" });
       maxInWork = n;
     }
-    // Настройки Варианта 3: целые в своих диапазонах, 0 = выкл. Прокси HDE шлёт строки.
-    // Валидируем до первой записи (как остальные ключи).
-    const fair = {};
-    for (const [key, max] of [["fair_max_in_work", 1000], ["fair_cooldown_sec", 86400], ["fair_window_sec", 604800]]) {
+    // Целочисленные настройки с диапазоном: 0 = выкл. Прокси HDE шлёт строки.
+    // Валидируем до первой записи (как остальные ключи). Имя нейтральное, а не
+    // fair: call_cooldown_sec к Варианту 3 отношения не имеет — это пауза звонков.
+    const numeric = {};
+    for (const [key, max] of [["fair_max_in_work", 1000], ["fair_cooldown_sec", 86400], ["fair_window_sec", 604800], ["call_cooldown_sec", 86400]]) {
       if (req.body && req.body[key] !== undefined) {
         const n = Number(req.body[key]);
         if (!Number.isInteger(n) || n < 0 || n > max) return res.status(400).json({ error: `invalid ${key}` });
-        fair[key] = n;
+        numeric[key] = n;
       }
     }
     if (algorithm !== undefined) setSetting(db, "algorithm", algorithm);
@@ -300,7 +337,8 @@ export function createApp({ db, engine, hde, secret, notifySecret, notifier, hde
     }
     for (const [key, value] of Object.entries(lists)) setSetting(db, key, JSON.stringify(value));
     if (maxInWork !== undefined) setSetting(db, "max_in_work", String(maxInWork));
-    for (const [key, value] of Object.entries(fair)) setSetting(db, key, String(value));
+    for (const [key, value] of Object.entries(numeric)) setSetting(db, key, String(value));
+    if (triggerMode !== undefined) setSetting(db, "trigger_mode", triggerMode);
     res.json({ now: now(), ok: true, settings: settingsPayload() });
   });
 
