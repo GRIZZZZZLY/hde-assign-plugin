@@ -2,7 +2,7 @@ import {
   getSetting, setSetting, addTask, pendingTasks, finishTask, touchOperator, lastAssignedMap,
   logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, pruneOld,
   assignedCountsSince, assignedSince, getShiftsForDates, usersWithShiftsInMonth, operatorIds,
-  getListSetting, operatorsList, lastCallMap, callCountsSince,
+  getListSetting, operatorsList, lastCallMap, callCountsSince, logErrorThrottled,
 } from "./db.js";
 import { pickRoundRobin, pickLeastLoaded, pickFairDaily, filterByChannel, filterCallCooldown } from "./picker.js";
 import { onShiftAt, mskDateStr, mskMonthStr, prevMonthStartStr, MSK_OFFSET_SEC } from "./schedule.js";
@@ -146,7 +146,10 @@ export function createEngine({
     const both = [...tgOnly].filter((id) => otherOnly.has(id));
     for (const id of both) {
       tgOnly.delete(id); otherOnly.delete(id);
-      logError(db, "settings", `сотрудник ${id} в обоих списках каналов — считаем «все каналы»`, now());
+      // Троттл: channelPolicy() пересчитывается на КАЖДЫЙ тикет, а противоречие в
+      // списках живёт до правки админом — без окна одна опечатка вытеснила бы из
+      // «Проблем» (recentErrors, 10 строк) всё остальное.
+      logErrorThrottled(db, "settings", `сотрудник ${id} в обоих списках каналов — считаем «все каналы»`, now());
     }
     return { tgOnly, otherOnly };
   }

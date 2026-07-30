@@ -2,7 +2,7 @@ import express from "express";
 import cors from "cors";
 import {
   getSetting, setSetting, getListSetting, queueList, recentResults, recentErrors,
-  getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logError,
+  getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logErrorThrottled,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
 
@@ -74,12 +74,12 @@ function normalizeLabels(db, body, ts) {
   let channel = "";
   if (rawChannel) {
     if (CHANNEL_RE.test(rawChannel)) channel = rawChannel;
-    else logError(db, "webhook", `невалидная метка channel: ${rawChannel.slice(0, 40)}`, ts);
+    else logErrorThrottled(db, "webhook", `невалидная метка channel: ${rawChannel.slice(0, 40)}`, ts);
   }
   let kind = "";
   if (rawKind) {
     if (rawKind === "chat" || rawKind === "call") kind = rawKind;
-    else logError(db, "webhook", `неизвестная метка kind: ${rawKind.slice(0, 40)}`, ts);
+    else logErrorThrottled(db, "webhook", `неизвестная метка kind: ${rawKind.slice(0, 40)}`, ts);
   }
   return { channel, kind };
 }

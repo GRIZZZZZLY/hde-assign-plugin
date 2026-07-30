@@ -279,6 +279,23 @@ export function recentErrors(db, limit = 10) {
   return db.prepare("SELECT * FROM errors ORDER BY id DESC LIMIT ?").all(limit);
 }
 
+// Для ошибок КОНФИГУРАЦИИ (кривая метка в правиле диспетчера, противоречие в списках
+// каналов): они повторяются на каждом вебхуке, весь день, одним и тем же текстом.
+// Панель показывает только recentErrors(db, 10) — без троттла одно сообщение занимает
+// все десять слотов и вытесняет оттуда всё остальное, то есть та самая диагностика,
+// ради которой запись и делается, слепнет. Дедуп по (kind, message) в окне: локальный
+// SELECT по idx_errors_ts, без таймеров и без состояния в памяти (переживает рестарт).
+// Сообщение сравниваем ПОСЛЕ обрезки до 500 — иначе длинный текст всегда «новый».
+// Для рантайм-ошибок (HDE недоступен, сбой очереди) троттл не нужен: там важен каждый случай.
+export function logErrorThrottled(db, kind, message, ts, windowSec = 3600) {
+  const msg = String(message).slice(0, 500);
+  const dup = db.prepare("SELECT 1 FROM errors WHERE kind = ? AND message = ? AND ts >= ? LIMIT 1")
+    .get(kind, msg, ts - windowSec);
+  if (dup) return false;
+  logError(db, kind, msg, ts);
+  return true;
+}
+
 // Ретенция: чистим журнал и ошибки старше окна. Локальный DELETE, HDE не трогаем.
 // Дедуп (handledRecently, окно dedupSec=600с) смотрит записи максимум за 10 мин —
 // 7 дней >> 10 мин, поэтому чистка никогда не удаляет записи, релевантные дедупу.

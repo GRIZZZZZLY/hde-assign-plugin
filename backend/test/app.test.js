@@ -560,6 +560,21 @@ test("незнакомый kind не превращает повод «Не ОК
   assert.deepEqual(calls.map((c) => c[1].kind), ["", ""]);
 });
 
+// Реалистичный триггер: правило шлёт "channel":"Telegram" с большой буквы — метка
+// не проходит CHANNEL_RE на КАЖДОМ сообщении клиента. Без троттла одно сообщение
+// заняло бы все 10 слотов recentErrors и вытеснило бы из «Проблем» всё остальное.
+test("поток вебхуков с одной и той же кривой меткой не затапливает «Проблемы»", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db, engineCapturing([]));
+  for (let i = 0; i < 5; i++) {
+    await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: String(10 + i), channel: "Telegram" }).expect(200);
+  }
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "99", kind: "voice" }).expect(200);
+  const msgs = recentErrors(db, 10).map((er) => er.message);
+  assert.equal(msgs.filter((m) => m.includes("Telegram")).length, 1); // повтор задросселирован
+  assert.equal(msgs.filter((m) => m.includes("voice")).length, 1);    // другая ошибка видна
+});
+
 test("границы CHANNEL_RE: 16 символов валидно, 17 — нет, верхний регистр — нет", async () => {
   const db = openDb(":memory:");
   const calls = [];

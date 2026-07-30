@@ -6,7 +6,7 @@ import { join } from "node:path";
 import {
   openDb, getSetting, setSetting, addTask, pendingTasks, finishTask,
   touchOperator, lastAssignedMap, logResult, recentResults, handledRecently, assignedCountsSince, assignedSince, assignedForUserSince,
-  queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, recentErrors,
+  queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, logErrorThrottled, recentErrors,
   getListSetting, seedListSetting, pruneOld, getShiftsForDates, usersWithShiftsInMonth, getShiftsMonth, replaceShiftsMonth, operatorIds,
   operatorsList, migrateLabels, lastCallMap,
 } from "../src/db.js";
@@ -99,6 +99,34 @@ test("errors: журнал последних ошибок", () => {
   const db = openDb(":memory:");
   logError(db, "hde", "HTTP 500", 100);
   assert.equal(recentErrors(db, 5)[0].message, "HTTP 500");
+});
+
+// Конфиг-ошибки (кривая метка в правиле, противоречие в списках каналов) повторяются
+// на КАЖДОМ вебхуке: без троттла одно сообщение занимает все 10 слотов recentErrors
+// и вытесняет из «Проблем» всё остальное.
+test("logErrorThrottled: одинаковое сообщение в окне пишется один раз", () => {
+  const db = openDb(":memory:");
+  assert.equal(logErrorThrottled(db, "webhook", "невалидная метка channel: Telegram", 1000, 3600), true);
+  assert.equal(logErrorThrottled(db, "webhook", "невалидная метка channel: Telegram", 1001, 3600), false);
+  assert.equal(logErrorThrottled(db, "webhook", "невалидная метка channel: Telegram", 4599, 3600), false);
+  assert.equal(recentErrors(db, 10).length, 1);
+});
+
+test("logErrorThrottled: другое сообщение, другой kind и выход из окна пишутся", () => {
+  const db = openDb(":memory:");
+  logErrorThrottled(db, "webhook", "метка A", 1000, 3600);
+  logErrorThrottled(db, "webhook", "метка B", 1001, 3600);        // другое сообщение
+  logErrorThrottled(db, "settings", "метка A", 1002, 3600);       // другой kind
+  logErrorThrottled(db, "webhook", "метка A", 1000 + 3601, 3600); // окно истекло
+  assert.equal(recentErrors(db, 10).length, 4);
+});
+
+test("logErrorThrottled: длинное сообщение сравнивается после обрезки до 500", () => {
+  const long = "x".repeat(600);
+  const db = openDb(":memory:");
+  assert.equal(logErrorThrottled(db, "webhook", long, 1000, 3600), true);
+  assert.equal(logErrorThrottled(db, "webhook", long, 1001, 3600), false); // не «новое» из-за среза
+  assert.equal(recentErrors(db, 10).length, 1);
 });
 
 test("listSetting: посев из csv только при отсутствии ключа", () => {
