@@ -309,6 +309,18 @@
           <span class="asg-dim" style="font-size:12px;">0 — календарный день</span>
         </div>
       </div>
+      <div class="asg-inline asg-limit-row" id="asg-trigger-row">
+        <label class="asg-flabel">Повод для раздачи</label>
+        <div class="asg-seg" id="asg-trigger-seg" role="radiogroup" aria-label="Повод для раздачи">
+          <button type="button" role="radio" data-mode="not_ok_all"><span class="asg-seg-t">Не ОК</span><span class="asg-seg-sub">все каналы</span></button>
+          <button type="button" role="radio" data-mode="tg_button"><span class="asg-seg-t">Telegram по кнопке</span><span class="asg-seg-sub">прочие — по Не ОК</span></button>
+        </div>
+      </div>
+      <div class="asg-inline asg-limit-row" id="asg-callcd-row">
+        <label class="asg-flabel" for="asg-callcd">Пауза между звонками, сек</label>
+        <input type="number" id="asg-callcd" min="0" max="86400">
+        <span class="asg-dim" style="font-size:12px;">0 — выкл</span>
+      </div>
       <label class="asg-switch asg-main-toggle" id="asg-main-toggle">
         <input type="checkbox" id="asg-enabled">
         <span class="asg-slider asg-slider-lg"></span>
@@ -325,6 +337,15 @@
           <button type="button" class="asg-btn" id="asg-stop-no">Отмена</button>
         </div>
       </div>
+    </section>
+
+    <section class="asg-card" id="asg-chan-card">
+      <div class="asg-card-title">Каналы сотрудников</div>
+      <div class="asg-dim" style="font-size:12px;margin-bottom:10px;">
+        Кто не настроен — получает заявки всех каналов. Полный список сотрудников появится
+        после «Обновить из HDE» в блоке «Раздача сегодня».
+      </div>
+      <table class="asg-sum"><tbody id="asg-chan-body"></tbody></table>
     </section>
 
     <section class="asg-card asg-rcard">
@@ -570,6 +591,55 @@
     $("asg-limit-row").style.display = fair ? "none" : "";
   }
 
+  // Каналы сотрудников: три состояния по кругу. Списки — из настроек, строки —
+  // настроенные сотрудники ∪ последний снимок распределения ∪ справочник HDE,
+  // если он уже загружен (кнопкой «Обновить из HDE»). Своих вызовов HDE нет.
+  var CHAN = { tg: [], other: [] };
+  var CHAN_NEXT = { all: "tg", tg: "other", other: "all" };
+  var CHAN_LABEL = { all: "все каналы", tg: "только Telegram", other: "только прочие" };
+
+  function chanStateOf(id) {
+    if (CHAN.tg.some(function (u) { return String(u.id) === String(id); })) return "tg";
+    if (CHAN.other.some(function (u) { return String(u.id) === String(id); })) return "other";
+    return "all";
+  }
+
+  function renderChannels() {
+    var body = $("asg-chan-body");
+    if (!body) return;
+    var ids = {};
+    CHAN.tg.concat(CHAN.other).forEach(function (u) { ids[String(u.id)] = u.name || ""; });
+    LASTDIST.forEach(function (d) { if (ids[String(d.id)] === undefined) ids[String(d.id)] = d.name || ""; });
+    Object.keys(HDENAMES).forEach(function (id) { if (ids[id] === undefined) ids[id] = HDENAMES[id]; });
+    body.innerHTML = "";
+    Object.keys(ids).sort(function (a, b) { return (ids[a] || a).localeCompare(ids[b] || b); }).forEach(function (id) {
+      var st = chanStateOf(id);
+      var tr = document.createElement("tr");
+      var td1 = document.createElement("td");
+      td1.innerHTML = esc(ids[id] || HDENAMES[id] || ("id " + id));
+      var td2 = document.createElement("td");
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "asg-btn asg-btn-sm";
+      btn.textContent = CHAN_LABEL[st];
+      btn.addEventListener("click", function () { setChannel(id, ids[id] || "", CHAN_NEXT[st]); });
+      td2.appendChild(btn);
+      tr.appendChild(td1); tr.appendChild(td2);
+      body.appendChild(tr);
+    });
+  }
+
+  function setChannel(id, name, next) {
+    var tg = CHAN.tg.filter(function (u) { return String(u.id) !== String(id); });
+    var other = CHAN.other.filter(function (u) { return String(u.id) !== String(id); });
+    if (next === "tg") tg.push({ id: String(id), name: name });
+    if (next === "other") other.push({ id: String(id), name: name });
+    saveSettings(
+      { channel_tg_only: JSON.stringify(tg), channel_other_only: JSON.stringify(other) },
+      "Канал сотрудника: " + CHAN_LABEL[next], []
+    );
+  }
+
   // Снимки из HDE — ТОЛЬКО по явному клику (фонового опроса нет, инвариант проекта).
   // LOADCOUNTS: /panel/load → {userId: n}, null — снимка ещё не было.
   // HDENAMES: /panel/staff → {userId: имя} — подстраховка для строк distribution без имени.
@@ -771,6 +841,18 @@
     $("asg-fair-cooldown").value = st.settings.fair_cooldown_sec;
     $("asg-fair-window").value = st.settings.fair_window_sec;
     updateAlgSections(st.settings.algorithm);
+    var trigEls = $("asg-trigger-seg").querySelectorAll("button");
+    for (var t = 0; t < trigEls.length; t++) {
+      var trigOn = trigEls[t].getAttribute("data-mode") === st.settings.trigger_mode;
+      trigEls[t].className = trigOn ? "active" : "";
+      trigEls[t].setAttribute("aria-checked", trigOn ? "true" : "false");
+      trigEls[t].tabIndex = trigOn ? 0 : -1;
+    }
+    $("asg-callcd").value = st.settings.call_cooldown_sec;
+    $("asg-callcd-row").style.display = st.settings.trigger_mode === "tg_button" ? "" : "none";
+    CHAN.tg = st.settings.channel_tg_only || [];
+    CHAN.other = st.settings.channel_other_only || [];
+    renderChannels();
     LASTDIST = st.distribution || [];
     renderSummary(LASTDIST);
 
@@ -778,6 +860,15 @@
     if (p.failed.length) parts.push("<b>Отказы:</b> " + p.failed.map(function (f) { return "#" + esc(f.ticket_id) + " — " + esc(f.reason); }).join("; "));
     if (p.lastError) parts.push("<b>Последняя ошибка HDE:</b> " + esc(p.lastError.message) + " (" + fmt(p.lastError.ts) + ")");
     if (p.cooldownUntil * 1000 > Date.now()) parts.push("<b>Cooldown после 429 до:</b> " + fmt(p.cooldownUntil));
+    if (p.droppedButtonHooks) parts.push("<b>Отброшено кнопочных сигналов:</b> " + esc(p.droppedButtonHooks)
+      + " — повод «Не ОК», а бот, похоже, уже переключён на кнопки");
+    // Кривые метки в правилах и противоречия в настройках каналов пишутся в errors;
+    // без этой строки они оставались бы невидимыми — /panel/state их отдаёт давно,
+    // но панель их не показывала.
+    var cfgErrors = (p.recentErrors || []).filter(function (er) { return er.kind === "webhook" || er.kind === "settings"; });
+    if (cfgErrors.length) parts.push("<b>Настройки и метки:</b> " + cfgErrors.map(function (er) {
+      return esc(er.message) + " (" + fmt(er.ts) + ")";
+    }).join("; "));
     var probBox = $("asg-problems");
     probBox.innerHTML = parts.length
       ? '<div class="asg-card-title" style="color:var(--asg-danger-deep);">Проблемы</div>' + parts.join("<br>")
@@ -956,6 +1047,23 @@
     if (inFlight) return;
     saveSettings({ fair_window_sec: el.value },
       "Окно В3: " + (String(el.value) === "0" ? "день" : el.value + "с"), [el],
+      function () {
+        el.classList.add("asg-flash-ok");
+        setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
+      });
+  });
+  $("asg-trigger-seg").addEventListener("click", function (ev) {
+    var btn = ev.target.closest ? ev.target.closest("button[data-mode]") : null;
+    if (!btn || inFlight) return;
+    var mode = btn.getAttribute("data-mode");
+    saveSettings({ trigger_mode: mode },
+      mode === "tg_button" ? "Повод: Telegram по кнопке" : "Повод: все каналы по «Не ОК»", [btn]);
+  });
+  $("asg-callcd").addEventListener("change", function () {
+    var el = $("asg-callcd");
+    if (inFlight) return;
+    saveSettings({ call_cooldown_sec: el.value },
+      "Пауза между звонками: " + (String(el.value) === "0" ? "выкл" : el.value + "с"), [el],
       function () {
         el.classList.add("asg-flash-ok");
         setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
