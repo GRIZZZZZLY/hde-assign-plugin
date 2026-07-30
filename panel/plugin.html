@@ -61,14 +61,25 @@
   .asg-tab.active { color: var(--asg-accent-deep); border-bottom-color: var(--asg-accent); cursor: default; }
   .asg-tab:focus-visible { outline: 2px solid var(--asg-accent); outline-offset: -2px; }
 
-  /* ——— Основная сетка (прижата влево, адаптивная) ——— */
+  /* ——— Основная сетка: три колонки «режим · раздача · журнал», прижата влево ——— */
   .asg-main { padding: 16px 20px 40px; }
-  .asg-grid { display: grid; grid-template-columns: minmax(300px, 360px) minmax(0, 1fr); gap: 16px; align-items: start; }
+  .asg-grid {
+    display: grid;
+    grid-template-columns: minmax(280px, 320px) minmax(340px, 400px) minmax(520px, 880px);
+    justify-content: start;   /* НЕ центрировать: колонки прижаты к левому краю */
+    gap: 16px; align-items: start;
+  }
   .asg-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-  /* широкие экраны: ограничиваем ширину контента, но НЕ центрируем (от левой стороны) */
-  @media (min-width: 1700px) { .asg-grid { grid-template-columns: 380px minmax(0, 1200px); } }
-  /* планшет/узкое окно: одна колонка, левый блок сверху */
-  @media (max-width: 1024px) { .asg-grid { grid-template-columns: 1fr; } }
+  /* Проблемы и очередь — полосой во всю ширину над колонками: алярм не должен
+     зависеть от ширины третьей колонки. Скрытые (display:none) строку не занимают. */
+  .asg-band { grid-column: 1 / -1; }
+  /* ≤1320: журнал уезжает под первые две колонки — в остатке ширины его таблица
+     не влезает и дала бы горизонтальный скролл */
+  @media (max-width: 1320px) {
+    .asg-grid { grid-template-columns: minmax(280px, 320px) minmax(0, 1fr); }
+    .asg-col-journal { grid-column: 1 / -1; }
+  }
+  @media (max-width: 780px) { .asg-grid { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 640px) { .asg-main { padding: 12px 12px 28px; } .asg-topbar-inner { padding: 12px 14px 10px; } }
 
   /* ——— Карточки ——— */
@@ -87,13 +98,15 @@
     min-height: 32px; padding: 6px 10px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-radius-sm);
     font: inherit; font-size: 13px; color: var(--asg-text); background: var(--asg-card); transition: border-color var(--asg-dur), box-shadow var(--asg-dur);
   }
-  #asg-root input:focus { border-color: var(--asg-accent); outline: none; box-shadow: 0 0 0 3px rgba(0,165,181,.15); }
+  #asg-root input:focus, #asg-root select:focus { border-color: var(--asg-accent); outline: none; box-shadow: 0 0 0 3px rgba(0,165,181,.15); }
   #asg-limit { width: 76px; }
   .asg-limit-row { margin-top: 16px; }
+  /* Скрыто визуально, доступно скринридеру (смысл цветной точки, полные заголовки колонок) */
+  .asg-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
-  /* ——— Сегмент-контрол ——— */
-  .asg-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: #eef1f3; border-radius: var(--asg-radius-sm); }
-  .asg-seg button { min-height: 44px; padding: 7px 10px; border: none; border-radius: 6px; background: transparent; color: var(--asg-muted); font: inherit; text-align: center; cursor: pointer; transition: background var(--asg-dur), color var(--asg-dur), box-shadow var(--asg-dur); }
+  /* ——— Сегмент-контрол (вертикальный: колонка узкая, подписи вариантов не режем) ——— */
+  .asg-seg { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 4px; background: #eef1f3; border-radius: var(--asg-radius-sm); }
+  .asg-seg button { display: block; width: 100%; min-height: 44px; padding: 7px 12px; border: none; border-radius: 6px; background: transparent; color: var(--asg-muted); font: inherit; text-align: left; cursor: pointer; transition: background var(--asg-dur), color var(--asg-dur), box-shadow var(--asg-dur); }
   .asg-seg-t { display: block; font-size: 13px; font-weight: 600; }
   .asg-seg-sub { display: block; font-size: 11px; margin-top: 1px; color: #8a959b; }
   .asg-seg button.active { background: var(--asg-accent); color: #fff; box-shadow: 0 1px 3px rgba(0,120,132,.35); cursor: default; }
@@ -112,13 +125,8 @@
 
   /* ——— Главный тумблер (акцентный бокс) ——— */
   .asg-main-toggle { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 14px; border-radius: var(--asg-radius-sm); background: #f4f6f8; border: 1px solid var(--asg-border); transition: background var(--asg-dur), border-color var(--asg-dur); }
-  /* Компактный режим распределения: блок ужат, чтобы «Раздача сегодня» была выше сгиба */
-  .asg-mode { padding: 14px 16px; }
-  .asg-mode .asg-card-title { margin-bottom: 10px; }
-  .asg-mode .asg-seg button { min-height: 34px; padding: 4px 8px; }
-  .asg-mode .asg-seg-sub { font-size: 10px; }
-  .asg-mode .asg-limit-row { margin-top: 10px; }
-  .asg-mode .asg-main-toggle { margin-top: 10px; padding: 8px 12px; }
+  /* Компактных переопределений .asg-mode больше нет: «Раздача сегодня» переехала в
+     свою колонку, ужимать режим ради сгиба не нужно — вернулись полные 44px у кнопок. */
   .asg-main-toggle.asg-on { background: var(--asg-accent-tint); border-color: rgba(0,165,181,.35); }
   .asg-main-txt { min-width: 0; }
   .asg-main-title { display: block; font-size: 14px; font-weight: 650; }
@@ -139,19 +147,41 @@
   .asg-btn-danger:hover { background: #a93226; border-color: #a93226; }
   .asg-btn-sm { min-height: 32px; padding: 6px 12px; font-size: 12px; }
 
-  /* ——— Раздача сегодня (сводка) ——— */
-  .asg-rcard { padding: 20px 0 8px; overflow: hidden; }
-  .asg-rhead { padding: 0 20px; }
+  /* ——— Раздача сегодня (сводка + канал сотрудника) ——— */
+  .asg-rcard { padding: 18px 0 8px; overflow: hidden; }
+  .asg-rhead { padding: 0 16px; }
   .asg-rhint { font-weight: 400; font-size: 12px; }
-  .asg-sum-scroll { max-height: min(420px, 46vh); overflow: auto; border-top: 1px solid var(--asg-row-line); }
-  table.asg-sum { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .asg-sum th { text-align: left; color: #7a8496; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .03em; padding: 6px 10px 4px; position: sticky; top: 0; background: #fff; }
-  .asg-sum td { padding: 5px 10px; border-top: 1px solid var(--asg-row-line); }
+  .asg-rhead .asg-btn { white-space: nowrap; } /* «Обновить из HDE» ломалось на две строки */
+  .asg-sum-note { margin: 6px 0 10px; font-size: 12px; line-height: 1.45; }
+  .asg-sum-scroll { max-height: min(620px, 74vh); overflow: auto; border-top: 1px solid var(--asg-row-line); }
+  /* max-width: в двух- и одноколоночной раскладке карточка широкая, и без потолка
+     колонки таблицы разъезжались — имя у левого края, цифры где-то справа */
+  table.asg-sum { width: 100%; max-width: 560px; border-collapse: collapse; font-size: 13px; }
+  .asg-sum th { text-align: left; color: #7a8496; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .03em; padding: 6px 8px 4px; position: sticky; top: 0; background: #fff; white-space: nowrap; }
+  .asg-sum td { padding: 4px 8px; border-top: 1px solid var(--asg-row-line); }
   .asg-sum .asg-sum-n { font-weight: 700; font-size: 15px; }
+  .asg-sum .asg-sum-num { text-align: right; }
+  /* имя не должно выдавливать колонку канала: переносим по словам, а не режем —
+     обрезка съедала пометку «по online» до «no onli…» */
+  .asg-sum-name { line-height: 1.3; }
   .asg-sum .asg-sum-dim td { color: #8a93a3; }
+  /* Точка = статус сотрудника в HDE. Серая — статус ещё не загружен (панель не
+     опрашивает HDE фоном, статусы приезжают по кнопке «Обновить из HDE»). */
   .asg-sum-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; }
-  .asg-sum-dot.asg-on { background: #16a34a; }
+  .asg-sum-dot.asg-st-online { background: #16a34a; }
+  .asg-sum-dot.asg-st-hold   { background: var(--asg-warn); }
+  .asg-sum-dot.asg-st-off    { background: var(--asg-danger); }
+  .asg-sum-more { padding: 10px 20px 2px; }
+  /* раскрытая секция «вне смены» не должна читаться продолжением основного списка */
+  #asg-sum-extra tr:first-child td { border-top: 2px solid var(--asg-border-strong); }
   .asg-sum-soft { color: #8a93a3; font-size: 11px; }
+  /* расхождение табеля с реальностью — заметнее обычной пометки, но не алярм */
+  .asg-sum-warn { color: var(--asg-warn-text); font-size: 11px; font-weight: 600; }
+  .asg-chan-cell { width: 1%; white-space: nowrap; }
+  #asg-root select.asg-chan { width: 134px; min-height: 30px; padding: 4px 6px; border: 1px solid var(--asg-border-strong); border-radius: 6px; background: var(--asg-card); color: var(--asg-text); font: inherit; font-size: 12px; cursor: pointer; transition: border-color var(--asg-dur), background var(--asg-dur), box-shadow var(--asg-dur); }
+  #asg-root select.asg-chan:hover { border-color: #b9c4ca; }
+  /* канал сужен (не «все») — видно строкой, не читая текст селекта */
+  #asg-root select.asg-chan.asg-chan-set { border-color: rgba(0,165,181,.5); background: var(--asg-accent-tint); color: var(--asg-accent-deep); font-weight: 600; }
 
   /* ——— Проблемы / Очередь ——— */
   .asg-problems { border: 1px solid rgba(245,108,108,.45); border-left: 3px solid var(--asg-danger); color: var(--asg-text); }
@@ -163,19 +193,21 @@
 
   /* ——— Журнал ——— */
   .asg-jcard { padding: 0; overflow: hidden; }
-  .asg-jhead { display: flex; align-items: baseline; gap: 10px; padding: 18px 20px 0; }
+  .asg-jhead { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; padding: 18px 16px 0; }
   .asg-jhead .asg-card-title { margin: 0; }
-  .asg-filters { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 20px 14px; }
+  .asg-filters { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 16px 14px; }
   .asg-filter { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 12px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-pill); background: var(--asg-card); color: var(--asg-muted); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: background var(--asg-dur), border-color var(--asg-dur), color var(--asg-dur); }
   .asg-filter:hover { border-color: #b9c4ca; }
   .asg-filter.active { background: var(--asg-accent-tint); border-color: rgba(0,165,181,.5); color: var(--asg-accent-deep); }
   .asg-filter-n { font-weight: 650; color: var(--asg-faint); }
   .asg-filter.active .asg-filter-n { color: var(--asg-accent-deep); }
   .asg-jscroll { max-height: min(620px, 74vh); overflow: auto; border-top: 1px solid var(--asg-row-line); }
-  .asg-jtable { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .asg-jtable thead th { position: sticky; top: 0; z-index: 2; background: var(--asg-thead); text-align: left; padding: 9px 16px; font-size: 11px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; color: var(--asg-muted); border-bottom: 1px solid var(--asg-border); white-space: nowrap; }
+  /* Плотность под узкую колонку: те же 6 колонок, но паддинги и кегль меньше,
+     «Вариант 3» в ячейке сокращён до «В3» (полное — в title). */
+  .asg-jtable { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .asg-jtable thead th { position: sticky; top: 0; z-index: 2; background: var(--asg-thead); text-align: left; padding: 8px 10px; font-size: 10px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--asg-muted); border-bottom: 1px solid var(--asg-border); white-space: nowrap; }
   .asg-jtable thead th:last-child { width: 100%; }
-  .asg-jtable td { padding: 9px 16px; border-bottom: 1px solid var(--asg-row-line); white-space: nowrap; }
+  .asg-jtable td { padding: 7px 10px; border-bottom: 1px solid var(--asg-row-line); white-space: nowrap; }
   .asg-jtable td:first-child, .asg-jtable td:nth-child(4) { color: var(--asg-muted); }
   .asg-jtable td:nth-child(3) { font-weight: 500; }
   .asg-jtable td:last-child { white-space: normal; color: var(--asg-muted); }
@@ -187,8 +219,8 @@
   .asg-r-queued   { background: var(--asg-warn-tint); color: var(--asg-warn-text); }
   .asg-r-failed   { background: var(--asg-danger-tint); color: var(--asg-danger-deep); }
   .asg-r-skip     { background: #eef1f3; color: #5c676d; }
-  .asg-empty { padding: 40px 20px; text-align: center; color: var(--asg-muted); border-top: 1px solid var(--asg-row-line); }
-  #asg-pager { display: none; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--asg-row-line); }
+  .asg-empty { padding: 32px 16px; text-align: center; color: var(--asg-muted); border-top: 1px solid var(--asg-row-line); }
+  #asg-pager { display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 10px 16px; border-top: 1px solid var(--asg-row-line); }
   #asg-pager .asg-dim b { color: var(--asg-text); font-weight: 600; }
 
   /* ——— Отклик, состояния, тосты ——— */
@@ -278,7 +310,16 @@
 
   <main class="asg-main">
   <div class="asg-grid">
-   <div class="asg-col asg-col-left">
+
+   <!-- Проблемы и очередь — полосой во всю ширину над колонками (.asg-band) -->
+   <section id="asg-problems" class="asg-card asg-problems asg-band" role="alert" style="display:none"></section>
+
+   <section id="asg-queue-card" class="asg-card asg-band" style="display:none">
+     <div class="asg-card-title">Очередь ожидания (<span id="asg-queue-n"></span>)</div>
+     <div id="asg-queue" class="asg-queue-chips"></div>
+   </section>
+
+   <div class="asg-col asg-col-mode">
 
     <section class="asg-card asg-mode">
       <div class="asg-card-title">Режим распределения</div>
@@ -309,9 +350,9 @@
           <span class="asg-dim" style="font-size:12px;">0 — календарный день</span>
         </div>
       </div>
-      <div class="asg-inline asg-limit-row" id="asg-trigger-row">
-        <label class="asg-flabel">Повод для раздачи</label>
-        <div class="asg-seg" id="asg-trigger-seg" role="radiogroup" aria-label="Повод для раздачи">
+      <div class="asg-field asg-limit-row" id="asg-trigger-row">
+        <span class="asg-flabel" id="asg-trigger-label">Повод для раздачи</span>
+        <div class="asg-seg" id="asg-trigger-seg" role="radiogroup" aria-labelledby="asg-trigger-label">
           <button type="button" role="radio" data-mode="not_ok_all"><span class="asg-seg-t">Не ОК</span><span class="asg-seg-sub">все каналы</span></button>
           <button type="button" role="radio" data-mode="tg_button"><span class="asg-seg-t">Telegram по кнопке</span><span class="asg-seg-sub">прочие — по Не ОК</span></button>
         </div>
@@ -339,39 +380,45 @@
       </div>
     </section>
 
-    <section class="asg-card" id="asg-chan-card">
-      <div class="asg-card-title">Каналы сотрудников</div>
-      <div class="asg-dim" style="font-size:12px;margin-bottom:10px;">
-        Кто не настроен — получает заявки всех каналов. Полный список сотрудников появится
-        после «Обновить из HDE» в блоке «Раздача сегодня».
-      </div>
-      <table class="asg-sum"><tbody id="asg-chan-body"></tbody></table>
-    </section>
+   </div><!-- /col-mode -->
+
+   <div class="asg-col asg-col-today">
 
     <section class="asg-card asg-rcard">
       <div class="asg-card-title asg-title-row asg-rhead">
         <span>Раздача сегодня <span id="asg-sum-hint" class="asg-dim asg-rhint"></span></span>
         <button type="button" class="asg-btn asg-btn-sm" id="asg-load-btn">Обновить из HDE</button>
       </div>
+      <p class="asg-rhead asg-dim asg-sum-note">
+        Показаны те, кто сегодня в смене, и те, у кого график не заполнен («по online»).
+        Канал — какие заявки получает сотрудник; по умолчанию все.
+        «Обновить из HDE» покажет статус в HDE и «в работе».
+      </p>
       <div class="asg-sum-scroll">
         <table class="asg-sum">
-          <thead><tr><th></th><th>Сотрудник</th><th>Назначено</th><th>звонков</th><th>В работе</th></tr></thead>
+          <thead><tr>
+            <th scope="col"><span class="asg-sr">Статус в HDE</span></th>
+            <th scope="col">Сотрудник</th>
+            <th scope="col" class="asg-sum-num" title="Назначено сегодня"><span aria-hidden="true">Назн.</span><span class="asg-sr">Назначено сегодня</span></th>
+            <th scope="col" class="asg-sum-num" id="asg-th-calls" title="Звонков сегодня"><span aria-hidden="true">Звон.</span><span class="asg-sr">Звонков сегодня</span></th>
+            <th scope="col" class="asg-sum-num" title="Тикетов в работе"><span aria-hidden="true">В раб.</span><span class="asg-sr">Тикетов в работе</span></th>
+            <th scope="col">Канал</th>
+          </tr></thead>
           <tbody id="asg-sum-body"></tbody>
+          <!-- Вне смены (выходной по табелю) и настроенные, но не в раздаче — во втором
+               tbody того же table: колонки гарантированно выровнены со основным списком -->
+          <tbody id="asg-sum-extra" hidden></tbody>
         </table>
+      </div>
+      <div id="asg-sum-more-row" class="asg-rhead asg-sum-more" style="display:none">
+        <button type="button" class="asg-btn asg-btn-sm" id="asg-sum-more" aria-expanded="false" aria-controls="asg-sum-extra"></button>
       </div>
       <div id="asg-sum-empty" class="asg-empty" style="display:none">Нет данных — участники появятся после заполнения графика или первого назначения.</div>
     </section>
 
-   </div><!-- /col-left -->
+   </div><!-- /col-today -->
 
-   <div class="asg-col asg-col-right">
-
-    <section id="asg-problems" class="asg-card asg-problems" role="alert" style="display:none"></section>
-
-    <section id="asg-queue-card" class="asg-card" style="display:none">
-      <div class="asg-card-title">Очередь ожидания (<span id="asg-queue-n"></span>)</div>
-      <div id="asg-queue" class="asg-queue-chips"></div>
-    </section>
+   <div class="asg-col asg-col-journal">
 
     <section class="asg-card asg-jcard">
       <div class="asg-jhead">
@@ -382,7 +429,8 @@
       <div id="asg-journal" class="asg-jscroll">
         <table class="asg-jtable">
           <thead><tr>
-            <th>Время</th><th>Тикет</th><th>Кому</th><th>Алгоритм</th><th>Результат</th><th>Причина</th>
+            <th scope="col">Время</th><th scope="col">Тикет</th><th scope="col">Кому</th>
+            <th scope="col">Алг.</th><th scope="col">Результат</th><th scope="col">Причина</th>
           </tr></thead>
           <tbody></tbody>
         </table>
@@ -391,7 +439,7 @@
       <div id="asg-pager" role="navigation" aria-label="Пагинация журнала"></div>
     </section>
 
-   </div><!-- /col-right -->
+   </div><!-- /col-journal -->
   </div><!-- /grid -->
   </main>
   </div><!-- /asg-tab-dist -->
@@ -584,6 +632,8 @@
     skipped_has_owner: "asg-r-skip", skipped_duplicate: "asg-r-skip",
   };
   var ALG_RU = { round_robin: "Вариант 1", least_loaded: "Вариант 2", fair_daily: "Вариант 3" };
+  // Журнал сузился до одной колонки из трёх — в ячейке короткая метка, полная в title.
+  var ALG_SHORT = { round_robin: "В1", least_loaded: "В2", fair_daily: "В3" };
 
   function updateAlgSections(alg) {
     var fair = alg === "fair_daily";
@@ -591,12 +641,13 @@
     $("asg-limit-row").style.display = fair ? "none" : "";
   }
 
-  // Каналы сотрудников: три состояния по кругу. Списки — из настроек, строки —
-  // настроенные сотрудники ∪ последний снимок распределения ∪ справочник HDE,
-  // если он уже загружен (кнопкой «Обновить из HDE»). Своих вызовов HDE нет.
+  // Канал сотрудника: три состояния, правятся селектом прямо в строке «Раздача сегодня»
+  // (отдельной карточки «Каналы сотрудников» больше нет). Списки — из настроек;
+  // своих вызовов HDE у этого блока нет.
   var CHAN = { tg: [], other: [] };
-  var CHAN_NEXT = { all: "tg", tg: "other", other: "all" };
   var CHAN_LABEL = { all: "все каналы", tg: "только Telegram", other: "только прочие" };
+  var CHAN_ORDER = ["all", "tg", "other"];
+  var CHAN_FOCUS = null; // чей селект держал фокус: saveSettings→load() перерисует таблицу
 
   function chanStateOf(id) {
     if (CHAN.tg.some(function (u) { return String(u.id) === String(id); })) return "tg";
@@ -604,39 +655,34 @@
     return "all";
   }
 
-  function renderChannels() {
-    var body = $("asg-chan-body");
-    if (!body) return;
-    var ids = {};
-    CHAN.tg.concat(CHAN.other).forEach(function (u) { ids[String(u.id)] = u.name || ""; });
-    LASTDIST.forEach(function (d) { if (ids[String(d.id)] === undefined) ids[String(d.id)] = d.name || ""; });
-    Object.keys(HDENAMES).forEach(function (id) { if (ids[id] === undefined) ids[id] = HDENAMES[id]; });
-    body.innerHTML = "";
-    Object.keys(ids).sort(function (a, b) { return (ids[a] || a).localeCompare(ids[b] || b); }).forEach(function (id) {
-      var st = chanStateOf(id);
-      var tr = document.createElement("tr");
-      var td1 = document.createElement("td");
-      td1.innerHTML = esc(ids[id] || HDENAMES[id] || ("id " + id));
-      var td2 = document.createElement("td");
-      var btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "asg-btn asg-btn-sm";
-      btn.textContent = CHAN_LABEL[st];
-      btn.addEventListener("click", function () { setChannel(id, ids[id] || "", CHAN_NEXT[st]); });
-      td2.appendChild(btn);
-      tr.appendChild(td1); tr.appendChild(td2);
-      body.appendChild(tr);
+  function chanSelect(id, name) {
+    var st = chanStateOf(id);
+    var sel = document.createElement("select");
+    sel.className = "asg-chan" + (st === "all" ? "" : " asg-chan-set");
+    sel.id = "asg-chan-" + id;
+    sel.setAttribute("aria-label", "Канал сотрудника " + (name || ("id " + id)));
+    CHAN_ORDER.forEach(function (v) {
+      var o = document.createElement("option");
+      o.value = v;
+      o.textContent = CHAN_LABEL[v];
+      if (v === st) o.selected = true;
+      sel.appendChild(o);
     });
+    sel.addEventListener("change", function () {
+      CHAN_FOCUS = String(id); // без этого перерисовка выбрасывает фокус в никуда
+      setChannel(id, name || "", sel.value, sel);
+    });
+    return sel;
   }
 
-  function setChannel(id, name, next) {
+  function setChannel(id, name, next, el) {
     var tg = CHAN.tg.filter(function (u) { return String(u.id) !== String(id); });
     var other = CHAN.other.filter(function (u) { return String(u.id) !== String(id); });
     if (next === "tg") tg.push({ id: String(id), name: name });
     if (next === "other") other.push({ id: String(id), name: name });
     saveSettings(
       { channel_tg_only: JSON.stringify(tg), channel_other_only: JSON.stringify(other) },
-      "Канал сотрудника: " + CHAN_LABEL[next], []
+      "Канал сотрудника: " + CHAN_LABEL[next], el ? [el] : []
     );
   }
 
@@ -646,39 +692,143 @@
   var LOADCOUNTS = null;
   var HDENAMES = {};
   var LASTDIST = []; // последний st.distribution — для перерисовки после «Обновить из HDE»
+  var SHOW_CALLS = false; // колонка «звонков» — только при поводе «Telegram по кнопке»
+  // Статус сотрудника в HDE (online | on-hold | offline) из /panel/staff — тот же снимок
+  // по кнопке «Обновить из HDE», что имена и нагрузка: своих вызовов HDE панель не делает.
+  // Пусто до первого клика — точка серая, смысл в title.
+  var STATUS = {};
+  var STATUS_RU = { online: "в сети", "on-hold": "в ожидании", offline: "не в сети" };
+  var STATUS_CLS = { online: "asg-st-online", "on-hold": "asg-st-hold", offline: "asg-st-off" };
+  var SUM_MORE_OPEN = false; // раскрыта ли секция «вне смены»
 
   // Сводка «Раздача сегодня»: distribution с бекенда (Task 1) — participants по графику смен
-  // + fallback по online, для каждого assignedToday за окно (см. CLAUDE.md fair_daily). В смене —
-  // сверху; внутри групп — по назначено убыв. (перекос раздачи виден сразу).
+  // + fallback по online, для каждого assignedToday за окно (см. CLAUDE.md fair_daily).
+  // В основном списке — только те, кто раздачу сегодня реально получает: в смене (`on_shift`)
+  // и без графика в месяце (`no_schedule`, «по online»). Выходной по табелю (`off_shift`) и
+  // настроенные, но не в раздаче, уходят в свёрнутую секцию: список должен отвечать на вопрос
+  // «кто работает сейчас», но канал у них надо оставить правимым (иначе настройка уволенного
+  // становится невидимой и неснимаемой). Внутри групп — по назначено убыв. (перекос виден сразу).
   function renderSummary(distribution) {
     var body = $("asg-sum-body");
+    var extraBody = $("asg-sum-extra");
     var empty = $("asg-sum-empty");
     if (!body) return;
     var items = (distribution || []).slice();
+    function rank(it) { return it.shift === "on_shift" ? 0 : it.shift === "no_schedule" ? 1 : 2; }
     items.sort(function (a, b) {
-      var ga = a.shift === "on_shift" ? 0 : 1, gb = b.shift === "on_shift" ? 0 : 1;
-      if (ga !== gb) return ga - gb;
+      if (rank(a) !== rank(b)) return rank(a) - rank(b);
       return b.assignedToday - a.assignedToday;
     });
-    body.innerHTML = "";
-    empty.style.display = items.length ? "none" : "";
-    var onCount = 0, total = 0;
-    items.forEach(function (it) {
-      if (it.shift === "on_shift") onCount++;
-      total += it.assignedToday;
-      var tr = document.createElement("tr");
-      if (it.shift !== "on_shift") tr.className = "asg-sum-dim";
-      var dot = "<span class=\"asg-sum-dot" + (it.shift === "on_shift" ? " asg-on" : "") + "\"></span>";
-      var name = esc(it.name || HDENAMES[it.id] || ("id " + it.id));
-      if (it.shift === "no_schedule") name += " <span class=\"asg-sum-soft\">по online</span>";
-      var load = LOADCOUNTS ? String(LOADCOUNTS[it.id] || 0) : "—";
-      tr.innerHTML = "<td>" + dot + "</td><td>" + name + "</td><td class=\"asg-sum-n\">" + it.assignedToday
-        + "</td><td class=\"asg-sum-n\">" + (it.callsToday || 0) + "</td><td>" + load + "</td>";
-      body.appendChild(tr);
+    // Строки вне раздачи: настроенный канал ∪ справочник HDE (если жали «Обновить из HDE»).
+    var seen = {};
+    items.forEach(function (it) { seen[String(it.id)] = 1; });
+    var extra = {};
+    CHAN.tg.concat(CHAN.other).forEach(function (u) {
+      if (!seen[String(u.id)]) extra[String(u.id)] = u.name || HDENAMES[String(u.id)] || "";
     });
-    $("asg-sum-hint").textContent = items.length
-      ? "· в смене " + onCount + " из " + items.length + " · назначено сегодня " + total
-      : "";
+    Object.keys(HDENAMES).forEach(function (id) {
+      if (!seen[id] && extra[id] === undefined) extra[id] = HDENAMES[id];
+    });
+    var extraIds = Object.keys(extra).sort(function (a, b) {
+      return (extra[a] || a).localeCompare(extra[b] || b);
+    });
+
+    // Колонка «звонков» осмысленна только в режиме кнопок TG: при поводе «Не ОК»
+    // метка kind не приезжает и колонка всегда 0 — в узкой колонке это шум.
+    var callsTh = $("asg-th-calls");
+    if (callsTh) callsTh.style.display = SHOW_CALLS ? "" : "none";
+
+    body.innerHTML = "";
+    extraBody.innerHTML = "";
+    var onCount = 0, softCount = 0, total = 0, offCount = 0;
+    items.forEach(function (it) {
+      total += it.assignedToday; // «назначено сегодня» — по всем участникам, не только видимым
+      // Выходной по табелю, но тикеты сегодня уже шли — табель расходится с реальностью
+      // (график на месяц не дозаполнен). Такую строку не скрываем: иначе список
+      // опустеет, пока раздача идёт, и расхождение останется незамеченным.
+      var anomaly = it.shift === "off_shift" && it.assignedToday > 0;
+      if (it.shift === "on_shift" || it.shift === "no_schedule" || anomaly) {
+        if (it.shift === "on_shift") onCount++; else if (it.shift === "no_schedule") softCount++;
+        body.appendChild(sumRow(it.id, it.name, it.shift, it.assignedToday, it.callsToday || 0));
+      } else {
+        offCount++;
+        extraBody.appendChild(sumRow(it.id, it.name, it.shift, it.assignedToday, it.callsToday || 0));
+      }
+    });
+    extraIds.forEach(function (id) {
+      extraBody.appendChild(sumRow(id, extra[id], "absent", null, null));
+    });
+    var hiddenN = offCount + extraIds.length;
+    empty.style.display = (onCount + softCount || hiddenN) ? "none" : "";
+    var moreRow = $("asg-sum-more-row");
+    var moreBtn = $("asg-sum-more");
+    moreRow.style.display = hiddenN ? "" : "none";
+    if (!hiddenN) SUM_MORE_OPEN = false;
+    extraBody.hidden = !SUM_MORE_OPEN;
+    moreBtn.setAttribute("aria-expanded", SUM_MORE_OPEN ? "true" : "false");
+    // В секции два разных случая — выходной по табелю и «нет в раздаче» (весь справочник
+    // HDE после «Обновить из HDE»), поэтому в подписи оба, а не одно «вне смены».
+    moreBtn.textContent = (SUM_MORE_OPEN ? "▾ Скрыть " : "▸ Ещё ") + hiddenN + ": выходной или вне раздачи";
+    var parts = [];
+    if (onCount) parts.push("в смене " + onCount);
+    if (softCount) parts.push("по online " + softCount);
+    if (onCount + softCount) parts.push("назначено сегодня " + total);
+    $("asg-sum-hint").textContent = parts.length ? "· " + parts.join(" · ") : "";
+    // Фокус после сохранения канала: перерисовка не должна выбрасывать с клавиатуры.
+    if (CHAN_FOCUS) {
+      var back = document.getElementById("asg-chan-" + CHAN_FOCUS);
+      CHAN_FOCUS = null;
+      if (back) back.focus();
+    }
+  }
+
+  // Одна строка сводки. shift: on_shift | no_schedule | off_shift | absent («нет в раздаче»,
+  // цифр по нему нет — только канал). Точка показывает статус в HDE, не смену: смену видно
+  // по составу основного списка и по пометке «выходной» в свёрнутой секции.
+  function sumRow(id, name, shift, assigned, calls) {
+    var absent = shift === "absent";
+    var nm = name || HDENAMES[String(id)] || ("id " + id);
+    var tr = document.createElement("tr");
+    if (absent || shift === "off_shift") tr.className = "asg-sum-dim";
+
+    var st = STATUS[String(id)];
+    var stRu = st ? (STATUS_RU[st] || st) : "статус не загружен — нажмите «Обновить из HDE»";
+    var tdDot = document.createElement("td");
+    tdDot.title = stRu;
+    tdDot.innerHTML = '<span class="asg-sum-dot ' + (st ? (STATUS_CLS[st] || "") : "") + '" aria-hidden="true"></span>'
+      + '<span class="asg-sr">' + esc(stRu) + "</span>";
+
+    var tdName = document.createElement("td");
+    tdName.className = "asg-sum-name";
+    tdName.title = nm;
+    tdName.textContent = nm;
+    if (shift === "no_schedule") tdName.innerHTML += ' <span class="asg-sum-soft">по online</span>';
+    if (shift === "off_shift") {
+      tdName.innerHTML += assigned > 0
+        ? ' <span class="asg-sum-warn">выходной, но раздача шла</span>'
+        : ' <span class="asg-sum-soft">выходной</span>';
+    }
+    if (absent) tdName.innerHTML += ' <span class="asg-sum-soft">нет в раздаче</span>';
+
+    var tdA = document.createElement("td");
+    tdA.className = "asg-sum-n asg-sum-num";
+    tdA.textContent = absent ? "—" : String(assigned);
+
+    var tdC = document.createElement("td");
+    tdC.className = "asg-sum-n asg-sum-num";
+    tdC.style.display = SHOW_CALLS ? "" : "none";
+    tdC.textContent = absent ? "—" : String(calls);
+
+    var tdW = document.createElement("td");
+    tdW.className = "asg-sum-num";
+    tdW.textContent = LOADCOUNTS ? String(LOADCOUNTS[id] || 0) : "—";
+
+    var tdCh = document.createElement("td");
+    tdCh.className = "asg-chan-cell";
+    tdCh.appendChild(chanSelect(id, nm));
+
+    [tdDot, tdName, tdA, tdC, tdW, tdCh].forEach(function (td) { tr.appendChild(td); });
+    return tr;
   }
 
   function setBadge(cls, text) {
@@ -693,12 +843,12 @@
     var s = $("asg-main-sub"); if (s) s.textContent = on ? "эскалированные тикеты раздаются автоматически" : "новые эскалации копятся в очереди";
   }
 
-  function fmtRel(ts) { // «5 мин назад»; полная дата — в title ячейки
+  function fmtRel(ts) { // «5 мин»; полная дата — в title ячейки (колонка узкая)
     if (!ts) return "—";
     var d = Math.max(0, Math.floor(Date.now() / 1000 - ts));
-    if (d < 60) return "только что";
-    if (d < 3600) return Math.floor(d / 60) + " мин назад";
-    if (d < 86400) return Math.floor(d / 3600) + " ч назад";
+    if (d < 60) return "сейчас";
+    if (d < 3600) return Math.floor(d / 60) + " мин";
+    if (d < 86400) return Math.floor(d / 3600) + " ч";
     return new Date(ts * 1000).toLocaleDateString();
   }
   function bar(cur, max) { // мини-прогрессбар бюджета, warn ≥80%, crit ≥95%
@@ -807,7 +957,7 @@
         '<td title="' + esc(fmt(r.ts)) + '">' + esc(fmtRel(r.ts)) + "</td>" +
         "<td>" + ticketLink(r.ticket_id) + kindBadge(r) + "</td>" +
         "<td>" + esc(r.user_name || "—") + "</td>" +
-        "<td>" + esc(ALG_RU[r.algorithm] || r.algorithm || "—") + "</td>" +
+        '<td title="' + esc(ALG_RU[r.algorithm] || r.algorithm || "") + '">' + esc(ALG_SHORT[r.algorithm] || r.algorithm || "—") + "</td>" +
         '<td><span class="asg-pill ' + cls + '">' + esc(RESULT_RU[r.result] || r.result) + "</span></td>" +
         "<td>" + esc(r.reason || "—") + "</td>" +
         "</tr>";
@@ -859,11 +1009,12 @@
     }
     $("asg-callcd").value = st.settings.call_cooldown_sec;
     $("asg-callcd-row").style.display = st.settings.trigger_mode === "tg_button" ? "" : "none";
-    LASTDIST = st.distribution || [];
-    renderSummary(LASTDIST);
+    // Каналы и признак колонки «звонков» — ДО renderSummary: селект в строке читает CHAN.
     CHAN.tg = st.settings.channel_tg_only || [];
     CHAN.other = st.settings.channel_other_only || [];
-    renderChannels();
+    SHOW_CALLS = st.settings.trigger_mode === "tg_button";
+    LASTDIST = st.distribution || [];
+    renderSummary(LASTDIST);
 
     var parts = [];
     if (p.failed.length) parts.push("<b>Отказы:</b> " + p.failed.map(function (f) { return "#" + esc(f.ticket_id) + " — " + esc(f.reason); }).join("; "));
@@ -894,7 +1045,9 @@
       : "";
     if (parts.length) { // «Скопировать» — чтобы админ мог переслать ошибку разработчику текстом
       var cp = document.createElement("button");
-      cp.type = "button"; cp.className = "asg-btn asg-btn-sm"; cp.style.cssText = "margin-top:12px;";
+      // display:block — «Проблемы» теперь полоса во всю ширину, инлайновая кнопка
+      // вставала в хвост последней записи и читалась как часть текста ошибки
+      cp.type = "button"; cp.className = "asg-btn asg-btn-sm"; cp.style.cssText = "display:block;margin-top:12px;";
       cp.textContent = "Скопировать";
       cp.addEventListener("click", function () {
         var txt = probBox.innerText.replace(/\s*Скопировать\s*$/, "");
@@ -943,22 +1096,45 @@
       b.disabled = false; b.classList.remove("asg-pending");
     });
   }
-  // Кнопка «Обновить из HDE»: /panel/load (нагрузка «в работе») и /panel/staff (имена
-  // для строк distribution без имени). Единственное место, где панель по клику зовёт
-  // оба снимка сразу, — фонового опроса нет (инвариант проекта).
-  $("asg-load-btn").addEventListener("click", function () {
-    var btn = this;
+  // Свёрнутая секция «вне смены»: только переключение видимости уже нарисованного
+  // tbody — ни запросов, ни перерисовки.
+  $("asg-sum-more").addEventListener("click", function () {
+    SUM_MORE_OPEN = !SUM_MORE_OPEN;
+    renderSummary(LASTDIST);
+  });
+  // Снимок из HDE: /panel/load (нагрузка «в работе») и /panel/staff (имена + статусы
+  // online / on-hold / offline для точек в сводке). Никакого фонового опроса: только
+  // клик по кнопке и один раз на открытие раздела (см. hdeSnapshotOnce).
+  // silent — авто-вызов при открытии: сбой не тостим, точки просто остаются серыми
+  // (их title объясняет, что статус не загружен); тост на входе в панель был бы шумом.
+  function hdeSnapshot(silent) {
+    var btn = $("asg-load-btn");
+    if (btn.disabled) return Promise.resolve();
     btn.disabled = true;
-    Promise.all([req("GET", "/panel/load"), req("GET", "/panel/staff")]).then(function (rs) {
+    return Promise.all([req("GET", "/panel/load"), req("GET", "/panel/staff")]).then(function (rs) {
       LOADCOUNTS = (rs[0] && rs[0].counts) || {};
-      ((rs[1] && rs[1].staff) || []).forEach(function (u) { HDENAMES[String(u.id)] = u.name; });
+      ((rs[1] && rs[1].staff) || []).forEach(function (u) {
+        HDENAMES[String(u.id)] = u.name;
+        STATUS[String(u.id)] = u.status || "offline";
+      });
       renderSummary(LASTDIST);
       btn.disabled = false;
     }).catch(function (e) {
       btn.disabled = false;
-      toast("err", errText(e));
+      if (!silent) toast("err", errText(e));
     });
-  });
+  }
+  $("asg-load-btn").addEventListener("click", function () { hdeSnapshot(false); });
+  // Первое открытие раздела — действие пользователя, а не фон: тянем имена и статусы
+  // один раз, чтобы в сводке не было голых «id 65» и серых точек. Дальше — только по
+  // кнопке; ⟳ (перезагрузка /panel/state) HDE по-прежнему не трогает. Тот же приём уже
+  // применён во вкладке «График смен» (она зовёт /panel/staff при первом открытии).
+  var hdeSnapDone = false;
+  function hdeSnapshotOnce() {
+    if (hdeSnapDone) return;
+    hdeSnapDone = true;
+    hdeSnapshot(true);
+  }
 
   // Только ручное обновление и явные действия — никакого фонового опроса (урок таймера).
   $("asg-refresh").addEventListener("click", function () {
@@ -990,13 +1166,26 @@
       });
     })(segBtns[i]);
   }
-  $("asg-seg").addEventListener("keydown", function (ev) { // ←/→ переключают режим (три варианта)
-    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
-    ev.preventDefault();
-    for (var k = 0; k < segBtns.length; k++) {
-      if (segBtns[k].className !== "active") { segBtns[k].focus(); segBtns[k].click(); return; }
-    }
-  });
+  // Сегменты стали вертикальными — стрелки вверх/вниз работают наравне с влево/вправо,
+  // с учётом направления и переносом по кругу (прежний обработчик на любую стрелку
+  // прыгал на первый неактивный вариант, а «Повод для раздачи» стрелок не понимал вовсе).
+  function segArrows(box) {
+    box.addEventListener("keydown", function (ev) {
+      var back = ev.key === "ArrowLeft" || ev.key === "ArrowUp";
+      var fwd = ev.key === "ArrowRight" || ev.key === "ArrowDown";
+      if (!back && !fwd) return;
+      ev.preventDefault();
+      var btns = box.querySelectorAll("button");
+      if (!btns.length) return;
+      var cur = 0;
+      for (var k = 0; k < btns.length; k++) if (btns[k].className === "active") cur = k;
+      var next = (cur + (fwd ? 1 : -1) + btns.length) % btns.length;
+      btns[next].focus();
+      btns[next].click();
+    });
+  }
+  segArrows($("asg-seg"));
+  segArrows($("asg-trigger-seg"));
   $("asg-enabled").addEventListener("change", function () {
     var on = $("asg-enabled").checked; // слайдер уже сдвинулся нативно — мгновенный отклик
     if (inFlight) { $("asg-enabled").checked = !on; return; } // идёт другое сохранение — откат
@@ -1088,7 +1277,9 @@
         setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
       });
   });
-  load(); // одна загрузка при открытии страницы плагина
+  // Одна загрузка состояния при открытии страницы плагина + один снимок из HDE
+  // (имена и статусы) — оба ровно по разу, дальше только по кнопкам.
+  load().then(hdeSnapshotOnce);
   }
 })();
 </script>
