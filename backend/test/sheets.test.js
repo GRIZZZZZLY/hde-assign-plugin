@@ -42,6 +42,15 @@ test("tabForMonth: нет листа и несколько листов — от
   assert.match(many.error, /больше одного/);
 });
 
+test("tabForMonth: пустой список листов — «таблица недоступна», а не «лист не найден»", () => {
+  // Закрытая таблица отдаёт 200 + HTML страницы логина → listTabs даёт [] — тот же
+  // симптом, что у пустой, но реально доступной таблицы. Сообщение не должно намекать
+  // на опечатку в шаблоне имени, если причина — доступ.
+  const r = tabForMonth([], "2026-09");
+  assert.match(r.error, /недоступна/);
+  assert.doesNotMatch(r.error, /не найден/);
+});
+
 const fixture = (name) => parseCsv(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"));
 
 test("parseTimesheet: месяц берётся из дат колонки A, а не из подписи в шапке", () => {
@@ -98,6 +107,20 @@ test("mapToShifts: несопоставленные имена не попада
   const r = mapToShifts(cells, { "  бурденюк   а. ": "65" }); // регистр и пробелы нормализуются
   assert.deepEqual(r.shifts, [{ userId: "65", date: "2026-07-01", type: "shift", start: "08:00", end: "20:00" }]);
   assert.deepEqual(r.unmapped, ["Пискунов А."]);
+  assert.deepEqual(r.duplicates, []);
+});
+
+test("mapToShifts: дубль (userId,date) — две колонки на одного сотрудника — не роняет разбор", () => {
+  // Живой сценарий: в шапке дважды «Бурденюк А.» (опечатка), либо два ключа
+  // sheet_name_map случайно указывают на один и тот же id — после резолва в userId
+  // оба случая неразличимы и ловятся одинаково.
+  const cells = [
+    { name: "Бурденюк А.", date: "2026-07-01", type: "shift", start: "08:00", end: "20:00" },
+    { name: "Пискунов А.", date: "2026-07-01", type: "shift", start: "09:00", end: "18:00" },
+  ];
+  const r = mapToShifts(cells, { "Бурденюк А.": "65", "Пискунов А.": "65" }); // оба на 65
+  assert.deepEqual(r.shifts, [{ userId: "65", date: "2026-07-01", type: "shift", start: "08:00", end: "20:00" }]); // первая ячейка осталась
+  assert.deepEqual(r.duplicates, [{ userId: "65", date: "2026-07-01", name: "Пискунов А." }]);
 });
 
 // Тесты для сетевого слоя createSheets

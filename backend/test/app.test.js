@@ -699,6 +699,43 @@ test("preview: несопоставленные имена не импортир
   assert.equal(r.body.count, 2); // только ячейки Бурденюка: смена 07-01 и отпуск 07-02
 });
 
+test("preview: сотрудник полностью пропал из импорта (переименование в шапке) — guard.ok=false с id", async () => {
+  const db = openDb(":memory:");
+  configure(db);
+  // Текущий месяц: 65 и 77 (останутся в импорте) + 99 — «старый» сотрудник, чьих
+  // ячеек в CSV_JULY нет вовсе (представляет переименование в шапке листа). Removed
+  // от него — 2 из currentCount=4: половину не пробивает (2 > 2 ложно), поэтому
+  // старая проверка «массового удаления» его бы пропустила (C2).
+  replaceShiftsMonth(db, "2026-07", [
+    { userId: "65", date: "2026-07-01", type: "shift", start: "08:00", end: "20:00" },
+    { userId: "77", date: "2026-07-01", type: "shift", start: "09:00", end: "18:00" },
+    { userId: "99", date: "2026-07-03", type: "shift", start: "09:00", end: "18:00" },
+    { userId: "99", date: "2026-07-04", type: "shift", start: "09:00", end: "18:00" },
+  ]);
+  const r = await request(makeAppS(db, stubSheets())).post("/panel/schedule/import/preview")
+    .set("X-Plugin-Secret", SECRET).send({ month: "2026-07" }).expect(200);
+  assert.equal(r.body.guard.ok, false);
+  assert.match(r.body.guard.reason, /99/);
+  assert.match(r.body.guard.reason, /переименование|шапк/);
+  // диагностика по-прежнему считается — админ видит происходящее, а не просто отказ
+  assert.equal(r.body.count, 3);
+  assert.equal(r.body.diff.removed, 2);
+});
+
+test("preview: дубль колонок на одного сотрудника — guard.ok=false, разбор не падает", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "sheet_id", SHEET_ID);
+  // Опечатка в маппинге: оба имени шапки указывают на один id — неотличимо от
+  // дублирующейся фамилии в самой шапке (I6).
+  setSetting(db, "sheet_name_map", JSON.stringify({ "Бурденюк А.": "65", "Пискунов А.": "65" }));
+  const r = await request(makeAppS(db, stubSheets())).post("/panel/schedule/import/preview")
+    .set("X-Plugin-Secret", SECRET).send({ month: "2026-07" }).expect(200);
+  assert.equal(r.body.guard.ok, false);
+  assert.match(r.body.guard.reason, /дубл/);
+  assert.equal(r.body.duplicates.length, 1);
+  assert.equal(r.body.duplicates[0].userId, "65");
+});
+
 test("preview: без sheet_id — 400, сети не касаемся", async () => {
   const db = openDb(":memory:");
   const sheets = stubSheets();
@@ -821,6 +858,89 @@ test("run: sheet_sync_enabled=0 гасит ночной прогон, сети �
     .set("X-Plugin-Secret", SECRET).send({}).expect(200);
   assert.equal(r.body.skipped, "disabled");
   assert.equal(sheets.calls.length, 0);
+});
+
+test("run: sheet_id не задан (неконфигурированная установка) — тихий skip, ни ошибок, ни sheet_last_sync", async () => {
+  // sheet_sync_enabled=1 по умолчанию — без этой развилки свежая установка каждую
+  // ночь писала бы «sheet_id не задан» в errors, забивая троттл-окно recentErrors
+  // одним и тем же сообщением (I4).
+  const db = openDb(":memory:");
+  const sheets = stubSheets();
+  const r = await request(makeAppTs(db, sheets, TS_JULY_10)).post("/panel/schedule/import/run")
+    .set("X-Plugin-Secret", SECRET).send({}).expect(200);
+  assert.equal(r.body.skipped, "unconfigured");
+  assert.equal(sheets.calls.length, 0);
+  assert.equal(recentErrors(db, 10).length, 0);
+  assert.equal(getSetting(db, "sheet_last_sync", "null"), "null");
+});
+
+test("preview: сбой записи в errors внутри catch не роняет обработчик (двойной сбой, m11)", async () => {
+  const db = openDb(":memory:");
+  configure(db);
+  // HTML вместо CSV заставляет preview бросить и попасть в catch, где обработчик
+  // пытается записать причину в errors через logErrorThrottled — а этот самый
+  // INSERT мы и ломаем, имитируя SQLITE_FULL/повреждённую таблицу errors.
+  const poisoned = new Proxy(db, {
+    get(target, prop) {
+      if (prop === "prepare") {
+        return (sql) => {
+          if (sql.includes("INSERT INTO errors")) return { run: () => { throw new Error("errors table insane"); } };
+          return target.prepare(sql);
+        };
+      }
+      const v = target[prop];
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+  const sheets = { listTabs: async () => [{ name: "Расписание Июль 2026", gid: "1" }],
+                   fetchCsv: async () => { throw new Error("вместо CSV пришёл text/html — таблица недоступна анонимно?"); } };
+  const app = createApp({ db: poisoned, engine: stubEngine(), hde: stubHde(), sheets, secret: SECRET, hdeOrigin: "https://acc.example", now: () => 1000 });
+  const r = await request(app).post("/panel/schedule/import/preview")
+    .set("X-Plugin-Secret", SECRET).send({ month: "2026-07" }).expect(502);
+  assert.match(r.body.error, /CSV/);
+});
+
+test("run: сбой финальной записи sheet_last_sync не роняет процесс, отвечает 502 (m11)", async () => {
+  const db = openDb(":memory:");
+  configure(db); // пишет sheet_id/sheet_name_map ДО подмены db — этим записям ничего не грозит
+  const poisoned = new Proxy(db, {
+    get(target, prop) {
+      if (prop === "prepare") {
+        return (sql) => {
+          if (sql.startsWith("INSERT INTO settings")) return { run: () => { throw new Error("диск полон"); } };
+          return target.prepare(sql);
+        };
+      }
+      const v = target[prop];
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+  const app = createApp({ db: poisoned, engine: stubEngine(), hde: stubHde(), sheets: stubSheets(), secret: SECRET, hdeOrigin: "https://acc.example", now: () => TS_JULY_10 });
+  const r = await request(app).post("/panel/schedule/import/run")
+    .set("X-Plugin-Secret", SECRET).send({}).expect(502);
+  assert.match(r.body.error, /диск полон/);
+  // Импорт ячеек (INSERT INTO shifts) успел выполниться до того, как упала запись
+  // метки прогона — это не бага, просто последняя строчка обработчика сломана.
+  assert.equal(getShiftsMonth(db, "2026-07").length, 3);
+  assert.equal(getSetting(db, "sheet_last_sync", "null"), "null");
+});
+
+test("panel/schedule: тело больше дефолтных 100 КБ express проходит (лимит поднят до 1mb, m7)", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  // 31 день × 100 «сотрудников» — заведомо больше 100 КБ (дефолт express), заведомо
+  // меньше 1 МБ (новый лимит). Реалистичная причина роста — штат ближе к ~22+.
+  const shifts = [];
+  for (let d = 1; d <= 31; d++) {
+    for (let u = 1; u <= 100; u++) {
+      shifts.push({ userId: String(u), date: `2026-07-${String(d).padStart(2, "0")}`, type: "shift", start: "09:00", end: "18:00" });
+    }
+  }
+  const body = { month: "2026-07", shifts: JSON.stringify(shifts) };
+  const size = Buffer.byteLength(JSON.stringify(body));
+  assert.ok(size > 100 * 1024 && size < 1024 * 1024, `фикстура должна быть между 100КБ и 1МБ, была ${size}`);
+  const r = await request(app).post("/panel/schedule").set("X-Plugin-Secret", SECRET).send(body).expect(200);
+  assert.equal(r.body.count, shifts.length);
 });
 
 test("run: итог последнего прогона виден в problems.sheetSync", async () => {

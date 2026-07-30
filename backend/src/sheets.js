@@ -57,10 +57,17 @@ function normName(s) { return String(s).toLowerCase().replace(/\s+/g, " ").trim(
 export function tabForMonth(tabs, month, pattern = "Расписание {month} {year}") {
   const mi = Number(String(month).slice(5, 7)) - 1;
   if (!(mi >= 0 && mi < 12)) return { error: `невалидный месяц: ${month}` };
+  // Пустая карта листов неоднозначна: закрытая таблица тоже отдаёт 200 + HTML (та же
+  // ловушка «страница логина», что у HDE), просто без items.push — parseTabs вернёт [].
+  // Без этой развилки админ читал бы «лист не найден» и чинил бы шаблон имени, хотя
+  // проблема в доступе к таблице.
+  if (!tabs || !tabs.length) {
+    return { error: "таблица недоступна анонимно или в ней нет листов" };
+  }
   const want = normName(String(pattern)
     .replace("{month}", RU_MONTHS[mi])
     .replace("{year}", String(month).slice(0, 4)));
-  const hits = (tabs || []).filter((t) => normName(t.name) === want);
+  const hits = tabs.filter((t) => normName(t.name) === want);
   if (!hits.length) return { error: `лист «${want}» не найден в таблице` };
   if (hits.length > 1) return { error: `листов «${want}» больше одного (${hits.length})` };
   return { gid: String(hits[0].gid) };
@@ -163,15 +170,23 @@ export function parseTimesheet(rows, { internshipHours = "09:00-18:00" } = {}) {
 
 // Имя из шапки → HDE userId по настройке. Кого нет в маппинге — в unmapped: так лист
 // с колонками чужой команды фильтруется без отдельной настройки.
+// Два разных источника могут схлопнуться в один (userId, date): дубль фамилии в шапке
+// листа ИЛИ два ключа sheet_name_map на один id — оба выглядят одинаково после
+// резолва имени в id. Ловим здесь, а не по UNIQUE-ошибке SQLite при записи (PK
+// shifts — (user_id, date)): первую ячейку оставляем как есть, дубль уходит в
+// duplicates и НЕ роняет разбор — непонятая/кривая ячейка не должна стоить импорта.
 export function mapToShifts(cells, nameMap) {
   const byNorm = new Map(Object.entries(nameMap || {}).map(([k, v]) => [normName(k), String(v)]));
-  const shifts = [], unmapped = new Set();
+  const shifts = [], unmapped = new Set(), seen = new Set(), duplicates = [];
   for (const c of cells || []) {
     const userId = byNorm.get(normName(c.name));
     if (!userId) { unmapped.add(c.name); continue; }
+    const key = userId + "|" + c.date;
+    if (seen.has(key)) { duplicates.push({ userId, date: c.date, name: c.name }); continue; }
+    seen.add(key);
     shifts.push({ userId, date: c.date, type: c.type, start: c.start, end: c.end });
   }
-  return { shifts, unmapped: [...unmapped] };
+  return { shifts, unmapped: [...unmapped], duplicates };
 }
 
 // spreadsheetId, а не URL: снаружи URL не принимается вообще, иначе endpoint панели
