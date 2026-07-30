@@ -2,9 +2,9 @@ import {
   getSetting, setSetting, addTask, pendingTasks, finishTask, touchOperator, lastAssignedMap,
   logResult, handledRecently, queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, pruneOld,
   assignedCountsSince, assignedSince, getShiftsForDates, usersWithShiftsInMonth, operatorIds,
-  getListSetting, operatorsList,
+  getListSetting, operatorsList, lastCallMap,
 } from "./db.js";
-import { pickRoundRobin, pickLeastLoaded, pickFairDaily, filterByChannel } from "./picker.js";
+import { pickRoundRobin, pickLeastLoaded, pickFairDaily, filterByChannel, filterCallCooldown } from "./picker.js";
 import { onShiftAt, mskDateStr, mskMonthStr, prevMonthStartStr, MSK_OFFSET_SEC } from "./schedule.js";
 
 // Начало окна дневного счётчика Варианта 3. windowSec>0 → скользящее окно;
@@ -152,6 +152,10 @@ export function createEngine({
   function fairWindowSec() {
     return Math.max(0, Number(getSetting(db, "fair_window_sec", "0")) || 0);
   }
+  // Кулдаун звонков (0 = выключен): развод двух звонков подряд, не трогает чаты.
+  function callCooldownSec() {
+    return Math.max(0, Number(getSetting(db, "call_cooldown_sec", "600")) || 0);
+  }
   // Дневной счётчик Варианта 3 из локального журнала (один SELECT) для пути вебхука.
   function fairDayCounts() {
     return assignedCountsSince(db, windowStartTs(now(), fairWindowSec()));
@@ -251,6 +255,17 @@ export function createEngine({
       }
       return { status: "no_candidates" };
     }
+    // Кулдаун звонков: только для kind='call' и только мягко — если в кулдауне
+    // все, раздаём всё равно. Локальный SELECT, до countInWork.
+    let pool = byChannel;
+    const kind = ctx.kind || "";
+    if (kind === "call") {
+      const cd = callCooldownSec();
+      if (cd > 0) {
+        const calls = ctx.lastCalls || lastCallMap(db, now() - cd);
+        pool = filterCallCooldown(byChannel, calls, { cooldownSec: cd, now: now() });
+      }
+    }
     const algorithm = getSetting(db, "algorithm", "round_robin");
     // Лимит «в работе»: 0 = выключен. Нагрузка нужна для лимита и least_loaded —
     // но round_robin/fair_daily без лимита не должны платить лишним вызовом HDE.
@@ -258,9 +273,9 @@ export function createEngine({
     const counts = (algorithm === "least_loaded" || limit > 0)
       ? (ctx.counts || (await hde.countInWork()))
       : null;
-    let candidates = byChannel;
+    let candidates = pool;
     if (limit > 0) {
-      candidates = byChannel.filter((s) => (counts[s.id] || 0) < limit);
+      candidates = pool.filter((s) => (counts[s.id] || 0) < limit);
       if (!candidates.length) {
         if (!ctx.fromQueue) {
           queuePush(db, ticketId, now(), { channel: ctx.channel || "", kind: ctx.kind || "" });
@@ -334,6 +349,10 @@ export function createEngine({
       if (online.length) {
         const shifts = shiftContext();
         const channels = channelPolicy();
+        // Снимок кулдауна звонков на весь проход (как counts/fair): без этого второй
+        // звонок в батче не увидел бы назначение первого секунду назад и ушёл бы тому же.
+        const callCd = callCooldownSec();
+        const lastCalls = callCd > 0 ? lastCallMap(db, now() - callCd) : null;
         const algorithm = getSetting(db, "algorithm", "round_robin");
         const limit = effectiveLimit(algorithm);
         const counts = (algorithm === "least_loaded" || limit > 0) ? await hde.countInWork() : null;
@@ -347,11 +366,12 @@ export function createEngine({
         for (const item of items) {
           try {
             if (fair) fair.advance(windowStartTs(now(), windowSec));
-            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts, shifts, channels, dayCounts: fair ? fair.counts : null, channel: item.channel || "", kind: item.kind || "" });
+            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts, shifts, channels, lastCalls, dayCounts: fair ? fair.counts : null, channel: item.channel || "", kind: item.kind || "" });
             if (r.status === "assigned") {
               assignedAny = true;
               if (counts) counts[r.picked.id] = (counts[r.picked.id] || 0) + 1; // батч остаётся честным
               if (fair) fair.add(r.picked.id, r.assignedTs); // та же метка, что ушла в журнал
+              if (lastCalls && item.kind === "call") lastCalls[r.picked.id] = r.assignedTs; // тот же приём, что у counts/fair
             }
             if (r.status === "no_candidates") break;
           } catch (e) {

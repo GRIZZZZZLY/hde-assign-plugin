@@ -773,3 +773,81 @@ test("режим tg_button принимает оба повода", async () => 
   assert.equal(hde.calls.assignTicket.length, 2);
   assert.equal(e.droppedButtonHooks(), 0);
 });
+
+// Кулдаун звонков: least_loaded с нагрузкой {1: 0, 2: 5} — «1» выигрывает всегда
+// по нагрузке, поэтому переход на «2» возможен только из-за кулдауна звонков.
+// На round_robin тест прошёл бы и без кулдауна (ротация сама развела бы тикеты).
+function callSetup(db, staff) {
+  setSetting(db, "trigger_mode", "tg_button");
+  setSetting(db, "algorithm", "least_loaded");
+  return mockHde({ staff, counts: { 1: 0, 2: 5 } });
+}
+
+test("два звонка подряд не уходят одному сотруднику", async () => {
+  const db = openDb(":memory:");
+  let t = 1000;
+  const hde = callSetup(db, ONLINE);
+  const e = makeEngine(db, hde, { now: () => t });
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  t += 60; // меньше дефолтных 600 сек кулдауна
+  e.submit("11", { channel: "tg", kind: "call" });
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"], ["11", "2"]]);
+});
+
+test("кулдаун звонков не трогает чаты", async () => {
+  const db = openDb(":memory:");
+  let t = 1000;
+  const hde = callSetup(db, ONLINE);
+  const e = makeEngine(db, hde, { now: () => t });
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  t += 60;
+  e.submit("11", { channel: "tg", kind: "chat" });
+  await e.idle();
+  // Чат не фильтруется кулдауном, поэтому least_loaded снова выбирает сотрудника 1.
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"], ["11", "1"]]);
+});
+
+test("в кулдауне все — звонок всё равно раздаётся", async () => {
+  const db = openDb(":memory:");
+  let t = 1000;
+  const hde = callSetup(db, [{ id: "1", name: "Анна", online: true }]);
+  const e = makeEngine(db, hde, { now: () => t });
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  t += 10;
+  e.submit("11", { channel: "tg", kind: "call" });
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"], ["11", "1"]]);
+});
+
+test("call_cooldown_sec=0 выключает развод звонков", async () => {
+  const db = openDb(":memory:");
+  let t = 1000;
+  const hde = callSetup(db, ONLINE);
+  setSetting(db, "call_cooldown_sec", "0");
+  const e = makeEngine(db, hde, { now: () => t });
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  t += 60;
+  e.submit("11", { channel: "tg", kind: "call" });
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"], ["11", "1"]]);
+});
+
+test("в одном проходе очереди два звонка уходят разным", async () => {
+  const db = openDb(":memory:");
+  const staff = [];
+  const hde = callSetup(db, staff);
+  const e = makeEngine(db, hde);
+  e.submit("10", { channel: "tg", kind: "call" });
+  await e.idle();
+  e.submit("11", { channel: "tg", kind: "call" });
+  await e.idle();
+  assert.equal(queueList(db).length, 2);
+  staff.push({ id: "1", name: "Анна", online: true }, { id: "2", name: "Борис", online: true });
+  await e.runQueueNow();
+  assert.deepEqual(hde.calls.assignTicket, [["10", "1"], ["11", "2"]]);
+});
