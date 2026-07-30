@@ -537,13 +537,41 @@ test("вебхук передаёт метки в engine.submit", async () => {
   assert.deepEqual(calls, [["10", { channel: "tg", kind: "call" }]]);
 });
 
+// Незнакомый kind должен давать "", а не "chat": непустой kind движок трактует как
+// кнопочный повод и в дефолтном режиме not_ok_all отбрасывает вебхук молча — то есть
+// опечатка в правиле «Не ОК» стоила бы заявки. "" безопасно в обоих режимах.
 test("вебхук нормализует кривые метки, а не отбивает заявку", async () => {
   const db = openDb(":memory:");
   const calls = [];
   await request(makeApp(db, engineCapturing(calls))).post(`/webhook?key=${SECRET}`)
     .send({ ticket_id: "10", channel: "ЖУТЬ!!", kind: "voice" }).expect(200);
-  assert.deepEqual(calls, [["10", { channel: "", kind: "chat" }]]);
+  assert.deepEqual(calls, [["10", { channel: "", kind: "" }]]);
   assert.equal(recentErrors(db, 10).length, 2); // обе кривые метки попали в «Проблемы»
+});
+
+test("незнакомый kind не превращает повод «Не ОК» в кнопочный", async () => {
+  const db = openDb(":memory:");
+  const calls = [];
+  const app = makeApp(db, engineCapturing(calls));
+  // "chat" сделал бы этот вебхук кнопочным поводом, и в дефолтном not_ok_all
+  // движок отбросил бы его молча — заявка потерялась бы из-за опечатки в правиле.
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "10", kind: "Call" }).expect(200);
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "11", kind: "voice" }).expect(200);
+  assert.deepEqual(calls.map((c) => c[1].kind), ["", ""]);
+});
+
+test("границы CHANNEL_RE: 16 символов валидно, 17 — нет, верхний регистр — нет", async () => {
+  const db = openDb(":memory:");
+  const calls = [];
+  const app = makeApp(db, engineCapturing(calls));
+  const ok16 = "abcdefghij012345";       // ровно 16 — валидно
+  const bad17 = ok16 + "6";              // 17 — за границей
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "10", channel: ok16 }).expect(200);
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "11", channel: bad17 }).expect(200);
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "12", channel: "Telegram" }).expect(200);
+  assert.deepEqual(calls.map((c) => c[1].channel), [ok16, "", ""]);
+  // Обе невалидные метки видны админу в «Проблемах», заявки при этом приняты.
+  assert.equal(recentErrors(db, 10).filter((er) => er.kind === "webhook").length, 2);
 });
 
 test("вебхук без меток работает как раньше", async () => {
