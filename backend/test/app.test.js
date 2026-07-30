@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
-import { openDb, getSetting, setSetting, queuePush, logResult, pendingTasks, recentErrors, getShiftsMonth } from "../src/db.js";
+import {
+  openDb, getSetting, setSetting, queuePush, logResult, pendingTasks, recentErrors,
+  getShiftsMonth, replaceShiftsMonth,
+} from "../src/db.js";
 import { createApp } from "../src/app.js";
 
 const SECRET = "s3cret";
@@ -752,4 +755,90 @@ test("apply: пустой список отклоняется — обнулен
   const db = openDb(":memory:");
   await request(makeAppS(db, stubSheets())).post("/panel/schedule/import/apply")
     .set("X-Plugin-Secret", SECRET).send({ month: "2026-07", shifts: "[]" }).expect(400);
+});
+
+// now() = 1000 (1970-01-01) не годится для «сегодня 31-е»: месяц берём из ts.
+const TS_JULY_31 = Math.floor(Date.UTC(2026, 6, 31, 12, 0, 0) / 1000);
+const TS_JULY_10 = Math.floor(Date.UTC(2026, 6, 10, 12, 0, 0) / 1000);
+function makeAppTs(db, sheets, ts) {
+  return createApp({ db, engine: stubEngine(), hde: stubHde(), sheets, secret: SECRET, hdeOrigin: "https://acc.example", now: () => ts });
+}
+
+test("run: применяет чистый импорт текущего месяца", async () => {
+  const db = openDb(":memory:");
+  configure(db);
+  const r = await request(makeAppTs(db, stubSheets(), TS_JULY_10)).post("/panel/schedule/import/run")
+    .set("X-Plugin-Secret", SECRET).send({}).expect(200);
+  assert.deepEqual(r.body.months.map((m) => [m.month, m.applied, m.count]), [["2026-07", true, 3]]);
+  assert.equal(getShiftsMonth(db, "2026-07").length, 3);
+});
+
+test("run: с 25-го числа берёт и следующий месяц", async () => {
+  const db = openDb(":memory:");
+  configure(db);
+  const csvAug = ['"",""', '"  Август 2026","   ","Бурденюк А."', '"01.08.2026","сб","ДН (08-20)"', ""].join("\n");
+  const sheets = {
+    listTabs: async () => [{ name: "Расписание Июль 2026", gid: "1" }, { name: "Расписание Август 2026", gid: "2" }],
+    fetchCsv: async (id, gid) => (gid === "2" ? csvAug : CSV_JULY),
+  };
+  const r = await request(makeAppTs(db, sheets, TS_JULY_31)).post("/panel/schedule/import/run")
+    .set("X-Plugin-Secret", SECRET).send({}).expect(200);
+  assert.deepEqual(r.body.months.map((m) => m.month), ["2026-07", "2026-08"]);
+  assert.equal(getShiftsMonth(db, "2026-08").length, 1);
+});
+
+test("run: пустой разбор не применяется, месяц в БД цел", async () => {
+  const db = openDb(":memory:");
+  configure(db);
+  setSetting(db, "sheet_name_map", JSON.stringify({ "Нет Такого": "1" })); // всё уйдёт в unmapped
+  replaceShiftsMonth(db, "2026-07", [{ userId: "65", date: "2026-07-05", type: "shift", start: "09:00", end: "18:00" }]);
+  const r = await request(makeAppTs(db, stubSheets(), TS_JULY_10)).post("/panel/schedule/import/run")
+    .set("X-Plugin-Secret", SECRET).send({}).expect(200);
+  assert.equal(r.body.months[0].applied, false);
+  assert.match(r.body.months[0].reason, /0 ячеек/);
+  assert.equal(getShiftsMonth(db, "2026-07").length, 1);
+});
+
+test("run: массовое удаление ячеек не применяется автоматически", async () => {
+  const db = openDb(":memory:");
+  configure(db);
+  const rows = [];
+  for (let d = 1; d <= 20; d++) rows.push({ userId: "65", date: `2026-07-${String(d).padStart(2, "0")}`, type: "shift", start: "09:00", end: "18:00" });
+  replaceShiftsMonth(db, "2026-07", rows);
+  const r = await request(makeAppTs(db, stubSheets(), TS_JULY_10)).post("/panel/schedule/import/run")
+    .set("X-Plugin-Secret", SECRET).send({}).expect(200);
+  assert.equal(r.body.months[0].applied, false);
+  assert.match(r.body.months[0].reason, /не тот лист/);
+  assert.equal(getShiftsMonth(db, "2026-07").length, 20);
+});
+
+test("run: sheet_sync_enabled=0 гасит ночной прогон, сети не касаемся", async () => {
+  const db = openDb(":memory:");
+  configure(db);
+  setSetting(db, "sheet_sync_enabled", "0");
+  const sheets = stubSheets();
+  const r = await request(makeAppTs(db, sheets, TS_JULY_10)).post("/panel/schedule/import/run")
+    .set("X-Plugin-Secret", SECRET).send({}).expect(200);
+  assert.equal(r.body.skipped, "disabled");
+  assert.equal(sheets.calls.length, 0);
+});
+
+test("run: итог последнего прогона виден в problems.sheetSync", async () => {
+  const db = openDb(":memory:");
+  configure(db);
+  const app = makeAppTs(db, stubSheets(), TS_JULY_10);
+  await request(app).post("/panel/schedule/import/run").set("X-Plugin-Secret", SECRET).send({}).expect(200);
+  const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(st.body.problems.sheetSync.ts, TS_JULY_10);
+  assert.equal(st.body.problems.sheetSync.months[0].applied, true);
+  assert.equal(st.body.problems.scheduleEmptyMonth, false); // месяц залит
+});
+
+test("state: пустой текущий месяц в табеле виден в «Проблемах»", async () => {
+  const db = openDb(":memory:");
+  const st = await request(makeAppTs(db, stubSheets(), TS_JULY_10)).get("/panel/state")
+    .set("X-Plugin-Secret", SECRET).expect(200);
+  // Пустой месяц не авария, но табель молча выключается: все становятся «мягкими»,
+  // окно раздачи раскрывается в 24/7. Признак локальный, 0 запросов куда-либо.
+  assert.equal(st.body.problems.scheduleEmptyMonth, true);
 });

@@ -255,6 +255,13 @@ export function createApp({ db, engine, hde, sheets, secret, notifySecret, notif
         oldestQueuedTs: queue.length ? queue[0].enqueued_ts : null,
         queueIntervalMs: engine.queueIntervalMs(),
         droppedButtonHooks: engine.droppedButtonHooks(),
+        sheetSync: (() => {
+          // Локальное чтение метки последнего прогона: 0 запросов куда-либо.
+          try { return JSON.parse(getSetting(db, "sheet_last_sync", "null")); } catch { return null; }
+        })(),
+        // Пустой текущий месяц в табеле: раздача не встаёт, но табель молча
+        // выключается (все «мягкие», окно 24/7) — тихий регресс, нужен алярм.
+        scheduleEmptyMonth: getShiftsMonth(db, mskMonthNow()).length === 0,
       },
       queue,
       journal,
@@ -516,6 +523,46 @@ export function createApp({ db, engine, hde, sheets, secret, notifySecret, notif
     if (!shifts.length) return res.status(400).json({ error: "empty import" });
     replaceShiftsMonth(db, month, shifts);
     res.json({ now: now(), ok: true, month, count: shifts.length });
+  });
+
+  // Ночной прогон (системный cron на проде; в процессе Node таймеров не появляется).
+  // Текущий месяц всегда, следующий — с 25-го числа: к этому времени лист следующего
+  // месяца обычно уже заведён (августовский был готов 30 июля).
+  app.post("/panel/schedule/import/run", async (req, res) => {
+    if (getSetting(db, "sheet_sync_enabled", "1") !== "1") return res.json({ now: now(), skipped: "disabled" });
+    let months = req.body && req.body.months;
+    if (typeof months === "string") { try { months = JSON.parse(months); } catch { months = null; } }
+    if (!Array.isArray(months) || !months.length) {
+      const cur = mskMonthNow();
+      const day = Number(new Date((now() + 3 * 3600) * 1000).toISOString().slice(8, 10));
+      months = [cur];
+      if (day >= 25) {
+        const [y, m] = cur.split("-").map(Number);
+        months.push(new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 7));
+      }
+    }
+    const out = [];
+    for (const raw of months) {
+      const month = String(raw);
+      if (!MONTH_RE.test(month)) { out.push({ month, applied: false, count: 0, reason: "invalid month" }); continue; }
+      try {
+        const p = await importPreview(month);
+        if (!p.guard.ok) {
+          logErrorThrottled(db, "sheets", `ночной импорт ${month}: ${p.guard.reason}`, now());
+          out.push({ month, applied: false, count: p.count, reason: p.guard.reason, unmapped: p.unmapped.length, skippedCells: p.unrecognized.length + p.ambiguous.length });
+          continue;
+        }
+        replaceShiftsMonth(db, month, p.shifts);
+        out.push({ month, applied: true, count: p.count, reason: "", unmapped: p.unmapped.length, skippedCells: p.unrecognized.length + p.ambiguous.length, diff: p.diff });
+      } catch (e) {
+        const msg = String((e && e.message) || e);
+        logErrorThrottled(db, "sheets", `ночной импорт ${month}: ${msg}`, now());
+        out.push({ month, applied: false, count: 0, reason: msg });
+      }
+    }
+    const summary = { ts: now(), months: out };
+    setSetting(db, "sheet_last_sync", JSON.stringify(summary));
+    res.json({ now: now(), ...summary });
   });
 
   return app;
