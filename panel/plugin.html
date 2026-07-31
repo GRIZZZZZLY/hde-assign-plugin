@@ -282,8 +282,12 @@
   .shg-imp-report { flex: 1 1 100%; font-size: 12px; color: #4b5563; background: #f6f7f9; border-radius: 6px; padding: 6px 8px; }
   .shg-imp-report b { color: #1f2430; }
   /* ——— Редактор маппинга «имя из шапки Google-листа → сотрудник HDE» ——— */
-  .shg-imp-map-editor { margin: 0 0 10px; }
-  .shg-imp-map-title { font-weight: 700; font-size: 12px; margin-bottom: 4px; color: #1f2430; }
+  .shg-imp-map-editor { margin: 10px 0 0; }
+  /* Заголовок — кнопка-раскрывашка: выглядит как подпись, но кликается и доступна с клавиатуры. */
+  .shg-imp-map-title { display: flex; align-items: center; gap: 6px; font: 700 12px/1.4 inherit; color: #1f2430;
+                       background: none; border: 0; padding: 4px 0; margin-bottom: 4px; cursor: pointer; }
+  .shg-imp-map-title:hover { color: #0b62d6; }
+  .shg-imp-map-count { font-weight: 400; color: #5b6472; }
   .shg-imp-map-rows { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow: auto; border: 1px solid #e3e8ef; border-radius: 6px; padding: 6px 8px; background: #fff; margin-bottom: 8px; }
   .shg-imp-map-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
   .shg-imp-map-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -478,16 +482,25 @@
       <button type="button" class="shg-btn shg-btn-primary" id="shg-imp-apply" disabled>Применить импорт</button>
       <div class="shg-imp-report" id="shg-imp-report" hidden></div>
     </div>
+    <div class="shg-wrap"><table class="shg"><thead id="shg-head"></thead><tbody id="shg-body"></tbody></table></div>
     <!-- Редактор sheet_name_map: без него настройка правилась только через PATCH и, будучи
          пустой, давала 0 ячеек импорта молча. Строки — из последнего предпросмотра И уже
          сохранённой настройки (сотрудник, снятый или переименованный, остаётся виден и снимаем).
-         Скрыт, пока имён вовсе нет — до первого предпросмотра или при пустом sheet_name_map. -->
+         Скрыт, пока имён вовсе нет — до первого предпросмотра или при пустом sheet_name_map.
+         Стоит ПОД таблицей и свёрнут по умолчанию: месячный табель сам по себе не влезает
+         в экран, а маппинг нужен редко — при первой настройке и когда в шапке листа появилось
+         новое имя. Второй случай раскрывает список сам (см. renderMapEditor). -->
     <div class="shg-imp-map-editor" id="shg-imp-map-editor" hidden>
-      <div class="shg-imp-map-title">Маппинг имён из таблицы → сотрудник HDE</div>
-      <div class="shg-imp-map-rows" id="shg-imp-map-rows"></div>
-      <button type="button" class="shg-btn shg-btn-primary" id="shg-imp-map-save">Сохранить маппинг</button>
+      <button type="button" class="shg-imp-map-title" id="shg-imp-map-toggle" aria-expanded="false" aria-controls="shg-imp-map-body">
+        <span id="shg-imp-map-caret" aria-hidden="true">▸</span>
+        Маппинг имён из таблицы → сотрудник HDE
+        <span class="shg-imp-map-count" id="shg-imp-map-count"></span>
+      </button>
+      <div id="shg-imp-map-body" hidden>
+        <div class="shg-imp-map-rows" id="shg-imp-map-rows"></div>
+        <button type="button" class="shg-btn shg-btn-primary" id="shg-imp-map-save">Сохранить маппинг</button>
+      </div>
     </div>
-    <div class="shg-wrap"><table class="shg"><thead id="shg-head"></thead><tbody id="shg-body"></tbody></table></div>
     <p class="shg-legend">Кисть → клик или протяжка по ячейкам. Пустая ячейка — выходной. «по online» — график не заполнен: сотрудник получает тикеты по старой логике (только онлайн-статус). Ночная смена (конец ≤ начала) заканчивается на следующий день. Время — МСК. Источник истины по графику — Google-таблица: ночная синхронизация перезаписывает месяц её данными, поэтому ручные правки здесь живут до следующей ночи.</p>
   </div>
   </div><!-- /asg-tab-sched -->
@@ -1744,12 +1757,30 @@
     });
     return out;
   }
+  // Свёрнут/развёрнут. Состояние держим в переменной, а не читаем из DOM: renderMapEditor
+  // перерисовывает содержимое на каждом предпросмотре, и открытый админом список не должен
+  // схлопываться под ним.
+  var mapOpen = false;
+  function setMapOpen(open) {
+    mapOpen = !!open;
+    $("shg-imp-map-body").hidden = !mapOpen;
+    $("shg-imp-map-caret").textContent = mapOpen ? "▾" : "▸";
+    $("shg-imp-map-toggle").setAttribute("aria-expanded", mapOpen ? "true" : "false");
+  }
+
   function renderMapEditor() {
     var names = mapRowNames();
     var editor = $("shg-imp-map-editor");
     var box = $("shg-imp-map-rows");
     if (!names.length) { editor.hidden = true; box.innerHTML = ""; return; } // ни разу не было preview и sheet_name_map пуст
     editor.hidden = false;
+    // Свёрнутый заголовок обязан сам сказать, есть ли работа: иначе несопоставленное имя
+    // (из-за которого импорт молча теряет смены) не видно, пока список не раскроют.
+    $("shg-imp-map-count").textContent = lastUnmapped.length
+      ? "· имён: " + names.length + ", не сопоставлено: " + lastUnmapped.length
+      : "· имён: " + names.length;
+    if (lastUnmapped.length) setMapOpen(true); // есть что чинить — раскрываем сами
+    else setMapOpen(mapOpen);                  // иначе сохраняем выбор админа
     var unmappedSet = {};
     lastUnmapped.forEach(function (n) { unmappedSet[n] = 1; });
     box.innerHTML = "";
@@ -1835,6 +1866,8 @@
     if (!guardDirty()) return;
     runPreview();
   });
+
+  $("shg-imp-map-toggle").addEventListener("click", function () { setMapOpen(!mapOpen); });
 
   $("shg-imp-map-save").addEventListener("click", function () {
     var btn = $("shg-imp-map-save");
