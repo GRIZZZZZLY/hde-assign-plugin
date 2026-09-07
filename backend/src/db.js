@@ -15,7 +15,11 @@ export function migrateLabels(db) {
 
 export function openDb(path) {
   const db = new DatabaseSync(path);
-  if (path !== ":memory:") db.exec("PRAGMA journal_mode = WAL;");
+  // synchronous=NORMAL под WAL: fsync на каждом коммите не нужен — при падении
+  // ПРОЦЕССА данные целы (их держит WAL), риск только при отказе питания всей машины,
+  // и цена ему — потеря последних записей журнала. Записи у нас синхронные и лежат
+  // на горячем пути вебхука (persist-first), поэтому выигрыш идёт прямо в задержку ответа.
+  if (path !== ":memory:") db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
   db.exec(`
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS operators (

@@ -41,10 +41,26 @@ export function createEngine({
   retentionSec = 604800, cleanupThrottleSec = 86400,
   baseIntervalMs = 120000, maxIntervalMs = 900000,
   setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout,
+  // Протухание очереди. Элемент, которому некого назначить (заявку закрыли, не проставив
+  // исполнителя), раньше лежал вечно и стоил одного getTicket на каждом проходе.
+  queueTtlSec = 86400,
+  // Троттл дренажа очереди по событию: буря вебхуков не должна гонять полный проход
+  // очереди на каждую заявку (каждый элемент прохода стоит getTicket).
+  queueDrainThrottleSec = 60,
+  // Одна строка в stdout на решение (journald). Разбор инцидента «раздача встала, а
+  // ошибок нет» до этого шёл только по SQLite. По умолчанию — тишина (тесты).
+  logLine = () => {},
 }) {
   let chain = Promise.resolve();
   let queueTimer = null;
   let intervalMs = baseIntervalMs;
+  let lastDrainTs = 0;
+
+  // Лог решения. Никогда не роняет конвейер: stdout может быть закрыт/заполнен
+  // (тот же принцип, что у maybePrune и notifier.publish).
+  function say(msg) {
+    try { logLine(msg); } catch { /* лог не важнее раздачи */ }
+  }
 
   // Счётчик кнопочных вебхуков, отброшенных режимом. В памяти (рестарт обнуляет) —
   // отброшенный вебхук по определению не должен ничего писать в БД. Панель
@@ -187,6 +203,7 @@ export function createEngine({
     const ts = now();
     queuePush(db, ticketId, ts, meta);
     logResult(db, { ticketId, result: "queued", reason, ...meta }, ts);
+    say(`queued #${ticketId}: ${reason}`);
     scheduleQueue();
   }
 
@@ -218,7 +235,19 @@ export function createEngine({
         // Вне окна расписания — молчаливый пропуск по той же причине: ночные
         // вебхуки не должны засорять журнал. Накопления в очередь нет (спека).
       } else {
-        await tryAssign(ticketId, { fromQueue: false, channel: meta.channel || "", kind: meta.kind || "" });
+        const r = await tryAssign(ticketId, { fromQueue: false, channel: meta.channel || "", kind: meta.kind || "" });
+        // Дренаж по событию: данные для назначения уже получены под этот вебхук, а в
+        // очереди лежат тикеты, ждущие будильника (до 15 мин backoff). Разбираем их
+        // тем же chain'ом — при включённом кэше состава (HDE_STAFF_CACHE_SEC) это ноль
+        // дополнительных вызовов за составом. Троттл — чтобы буря вебхуков не гоняла
+        // полный проход очереди на каждую заявку.
+        // Свой try/catch: заявка этого вебхука уже назначена, и сбой разбора очереди
+        // не должен уйти во внешний catch — тот положил бы её в очередь повторно
+        // с причиной «ошибка HDE», хотя исполнитель у неё уже есть.
+        if (r.status === "assigned" && queueHasAny(db) && now() - lastDrainTs >= queueDrainThrottleSec) {
+          lastDrainTs = now();
+          try { await runQueue(); } catch (e) { logError(db, "queue", `дренаж после #${ticketId}: ${e.message}`, now()); }
+        }
       }
     } catch (e) {
       // Любой сбой (HDE недоступен, бюджет, cooldown) → тикет в очередь, не теряем.
@@ -241,8 +270,19 @@ export function createEngine({
     const ticket = await hde.getTicket(ticketId);
     if (ticket.ownerId) {
       logResult(db, { ticketId, result: "skipped_has_owner", reason: `исполнитель уже назначен (id ${ticket.ownerId})`, channel: ctx.channel || "", kind: ctx.kind || "" }, now());
+      say(`skipped_has_owner #${ticketId}: исполнитель ${ticket.ownerId}`);
       queueRemove(db, ticketId);
       return { status: "skipped_has_owner" };
+    }
+    // Закрытая заявка без исполнителя — не повод занимать живого человека: тикет уже
+    // отработан, назначение только исказит нагрузку и счётчики справедливости.
+    // Неизвестный статус (нет поля / нет списка) закрытым НЕ считается — ошибиться
+    // в сторону «назначить» безопаснее, чем молча потерять заявку.
+    if (hde.isClosedStatus?.(ticket.statusId)) {
+      logResult(db, { ticketId, result: "skipped_closed", reason: `заявка закрыта (статус ${ticket.statusId})`, channel: ctx.channel || "", kind: ctx.kind || "" }, now());
+      say(`skipped_closed #${ticketId}: статус ${ticket.statusId}`);
+      queueRemove(db, ticketId);
+      return { status: "skipped_closed" };
     }
     const staff = ctx.staff || (await hde.listSupportStaff());
     const online = staff.filter((s) => s.online);
@@ -311,6 +351,7 @@ export function createEngine({
     const assignedTs = now();
     touchOperator(db, picked.id, picked.name, assignedTs);
     logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned", channel, kind: ctx.kind || "" }, assignedTs);
+    say(`assigned #${ticketId} → ${picked.id} (${picked.name || "?"}) алгоритм=${algorithm}${channel ? " канал=" + channel : ""}${ctx.kind ? " тип=" + ctx.kind : ""}${ctx.fromQueue ? " из очереди" : ""}`);
     // Уведомление адресату (SSE). Целиком в try/catch: сбой доставки уведомления
     // не должен ронять конвейер назначения (принцип maybePrune). 0 вызовов HDE —
     // title взят из уже полученного ticket.
@@ -332,6 +373,10 @@ export function createEngine({
       } catch (e) {
         lastErr = e;
         if (e.code === "budget" || e.code === "cooldown") throw e; // ретраить бессмысленно — бюджет не откроется мгновенно
+        // 4xx повтором не лечится: «тикета нет», «пользователь не staff», кривой id —
+        // ответ будет тем же, а два лишних вызова уйдут из общего лимита HDE.
+        // Сеть, таймаут и 5xx ретраим, как раньше: это временные сбои.
+        if (e.code === "http" && e.status >= 400 && e.status < 500) throw e;
         if (i < retries - 1) await new Promise((r) => setTimeoutImpl(r, 1000 * (i + 1)));
       }
     }
@@ -379,6 +424,16 @@ export function createEngine({
           : null;
         for (const item of items) {
           try {
+            // Протухший элемент выбывает ДО getTicket: заявке, которой некого назначить
+            // (её закрыли, не проставив исполнителя), незачем стоить одного вызова HDE
+            // на каждом проходе очереди до скончания века. Только локальные записи.
+            if (queueTtlSec > 0 && now() - item.enqueued_ts > queueTtlSec) {
+              queueRemove(db, item.ticket_id);
+              const age = Math.floor((now() - item.enqueued_ts) / 3600);
+              logResult(db, { ticketId: item.ticket_id, result: "expired", reason: `в очереди ${age} ч — дольше TTL, снят`, channel: item.channel || "", kind: item.kind || "" }, now());
+              say(`expired #${item.ticket_id}: в очереди ${age} ч`);
+              continue;
+            }
             if (fair) fair.advance(windowStartTs(now(), windowSec));
             const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts, shifts, channels, lastCalls, dayCounts: fair ? fair.counts : null, channel: item.channel || "", kind: item.kind || "" });
             if (r.status === "assigned") {

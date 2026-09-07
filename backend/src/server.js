@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { openDb, getListSetting, seedListSetting } from "./db.js";
+import { openDb, getListSetting, seedListSetting, logErrorThrottled } from "./db.js";
 import { createHde } from "./hde.js";
 import { createEngine } from "./engine.js";
 import { createApp } from "./app.js";
@@ -38,6 +38,20 @@ const hde = createHde({
   // TTL кэша подсчёта нагрузки (сек). 0/не задано → выкл. Гасит всплеск вызовов
   // countInWork при буре вебхуков во время инцидента. Ставить << дедуп-окна (600 сек).
   countCacheSec: Number(process.env.HDE_COUNT_CACHE_SEC) || undefined,
+  // TTL кэша состава сотрудников (сек). 0/не задано → выкл (каждая заявка тянет /users/).
+  // Тот же принцип, что у countCacheSec: не фон, а переиспользование ответа в окне.
+  staffCacheSec: Number(process.env.HDE_STAFF_CACHE_SEC) || undefined,
+  // TTL справочника статусов (сек). Дефолт — час; 0 отключает.
+  statusCacheSec: Number(process.env.HDE_STATUS_CACHE_SEC) || undefined,
+  // Резерв общего лимита HDE (его тратим не только мы). 0/не задано → выкл.
+  rateReserve: Number(process.env.HDE_RATE_RESERVE) || undefined,
+  // Таймаут одного запроса к HDE (мс).
+  requestTimeoutMs: Number(process.env.HDE_TIMEOUT_MS) || undefined,
+  // Предупреждения клиента HDE (обрыв пагинации) — в «Проблемы» панели. Троттл: причина
+  // держится, пока её не устранят, а панель показывает всего 10 последних записей.
+  onWarn: (message) => {
+    try { logErrorThrottled(db, "hde", message, Math.floor(Date.now() / 1000)); } catch { /* не роняем вызов */ }
+  },
   getFilters: () => ({
     excludeSet: new Set(getListSetting(db, "exclude_users").map((u) => u.id)),
     pilotSet: new Set(getListSetting(db, "pilot_users").map((u) => u.id)),
@@ -46,7 +60,12 @@ const hde = createHde({
   }),
 });
 const notifier = createNotifier();
-const engine = createEngine({ db, hde, notifier });
+const engine = createEngine({
+  db, hde, notifier,
+  // Одна строка на решение в stdout → journald. До этого разбор «раздача встала,
+  // а ошибок нет» вёлся только по SQLite, без привязки к минуте инцидента.
+  logLine: (m) => console.log(`${new Date().toISOString()} ${m}`),
+});
 // Импорт табеля из Google-таблицы. Единственная точка исходящих вызовов к
 // docs.google.com; настройки (id таблицы, маппинг имён) живут в SQLite, не в env.
 const sheets = createSheets();
@@ -69,3 +88,13 @@ app.listen(port, host, () => console.log(`HDE assign backend on ${host}:${port}`
 for (const sig of ["SIGTERM", "SIGINT"]) {
   process.on(sig, () => { notifier.close(); process.exit(0); });
 }
+
+// Node по умолчанию убивает процесс при необработанном rejection. Раздача при этом
+// исправна: упасть целиком из-за одного сорвавшегося промиса (напр. в обработчике
+// панели) — хуже, чем продолжить работу с записью в журнал. systemd перезапустит
+// процесс при настоящем падении; здесь мы гасим именно ложные.
+process.on("unhandledRejection", (reason) => {
+  const msg = String((reason && reason.message) || reason);
+  console.error(`${new Date().toISOString()} unhandledRejection: ${msg}`);
+  try { logErrorThrottled(db, "process", `unhandledRejection: ${msg}`, Math.floor(Date.now() / 1000)); } catch { /* не роняем обработчик */ }
+});

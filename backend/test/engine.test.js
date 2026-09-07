@@ -5,11 +5,15 @@ import { createEngine } from "../src/engine.js";
 import { createNotifier } from "../src/notify.js";
 
 // Мок hde: программируемые ответы, счётчик вызовов.
-function mockHde({ ticketOwner = null, staff = [], counts = {}, assignError = null, title = undefined } = {}) {
+function mockHde({ ticketOwner = null, staff = [], counts = {}, assignError = null, title = undefined,
+                   ticketStatus = null, closedStatuses = [] } = {}) {
   const calls = { getTicket: 0, listSupportStaff: 0, countInWork: 0, assignTicket: [], bumpInWork: [] };
+  const closed = new Set(closedStatuses.map(String));
   return {
     calls,
-    async getTicket(id) { calls.getTicket++; return { id: String(id), ownerId: typeof ticketOwner === "function" ? ticketOwner(id) : ticketOwner, title }; },
+    // statusId — как у настоящего parseTicket; isClosedStatus зеркалит hde.js.
+    isClosedStatus(id) { return id != null && closed.has(String(id)); },
+    async getTicket(id) { calls.getTicket++; return { id: String(id), ownerId: typeof ticketOwner === "function" ? ticketOwner(id) : ticketOwner, title, statusId: ticketStatus }; },
     async listSupportStaff() { calls.listSupportStaff++; return staff; },
     async countInWork() { calls.countInWork++; return counts; },
     bumpInWork(uid) { calls.bumpInWork.push(String(uid)); },
@@ -1001,4 +1005,140 @@ test("в одном проходе очереди два звонка уходя
   staff.push({ id: "1", name: "Анна", online: true }, { id: "2", name: "Борис", online: true });
   await e.runQueueNow();
   assert.deepEqual(hde.calls.assignTicket, [["10", "1"], ["11", "2"]]);
+});
+
+// ——— Дренаж очереди по событию: до этого очередь ждала будильник (до 15 мин),
+// хотя данные для назначения уже были получены под свежий вебхук ———
+
+test("после успешного вебхука очередь разбирается сразу, а не ждёт таймер", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  queuePush(db, "700", 900); // лежит в очереди с прошлого раза
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(
+    hde.calls.assignTicket.map((a) => a[0]).sort(),
+    ["42", "700"] // назначены оба: и вебхук, и то, что лежало
+  );
+  assert.equal(inQueue(db, "700"), false);
+});
+
+test("дренаж не запускается, если очередь пуста (лишних вызовов HDE нет)", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.listSupportStaff, 1); // ровно один — за вебхук
+});
+
+test("дренаж троттлится: буря вебхуков не гоняет очередь на каждую заявку", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE, ticketOwner: (id) => (id === "700" ? "9" : null) });
+  let t = 1000;
+  const e = makeEngine(db, hde, { now: () => t, queueDrainThrottleSec: 60 });
+  queuePush(db, "700", 900);
+  e.submit("1"); await e.idle();     // дренаж прошёл (тикет 700 оказался с исполнителем)
+  queuePush(db, "701", 900);
+  t += 5;
+  e.submit("2"); await e.idle();     // в пределах троттла — очередь не трогаем
+  assert.equal(inQueue(db, "701"), true);
+  t += 61;
+  e.submit("3"); await e.idle();     // троттл истёк — разобрали
+  assert.equal(inQueue(db, "701"), false);
+});
+
+// ——— Протухание очереди: элемент без кандидатов лежал вечно и жёг getTicket ———
+
+test("очередь: элемент старше TTL выбывает с пометкой expired, без вызова HDE", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde, { queueTtlSec: 500 });
+  queuePush(db, "old", 400);   // now=1000 → возраст 600 > 500
+  queuePush(db, "fresh", 900);
+  await e.runQueueNow();
+  assert.equal(inQueue(db, "old"), false);
+  assert.equal(hde.calls.getTicket, 1); // getTicket ушёл только на «свежий»
+  const expired = recentResults(db, 10).find((r) => r.ticket_id === "old");
+  assert.equal(expired.result, "expired");
+  assert.match(expired.reason, /сутки|TTL|устарел/i);
+});
+
+// ——— Закрытая заявка: owner_id=0 у закрытого тикета — не повод назначать живого человека ———
+
+test("закрытый тикет не назначается (путь вебхука)", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE, ticketStatus: "closed", closedStatuses: ["closed"] });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.assignTicket.length, 0);
+  assert.equal(recentResults(db, 10)[0].result, "skipped_closed");
+});
+
+test("закрытый тикет выбывает из очереди, а не крутится в ней вечно", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE, ticketStatus: "closed", closedStatuses: ["closed"] });
+  const e = makeEngine(db, hde);
+  queuePush(db, "42", 900);
+  await e.runQueueNow();
+  assert.equal(hde.calls.assignTicket.length, 0);
+  assert.equal(inQueue(db, "42"), false);
+});
+
+test("неизвестный статус тикета назначению не мешает (метки может не быть)", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE, ticketStatus: "open", closedStatuses: ["closed"] });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.assignTicket.length, 1);
+});
+
+// ——— Ретраи: 4xx повтором не лечится, а стоит двух лишних вызовов ———
+
+test("assignWithRetry: 4xx не ретраится", async () => {
+  const db = openDb(":memory:");
+  let attempts = 0;
+  const hde = {
+    ...mockHde({ staff: ONLINE }),
+    async assignTicket() {
+      attempts++;
+      const e = new Error("HTTP 404"); e.code = "http"; e.status = 404; throw e;
+    },
+  };
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.equal(attempts, 1);
+});
+
+test("assignWithRetry: 5xx и сетевой сбой ретраятся", async () => {
+  const db = openDb(":memory:");
+  let attempts = 0;
+  const hde = {
+    ...mockHde({ staff: ONLINE }),
+    async assignTicket() {
+      attempts++;
+      const e = new Error("HTTP 503"); e.code = "http"; e.status = 503; throw e;
+    },
+  };
+  const e = makeEngine(db, hde, { setTimeoutImpl: (fn) => { fn(); return 0; } });
+  e.submit("42");
+  await e.idle();
+  assert.equal(attempts, 3); // retries по умолчанию
+});
+
+// ——— Логи решений: разбор инцидента «встало, а ошибок нет» по journald ———
+
+test("каждое решение пишет одну строку в лог", async () => {
+  const db = openDb(":memory:");
+  const lines = [];
+  const e = makeEngine(db, mockHde({ staff: ONLINE }), { logLine: (m) => lines.push(m) });
+  e.submit("42");
+  await e.idle();
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /assigned/);
+  assert.match(lines[0], /#42/);
 });

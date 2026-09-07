@@ -37,7 +37,7 @@ const base = {
 test("getTicket: парсит владельца (owner_id плоско)", async () => {
   const f = fakeFetch([{ status: 200, body: { data: { id: 42, owner_id: 7 } } }]);
   const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
-  assert.deepEqual(await hde.getTicket("42"), { id: "42", ownerId: "7", title: "" });
+  assert.deepEqual(await hde.getTicket("42"), { id: "42", ownerId: "7", title: "", statusId: null });
   assert.ok(f.calls[0].url.includes("/tickets/42"));
   assert.ok(f.calls[0].opts.headers.Authorization.startsWith("Basic "));
   assert.equal(f.calls[0].opts.headers.Accept, "application/json");
@@ -452,7 +452,9 @@ test("countInWork: без countCacheSec (дефолт) кэш выключен �
     { status: 200, body: { data: [{ id: "open" }] } }, { status: 200, body: { data: { 10: { owner_id: 2 } } } },
     { status: 200, body: { data: [{ id: "open" }] } }, { status: 200, body: { data: { 10: { owner_id: 2 } } } },
   ]);
-  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  // statusCacheSec: 0 — предмет теста именно кэш нагрузки; справочник статусов
+  // кэшируется своей настройкой со своим TTL (по умолчанию час).
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000, statusCacheSec: 0 });
   await hde.countInWork();
   await hde.countInWork();
   assert.equal(f.calls.length, 4); // 2 вызова × (статусы + тикеты), кэша нет
@@ -475,7 +477,7 @@ test("countInWork: по истечении TTL — свежий обход", asy
     { status: 200, body: { data: [{ id: "open" }] } }, { status: 200, body: { data: { 10: { owner_id: 2 } } } },
     { status: 200, body: { data: [{ id: "open" }] } }, { status: 200, body: { data: { 11: { owner_id: 3 } } } },
   ]);
-  const hde = createHde({ ...base, fetchImpl: f, now: () => t, countCacheSec: 30 });
+  const hde = createHde({ ...base, fetchImpl: f, now: () => t, countCacheSec: 30, statusCacheSec: 0 });
   assert.deepEqual(await hde.countInWork(), { 2: 1 });
   t += 31; // окно истекло
   assert.deepEqual(await hde.countInWork(), { 3: 1 });
@@ -506,7 +508,7 @@ test("countInWork: смена пула департаментов инвалид
     { status: 200, body: { data: [{ id: "open" }] } }, { status: 200, body: { data: { 10: { owner_id: 2 } } } },
     { status: 200, body: { data: [{ id: "open" }] } }, { status: 200, body: { data: { 11: { owner_id: 3 } } } },
   ]);
-  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000, countCacheSec: 30,
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000, countCacheSec: 30, statusCacheSec: 0,
     getFilters: () => ({ excludeSet: new Set(), pilotSet: new Set(), departmentCsv: dept }) });
   assert.deepEqual(await hde.countInWork(), { 2: 1 });
   dept = "2"; // ключ кэша сменился
@@ -519,4 +521,166 @@ test("countInWork: при budget-отказе кэш не заполняется
   const hde = createHde({ ...base, fetchImpl: f, now: () => 1000, countCacheSec: 30, perMin: 0 });
   await assert.rejects(() => hde.countInWork(), (e) => e.code === "budget");
   assert.equal(f.calls.length, 0); // budget срубил до fetch, в кэш ничего не легло
+});
+
+// ——— Таймаут запроса (без него зависший HDE держит весь chain до таймаута undici ~300 сек) ———
+
+// fetch, который никогда не отвечает сам: завершается только по abort от нашего таймера.
+function hangingFetch() {
+  const fn = async (url, opts = {}) => new Promise((_, reject) => {
+    if (!opts.signal) return; // без сигнала — висим вечно (тест бы упал по таймауту node:test)
+    opts.signal.addEventListener("abort", () => {
+      const e = new Error("The operation was aborted"); e.name = "AbortError"; reject(e);
+    });
+  });
+  return fn;
+}
+
+test("call: зависший HDE обрывается по таймауту (code=timeout), а не ждёт минутами", async () => {
+  const hde = createHde({ ...base, fetchImpl: hangingFetch(), now: () => 1000, requestTimeoutMs: 20 });
+  await assert.rejects(() => hde.getTicket("42"), (e) => {
+    assert.equal(e.code, "timeout");
+    assert.match(e.message, /таймаут/);
+    return true;
+  });
+  // Таймаут виден в панели как последняя ошибка HDE — иначе «всё тихо, ошибок нет».
+  assert.equal(hde.snapshot().lastError.kind, "ticket");
+});
+
+test("call: сетевой сбой отражается в snapshot.lastError (code=network)", async () => {
+  const f = async () => { throw new Error("ECONNREFUSED"); };
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  await assert.rejects(() => hde.getTicket("42"), (e) => e.code === "network");
+  assert.match(hde.snapshot().lastError.message, /ECONNREFUSED/);
+});
+
+// ——— Резерв общего лимита HDE: остаток из заголовка учитывает и чужих потребителей ———
+
+test("budget: остаток общего лимита ниже резерва отклоняет вызов ДО 429", async () => {
+  const f = fakeFetch([
+    { status: 200, body: { data: { id: 1, owner_id: 0 } }, headers: { "X-Rate-Limit-Remaining": "5" } },
+  ]);
+  let t = 1000;
+  const hde = createHde({ ...base, fetchImpl: f, now: () => t, rateReserve: 20 });
+  await hde.getTicket("1"); // первый вызов проходит и приносит остаток 5
+  t += 5;
+  await assert.rejects(() => hde.getTicket("2"), (e) => {
+    assert.equal(e.code, "budget");
+    assert.match(e.message, /остаток общего лимита/);
+    return true;
+  });
+  assert.equal(f.calls.length, 1); // второй запрос в сеть НЕ ушёл
+});
+
+test("budget: устаревший остаток (минутное окно прошло) не блокирует навсегда", async () => {
+  const f = fakeFetch([
+    { status: 200, body: { data: { id: 1, owner_id: 0 } }, headers: { "X-Rate-Limit-Remaining": "5" } },
+    { status: 200, body: { data: { id: 2, owner_id: 0 } } },
+  ]);
+  let t = 1000;
+  const hde = createHde({ ...base, fetchImpl: f, now: () => t, rateReserve: 20 });
+  await hde.getTicket("1");
+  t += 61; // окно лимита HDE — минута: остаток заведомо восстановился, дальше блокировать нечего
+  await hde.getTicket("2");
+  assert.equal(f.calls.length, 2);
+});
+
+// ——— Кэш справочника статусов: меняется раз в год, а тянулся на каждый подсчёт ———
+
+test("countInWork: справочник статусов берётся из кэша в пределах TTL", async () => {
+  const statuses = { status: 200, body: { data: [{ id: "open", name: "Открыто" }, { id: "closed", name: "Выполнено" }] } };
+  const tickets = { status: 200, body: { data: { 1: { id: 1, owner_id: 7 } }, pagination: { total_pages: 1, current_page: 1 } } };
+  const f = fakeFetch([statuses, tickets, tickets]);
+  let t = 1000;
+  const hde = createHde({ ...base, fetchImpl: f, now: () => t, statusCacheSec: 3600 });
+  await hde.countInWork();
+  t += 10;
+  await hde.countInWork();
+  assert.equal(f.calls.filter((c) => c.url.includes("/statuses/")).length, 1);
+  assert.equal(f.calls.filter((c) => c.url.includes("/tickets/")).length, 2);
+});
+
+test("listStatuses: клик в панели берёт свежий справочник, минуя кэш", async () => {
+  const statuses = { status: 200, body: { data: [{ id: "open", name: "Открыто" }] } };
+  const f = fakeFetch([statuses, statuses]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000, statusCacheSec: 3600 });
+  await hde.listStatuses();
+  await hde.listStatuses();
+  assert.equal(f.calls.length, 2);
+});
+
+// ——— Кэш состава сотрудников: при буре вебхуков /users/ тянулся на каждую заявку ———
+
+const staffBody = {
+  status: 200,
+  body: {
+    data: [
+      { id: 7, name: "A", lastname: "A", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+      { id: 8, name: "B", lastname: "B", status: "active", user_status: "online", group: { type: "staff" }, department: [1] },
+    ],
+  },
+};
+
+test("listSupportStaff: состав берётся из кэша в пределах TTL", async () => {
+  const f = fakeFetch([staffBody, staffBody]);
+  let t = 1000;
+  const hde = createHde({ ...base, fetchImpl: f, now: () => t, staffCacheSec: 15 });
+  assert.equal((await hde.listSupportStaff()).length, 2);
+  t += 10;
+  assert.equal((await hde.listSupportStaff()).length, 2);
+  assert.equal(f.calls.length, 1);
+  t += 10; // TTL истёк — идём в HDE снова
+  await hde.listSupportStaff();
+  assert.equal(f.calls.length, 2);
+});
+
+test("кэш состава общий для listSupportStaff и listAllStaff, а фильтры применяются поверх свежими", async () => {
+  const f = fakeFetch([staffBody]);
+  let exclude = new Set();
+  const hde = createHde({
+    ...base, fetchImpl: f, now: () => 1000, staffCacheSec: 15,
+    getFilters: () => ({ excludeSet: exclude, pilotSet: new Set(), departmentCsv: "1" }),
+  });
+  assert.equal((await hde.listSupportStaff()).length, 2);
+  assert.equal((await hde.listAllStaff()).length, 2); // второй метод — тот же кэш
+  exclude = new Set(["8"]);                            // админ правит список в панели
+  assert.deepEqual((await hde.listSupportStaff()).map((u) => u.id), ["7"]); // применилось сразу
+  assert.equal((await hde.listAllStaff()).length, 2);  // listAllStaff по-прежнему без exclude
+  assert.equal(f.calls.length, 1);
+});
+
+test("staffCacheSec=0 — кэш выключен, поведение прежнее", async () => {
+  const f = fakeFetch([staffBody, staffBody]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
+  await hde.listSupportStaff();
+  await hde.listSupportStaff();
+  assert.equal(f.calls.length, 2);
+});
+
+// ——— Потолок пагинации: молчаливый недосчёт нагрузки при трёх департаментах ———
+
+test("countInWork: обрыв пагинации на потолке страниц предупреждает, а не молчит", async () => {
+  const page = { status: 200, body: { data: { 1: { id: 1, owner_id: 7 } }, pagination: { total_pages: 99, current_page: 1 } } };
+  const warns = [];
+  const f = fakeFetch([{ status: 200, body: { data: [] } }, page, page]);
+  const hde = createHde({ ...base, fetchImpl: f, now: () => 1000, maxPages: 2, onWarn: (m) => warns.push(m) });
+  await hde.countInWork();
+  assert.equal(warns.length, 1);
+  assert.match(warns[0], /нагрузк/i);
+  assert.match(warns[0], /99/); // сколько страниц было на самом деле
+});
+
+// ——— Закрытые статусы: закрытый тикет без исполнителя не должен назначаться ———
+
+test("parseTicket: отдаёт statusId (спайк: status_id — строка)", () => {
+  assert.equal(parseTicket({ data: { id: 1, owner_id: 0, status_id: "closed" } }).statusId, "closed");
+  assert.equal(parseTicket({ data: { id: 1, owner_id: 0 } }).statusId, null);
+});
+
+test("isClosedStatus: по списку HDE_CLOSED_STATUSES, неизвестный статус — не закрыт", () => {
+  const hde = createHde({ ...base, fetchImpl: fakeFetch([]), now: () => 1000, closedStatuses: "closed,done" });
+  assert.equal(hde.isClosedStatus("closed"), true);
+  assert.equal(hde.isClosedStatus("done"), true);
+  assert.equal(hde.isClosedStatus("open"), false);
+  assert.equal(hde.isClosedStatus(null), false);
 });

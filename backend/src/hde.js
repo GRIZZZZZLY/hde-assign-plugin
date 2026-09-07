@@ -8,6 +8,11 @@
 
 const MAX_PAGES = 10; // страховка от бесконечной пагинации countInWork
 
+// Окно общего лимита HDE — минута (спайк: X-Rate-Limit: 300). Остаток из заголовка
+// старше этого окна ничего не говорит о текущей минуте: держать по нему тормоз —
+// значит запереть себя навсегда, если вызовов какое-то время не было.
+const RATE_FRESH_SEC = 60;
+
 export function createHde({
   fetchImpl = fetch, baseUrl, authUser, authToken, departmentId, inWorkStatuses,
   closedStatuses = "closed",
@@ -15,6 +20,23 @@ export function createHde({
   now = () => Math.floor(Date.now() / 1000),
   perMin = 30, perDay = 1000, cooldownSec = 300,
   countCacheSec = 0,
+  // Таймаут одного запроса. Без него зависший (не отказавший, а молчащий) HDE держит
+  // весь последовательный chain движка до дефолта undici (~300 сек): вебхуки копятся,
+  // а в панели «ошибок нет». Ошибка таймаута = обычный сбой → тикет уходит в очередь.
+  requestTimeoutMs = 15000,
+  // Резерв общего лимита HDE. Локальные бюджеты считают только НАШИ вызовы, а лимит
+  // общий на инсталляцию (бот, таймер-плагин едят оттуда же). Заголовок остатка мы и
+  // так читаем — тормозим сами, не доводя до 429 и cooldown'а на 5 минут. 0 = выкл.
+  rateReserve = 0,
+  // TTL справочника статусов: меняется раз в год, а тянулся на КАЖДЫЙ подсчёт нагрузки.
+  statusCacheSec = 3600,
+  // TTL состава сотрудников: при буре вебхуков /users/ тянулся на каждую заявку.
+  // 0 = выкл (прежнее поведение). Кэшируется СЫРОЙ состав, фильтры применяются поверх.
+  staffCacheSec = 0,
+  // Потолок пагинации + канал предупреждений: обрыв на потолке = молчаливый недосчёт
+  // нагрузки (три департамента × 30 на странице упираются в 300 тикетов).
+  maxPages = MAX_PAGES,
+  onWarn = () => {},
 }) {
   // excludeUsers приходит csv-строкой (env) — сервисные учётки HDE (боты,
   // миграционные), которых нельзя показывать как кандидатов на назначение.
@@ -53,6 +75,7 @@ export function createHde({
   const minuteCalls = []; // ts вызовов за последние 60 сек
   let dayStart = now(), dayCount = 0, cooldownUntil = 0, lastOkTs = 0, lastError = null;
   let rateRemaining = null; // последний увиденный X-Rate-Limit-Remaining (спайк: 279–284 при лимите 300/мин)
+  let rateRemainingTs = 0;  // когда он был увиден: старше RATE_FRESH_SEC — не показатель
   const counters = { ticket: 0, staff: 0, load: 0, assign: 0, denied: 0 };
   // Кэш подсчёта нагрузки: при всплеске вебхуков (инцидент) каждый тикет иначе гонит
   // полную пагинацию /tickets/ и жжёт минутный бюджет. countCacheSec>0 → результат
@@ -60,7 +83,9 @@ export function createHde({
   // на событие. Ключ — departmentCsv (смена пула в панели инвалидирует). Назначения
   // отражаются оптимистично через bumpInWork, иначе least_loaded сложит все тикеты
   // окна одному «наименее загруженному» (регресс справедливости Варианта 2).
-  let countCache = null; // { key, ts, counts, statusesUsed }
+  let countCache = null;  // { key, ts, counts, statusesUsed }
+  let statusCache = null; // { ts, list } — справочник статусов, TTL statusCacheSec
+  let staffCache = null;  // { ts, list } — СЫРОЙ состав staff (все департаменты, без exclude/pilot)
 
   // Общий пруннинг скользящего окна: нужен и budgetCheck (перед решением «пускать ли
   // вызов»), и snapshot() (иначе на панели «зависает» 30/30, если вызовов давно не было).
@@ -75,27 +100,65 @@ export function createHde({
     pruneMinuteCalls(n);
     if (minuteCalls.length >= perMin) return `превышен лимит ${perMin}/мин`;
     if (dayCount >= perDay) return `превышен лимит ${perDay}/сутки`;
+    // Общий лимит инсталляции: его тратим не только мы. Свежий (в пределах минутного
+    // окна) остаток ниже резерва — тормозим сами. 429 стоит cooldown'а на 300 сек,
+    // отказ здесь стоит одной постановки тикета в очередь.
+    if (rateReserve > 0 && rateRemaining !== null && n - rateRemainingTs < RATE_FRESH_SEC
+        && rateRemaining <= rateReserve) {
+      return `остаток общего лимита HDE ${rateRemaining} ≤ резерва ${rateReserve}`;
+    }
     return null;
   }
 
-  async function call(kind, path, opts = {}, { lenientBody = false } = {}) {
+  // Ошибка транспорта (сеть/таймаут). Раньше такие улетали наружу сырыми и не попадали
+  // в lastError — панель показывала «ошибок нет» ровно тогда, когда HDE недоступен.
+  function transportError(kind, e, aborted) {
+    const message = aborted ? `таймаут ${requestTimeoutMs} мс` : `сеть: ${(e && e.message) || e}`;
+    lastError = { ts: now(), kind, message };
+    const err = new Error(message);
+    err.code = aborted ? "timeout" : "network";
+    return err;
+  }
+
+  // Таймаут накрывает и установку соединения, и чтение тела: молчащий HDE может
+  // отдать заголовки и замолчать на body, а дефолт undici (~300 сек) всё это время
+  // держит весь последовательный chain движка. Таймер снимается в finally и
+  // unref'ится — «живых» таймеров в процессе не прибавляется.
+  async function call(kind, path, opts = {}, cfg = {}) {
     const denied = budgetCheck();
     if (denied) {
       counters.denied++;
       const e = new Error(denied); e.code = "budget"; throw e;
     }
     minuteCalls.push(now()); dayCount++; counters[kind]++;
-    const res = await fetchImpl(baseUrl + path, {
-      ...opts,
-      headers: {
-        Authorization: "Basic " + Buffer.from(`${authUser}:${authToken}`).toString("base64"),
-        Accept: "application/json", // обязателен для GET по спайку; вреда PUT не наносит
-        ...(opts.headers || {}),
-      },
-    });
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), requestTimeoutMs);
+    if (timer && typeof timer.unref === "function") timer.unref();
+    try {
+      return await send(kind, path, opts, cfg, ac);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function send(kind, path, opts, { lenientBody = false }, ac) {
+    let res;
+    try {
+      res = await fetchImpl(baseUrl + path, {
+        ...opts,
+        signal: ac.signal,
+        headers: {
+          Authorization: "Basic " + Buffer.from(`${authUser}:${authToken}`).toString("base64"),
+          Accept: "application/json", // обязателен для GET по спайку; вреда PUT не наносит
+          ...(opts.headers || {}),
+        },
+      });
+    } catch (e) {
+      throw transportError(kind, e, ac.signal.aborted);
+    }
 
     const rl = res.headers && res.headers.get ? res.headers.get("X-Rate-Limit-Remaining") : null;
-    if (rl != null) rateRemaining = Number(rl);
+    if (rl != null) { rateRemaining = Number(rl); rateRemainingTs = now(); }
 
     if (res.status === 429) {
       cooldownUntil = now() + cooldownSec;
@@ -115,7 +178,12 @@ export function createHde({
     // отказом означало бы ретраить успешный PUT и писать в журнал ложный failed.
     const contentType = res.headers && res.headers.get ? res.headers.get("content-type") : null;
     let body; let parseFailed = false;
-    try { body = await res.json(); } catch { parseFailed = true; }
+    try { body = await res.json(); } catch (e) {
+      // Обрыв по таймауту на чтении тела — это транспорт, а не «страница логина»:
+      // подменять его сообщением про HTML значило бы врать в разборе инцидента.
+      if (ac.signal.aborted) throw transportError(kind, e, true);
+      parseFailed = true;
+    }
     if (parseFailed || (contentType && !String(contentType).toLowerCase().includes("json"))) {
       if (lenientBody) { lastOkTs = now(); return null; }
       lastError = { ts: now(), kind, message: "non-JSON response (страница логина?)" };
@@ -128,8 +196,45 @@ export function createHde({
 
   // Справочник статусов: countInWork строит по нему авто-список «в работе»,
   // панель получает его через countInWorkDetailed. kind="load" — это часть подсчёта нагрузки.
-  async function fetchStatuses() {
-    return parseStatuses(await call("load", `/statuses/`), envClosedSet);
+  // Кэш (statusCacheSec, дефолт час): состав статусов инсталляции меняется раз в год, а
+  // запрос уходил перед КАЖДЫМ подсчётом нагрузки — то есть на каждое назначение с лимитом.
+  // force=true — явный клик в панели: там человек ждёт свежий справочник.
+  async function fetchStatuses(force = false) {
+    if (!force && statusCacheSec > 0 && statusCache && now() - statusCache.ts < statusCacheSec) {
+      return statusCache.list;
+    }
+    const list = parseStatuses(await call("load", `/statuses/`), envClosedSet);
+    if (statusCacheSec > 0) statusCache = { ts: now(), list };
+    return list;
+  }
+
+  // Сырой состав staff: ВСЕ департаменты, без exclude/pilot. Фильтры (они живут в
+  // SQLite и правятся в панели) накладываются на чтении — правка списка в панели
+  // видна сразу, а не через TTL, и один кэш обслуживает и движок, и панель.
+  async function fetchAllStaff() {
+    if (staffCacheSec > 0 && staffCache && now() - staffCache.ts < staffCacheSec) {
+      return staffCache.list;
+    }
+    const list = [];
+    for (let page = 1; page <= maxPages; page++) {
+      const json = await call("staff", `/users/?group_list=${encodeURIComponent(staffGroups)}&page=${page}`);
+      list.push(...parseStaff(json, { allDepartments: true, excludeSet: new Set() }));
+      const p = json.pagination || {};
+      if (!p.total_pages || p.current_page >= p.total_pages) break;
+      if (page === maxPages) {
+        onWarn(`состав сотрудников оборван на странице ${maxPages} из ${p.total_pages} — часть сотрудников не видна как кандидаты`);
+      }
+    }
+    if (staffCacheSec > 0) staffCache = { ts: now(), list };
+    return list;
+  }
+
+  // Фильтр по пулу департаментов. Пустой пул = никого (прежняя семантика parseStaff):
+  // молча раздавать всем при пустом пуле нельзя — это был бы обратный инцидент к 2026-07-07.
+  function byDepartment(list, departmentCsv) {
+    const dept = new Set(String(departmentCsv || "").split(",").map((s) => s.trim()).filter(Boolean));
+    if (!dept.size) return [];
+    return list.filter((u) => u.department.some((d) => dept.has(String(d))));
   }
 
   // Подсчёт нагрузки. Свежий справочник статусов на КАЖДЫЙ подсчёт (спека 2026-07-06,
@@ -151,7 +256,7 @@ export function createHde({
       if (e.code === "budget" || e.code === "cooldown") throw e;
     }
     const counts = {};
-    for (let page = 1; page <= MAX_PAGES; page++) {
+    for (let page = 1; page <= maxPages; page++) {
       const json = await call(
         "load",
         `/tickets/?department_list=${encodeURIComponent(departmentCsv)}&status_list=${encodeURIComponent(statusCsv)}&page=${page}`
@@ -159,6 +264,12 @@ export function createHde({
       mergeLoad(counts, json);
       const p = json.pagination || {};
       if (!p.total_pages || p.current_page >= p.total_pages) break;
+      // Упёрлись в потолок, а страницы ещё есть: нагрузка посчитана НЕ полностью —
+      // least_loaded и порог max_in_work тихо врут. Раньше это молчало. Пул из трёх
+      // департаментов упирается в maxPages×30 тикетов заметно легче, чем один отдел.
+      if (page === maxPages) {
+        onWarn(`подсчёт нагрузки оборван на странице ${maxPages} из ${p.total_pages} — цифры «в работе» занижены (departments=${departmentCsv})`);
+      }
     }
     const statusesUsed = statusCsv.split(",");
     // Кладём в кэш только при включённом TTL и полностью успешном обходе (budget/429
@@ -173,13 +284,8 @@ export function createHde({
     },
     async listSupportStaff() {
       const { excludeSet, pilotSet, departmentCsv } = resolveFilters();
-      let staff = [];
-      for (let page = 1; page <= MAX_PAGES; page++) {
-        const json = await call("staff", `/users/?group_list=${encodeURIComponent(staffGroups)}&page=${page}`);
-        staff.push(...parseStaff(json, { departmentId: departmentCsv, excludeSet }));
-        const p = json.pagination || {};
-        if (!p.total_pages || p.current_page >= p.total_pages) break;
-      }
+      let staff = byDepartment(await fetchAllStaff(), departmentCsv)
+        .filter((u) => !excludeSet.has(u.id));
       // Пилотный режим: если задан allowlist — назначаем только перечисленным (тихая обкатка в проде).
       if (pilotSet.size) staff = staff.filter(function (u) { return pilotSet.has(u.id); });
       return staff;
@@ -189,22 +295,22 @@ export function createHde({
     // по явному клику в панели; бюджеты и cooldown общего call() действуют.
     async listAllStaff() {
       const { departmentCsv } = resolveFilters();
-      const staff = [];
-      for (let page = 1; page <= MAX_PAGES; page++) {
-        const json = await call("staff", `/users/?group_list=${encodeURIComponent(staffGroups)}&page=${page}`);
-        staff.push(...parseStaff(json, { departmentId: departmentCsv, excludeSet: new Set() }));
-        const p = json.pagination || {};
-        if (!p.total_pages || p.current_page >= p.total_pages) break;
-      }
-      return staff;
+      return byDepartment(await fetchAllStaff(), departmentCsv);
     },
     // Справочник департаментов для панели (управление пулом). Только по клику.
     async listDepartments() {
       return parseDepartments(await call("staff", `/departments/`));
     },
     // Справочник статусов инсталляции. Бюджеты общего call() действуют.
+    // force: клик в панели — человек ждёт свежие данные, а не содержимое часового кэша.
     async listStatuses() {
-      return fetchStatuses();
+      return fetchStatuses(true);
+    },
+    // Закрыт ли статус тикета (список — env HDE_CLOSED_STATUSES). Нужен движку, чтобы
+    // не назначать исполнителя на уже закрытую заявку. Неизвестный/пустой статус —
+    // НЕ закрыт: ошибиться в сторону «назначить» безопаснее, чем молча потерять заявку.
+    isClosedStatus(statusId) {
+      return statusId != null && envClosedSet.has(String(statusId));
     },
     async countInWork() {
       return (await countInWorkDetailed()).counts;
@@ -248,13 +354,19 @@ export function parseTicket(json) {
     id: String(d.id),
     ownerId: d.owner_id ? String(d.owner_id) : null,
     title: String(d.title ?? d.subject ?? ""),
+    // status_id — строка по спайку («open», «6», «v-processe», «closed»). Нужен, чтобы
+    // не назначать исполнителя на закрытую заявку. Нет поля → null = «статус неизвестен».
+    statusId: d.status_id != null ? String(d.status_id) : null,
   };
 }
 
 // GET /users/?group_list=N → {data: [...]}; фильтр по спайку: только активные
 // сотрудники (group.type=staff, status=active) из перечисленных департаментов
 // (departmentId — csv, у сотрудника department — массив id), не из exclude-списка.
-export function parseStaff(json, { departmentId, excludeSet }) {
+// allDepartments: true — не фильтровать по департаменту вовсе (для кэша сырого состава;
+// пул применяется поверх на чтении). Это НЕ то же, что пустой departmentId: тот
+// по-прежнему означает «никого», иначе пустой пул молча раздавал бы заявки всем.
+export function parseStaff(json, { departmentId, excludeSet, allDepartments = false }) {
   const list = Array.isArray(json.data) ? json.data : [];
   const deptSet = new Set(
     String(departmentId || "").split(",").map((s) => s.trim()).filter(Boolean).map(Number).filter(Number.isFinite)
@@ -263,7 +375,7 @@ export function parseStaff(json, { departmentId, excludeSet }) {
   return list
     .filter((u) => u.group && u.group.type === "staff")
     .filter((u) => u.status === "active")
-    .filter((u) => Array.isArray(u.department) && u.department.some((d) => deptSet.has(Number(d))))
+    .filter((u) => allDepartments || (Array.isArray(u.department) && u.department.some((d) => deptSet.has(Number(d)))))
     .filter((u) => !exclude.has(String(u.id)))
     .map((u) => ({
       id: String(u.id),
