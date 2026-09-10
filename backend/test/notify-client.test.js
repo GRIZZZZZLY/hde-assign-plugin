@@ -106,8 +106,9 @@ function openTab(storage, clock, { visible = true, notificationPermission = null
     state: audioState, currentTime: 0,
     resume() {},
     createOscillator() {
-      oscillators.push(1);
-      return { type: "", frequency: { setValueAtTime() {} }, connect() {}, start() {}, stop() {} };
+      const node = { type: "", freqs: [], frequency: { setValueAtTime(f) { node.freqs.push(f); } }, connect() {}, start() {}, stop() {} };
+      oscillators.push(node);
+      return node;
     },
     createGain() {
       return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} };
@@ -775,4 +776,67 @@ test("чип: Enter с клавиатуры разворачивает его т
   b.clock.advance(600);
   assert.ok(a.doc.getElementById("asgn-sla-607"), "тост вернулся");
   assert.equal(chip(a, "607"), null, "чипа больше нет");
+});
+
+// Звук назначения и звук pre-SLA должны различаться на слух без взгляда на экран:
+// ритм (2 ноты против 3), высота (восходящая пара против одной высокой) и тембр.
+test("звук pre-SLA отличается от звука назначения ритмом, высотой и тембром", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().onmessage(event({ ticketId: "700", ts: 3000 }));
+  b.clock.advance(600);
+  const assigned = a.oscillators.slice();
+  assert.equal(assigned.length, 2, "назначение — две ноты");
+  assert.deepEqual(assigned.map((o) => o.freqs[0]), [880, 1175], "восходящая пара");
+  assert.deepEqual(assigned.map((o) => o.type), ["sine", "sine"]);
+
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "701", inSec: 180 }));
+  b.clock.advance(600);
+  const sla = a.oscillators.slice(assigned.length);
+  assert.equal(sla.length, 3, "pre-SLA — три ноты");
+  assert.deepEqual(sla.map((o) => o.freqs[0]), [1480, 1480, 1480], "одна высота, без подъёма");
+  assert.deepEqual(sla.map((o) => o.type), ["triangle", "triangle", "triangle"]);
+});
+
+test("звук pre-SLA звучит один раз на браузер при двух вкладках", () => {
+  const b = makeBrowser();
+  const a = b.open({ visible: true });
+  const c = b.open({ visible: false });
+  b.clock.advance(400);
+  const ev = slaEvent(b.clock, { ticketId: "702", inSec: 180 });
+  a.es().emit("pre_sla", ev);
+  c.es().emit("pre_sla", ev);
+  b.clock.advance(600);
+  assert.equal(a.oscillators.length + c.oscillators.length, 3, "три ноты, а не шесть");
+  assert.ok(a.doc.getElementById("asgn-sla-702"), "тост при этом в обеих вкладках");
+  assert.ok(c.doc.getElementById("asgn-sla-702"));
+});
+
+test("на нуле отсчёта звука нет — сигнал один на цикл", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "703", inSec: 20 }));
+  b.clock.advance(600);
+  const after = a.oscillators.length;
+  b.clock.advance(21000);
+  assert.match(a.toastHead(), /истёк/);
+  assert.equal(a.oscillators.length, after, "сгорание видно цветом и текстом, звонить второй раз незачем");
+});
+
+test("системное уведомление pre-SLA — только при скрытой вкладке", () => {
+  const b = makeBrowser();
+  const hidden = b.open({ visible: false, notificationPermission: "granted" });
+  b.clock.advance(400);
+  hidden.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "704", inSec: 180 }));
+  b.clock.advance(600);
+  assert.equal(hidden.notifications.length, 1);
+  assert.match(hidden.notifications[0].title, /SLA по тикету #704/);
+
+  const seen = b.open({ visible: true, notificationPermission: "granted" });
+  b.clock.advance(400);
+  seen.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "705", inSec: 180 }));
+  b.clock.advance(600);
+  assert.equal(seen.notifications.length, 0);
 });

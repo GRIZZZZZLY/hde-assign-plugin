@@ -167,10 +167,10 @@
     }
     return audioCtx;
   }
-  function beepTone(ctx, startAt, freq, dur) {
+  function beepTone(ctx, startAt, freq, dur, wave) {
     var osc = ctx.createOscillator();
     var gain = ctx.createGain();
-    osc.type = "sine";
+    osc.type = wave || "sine";
     osc.frequency.setValueAtTime(freq, startAt);
     // экспоненциальная огибающка — щелчок вместо резкого прямоугольника на границах
     gain.gain.setValueAtTime(0.0001, startAt);
@@ -186,6 +186,20 @@
       var t0 = ctx.currentTime;
       beepTone(ctx, t0, 880, 0.12);
       beepTone(ctx, t0 + 0.13, 1175, 0.12);
+    } catch (e) {
+      // звук — не критичный путь, тост всё равно покажется
+    }
+  }
+  // Сигнал pre-SLA. Отличается от «назначено» по трём признакам сразу, чтобы агент
+  // различал их на слух, не глядя на экран: ритм (три коротких ноты вместо двух),
+  // высота (одна нота 1480 Гц без подъёма вместо восходящей пары 880 → 1175) и тембр
+  // (triangle вместо sine). Итог: назначение — «дин-дон», сгорание — «пи-пи-пи».
+  function beepSla(ctx) {
+    try {
+      var t0 = ctx.currentTime;
+      beepTone(ctx, t0, 1480, 0.09, "triangle");
+      beepTone(ctx, t0 + 0.17, 1480, 0.09, "triangle");
+      beepTone(ctx, t0 + 0.34, 1480, 0.09, "triangle");
     } catch (e) {
       // звук — не критичный путь, тост всё равно покажется
     }
@@ -207,7 +221,20 @@
     }, delay);
   }
 
-  function playSlaSoundOnce(key) { playSoundOnce(key); }
+  // Тот же порядок, что у звука назначения: сначала убеждаемся, что сыграть можем, и
+  // только потом берём claim. Обратный порядок оставлял браузер в тишине — вкладка с
+  // suspended-контекстом забирала событие себе.
+  var SLA_SOUND_CLAIM_KEY = "asgn_sla_sound_claim";
+  function playSlaSoundOnce(key) {
+    var delay = isVisible() ? 0 : 400;
+    setTimeout(function () {
+      var ctx = ensureAudioCtx();
+      if (!ctx) return;
+      if (ctx.state === "suspended") { try { ctx.resume(); } catch (e) {} }
+      if (ctx.state !== "running") return;
+      if (claimOnce(SLA_SOUND_CLAIM_KEY, key)) beepSla(ctx);
+    }, delay);
+  }
 
   // ——— Оверлей в top.document: идемпотентно по фиксированным id (SPA может
   // пересоздавать iframe плагина — элементы не плодятся, переиспользуются).
@@ -749,6 +776,30 @@
     }
   }
 
+  // Системное уведомление об отсчёте — тем же claim и тем же правилом «только скрытая
+  // вкладка», что у назначения: иначе человек, который смотрит на страницу, получит
+  // и тост, и всплывашку ОС об одном и том же.
+  var SLA_NOTE_CLAIM_KEY = "asgn_sla_note_claim";
+  function systemNotifySla(data, key, ticketUrlTpl) {
+    try {
+      if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+      if (isVisible()) return;
+      if (!claimOnce(SLA_NOTE_CLAIM_KEY, key)) return;
+      var left = Number(data.deadlineTs) * 1000 - Date.now();
+      var n = new Notification("⏳ SLA по тикету #" + data.ticketId + " через " + mmss(left), {
+        body: data.title ? String(data.title) : "",
+        tag: "asgn-sla-" + data.ticketId,
+      });
+      n.onclick = function () {
+        try {
+          window.top.focus();
+          window.top.location.href = ticketUrlTpl.replace("{id}", encodeURIComponent(String(data.ticketId)));
+        } catch (e) {}
+        n.close();
+      };
+    } catch (e) {}
+  }
+
   // ——— Пачка догона копится и показывается одним тостом. События приезжают отдельными
   // фреймами подряд, поэтому ждём короткую паузу после последнего: за это время
   // приходит вся пачка, и человек получает одну сводку с одним звуком вместо десяти
@@ -839,7 +890,11 @@
       try { data = JSON.parse(ev.data); } catch (e) { return; }
       if (!data || !data.ticketId || !data.deadlineTs) return;
       var created = renderSlaToast(data, TICKET_URL);
-      if (created) playSlaSoundOnce(data.ticketId + ":" + data.deadlineTs);
+      if (created) {
+        var soundKey = data.ticketId + ":" + data.deadlineTs;
+        playSlaSoundOnce(soundKey);
+        systemNotifySla(data, soundKey, TICKET_URL);
+      }
     });
     es.addEventListener("pre_sla_clear", function (ev) {
       var data;
