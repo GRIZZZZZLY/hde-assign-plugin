@@ -627,6 +627,25 @@ test("вебхук передаёт метки в engine.submit", async () => {
   assert.deepEqual(calls, [["10", { channel: "tg", kind: "call", via: "" }]]);
 });
 
+// Пустой график на следующий месяц должен быть виден ЗАРАНЕЕ: 1-го числа в 00:00
+// пустой табель молча раскрывает окно раздачи в 24/7 и делает кандидатом любого,
+// кто просто не закрыл браузер. Порог 25-е — как у ночного импорта.
+test("problems: с 25-го числа виден пустой следующий месяц", async () => {
+  const db = openDb(":memory:");
+  const t25 = Math.floor(Date.UTC(2026, 8, 25, 9, 0, 0) / 1000);  // 25.09.2026 12:00 МСК
+  const t24 = Math.floor(Date.UTC(2026, 8, 24, 9, 0, 0) / 1000);  // 24.09.2026 12:00 МСК
+  const app25 = createApp({ db, engine: stubEngine(), hde: stubHde(), secret: SECRET, hdeOrigin: "https://acc.example", now: () => t25 });
+  const app24 = createApp({ db, engine: stubEngine(), hde: stubHde(), secret: SECRET, hdeOrigin: "https://acc.example", now: () => t24 });
+  let r = await request(app25).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(r.body.problems.scheduleNextMonthMissing, true);
+  r = await request(app24).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(r.body.problems.scheduleNextMonthMissing, false, "до 25-го не алярмим");
+
+  replaceShiftsMonth(db, "2026-10", [{ userId: "1", date: "2026-10-01", type: "shift", start: "09:00", end: "18:00" }]);
+  r = await request(app25).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(r.body.problems.scheduleNextMonthMissing, false, "график заведён — алярм снят");
+});
+
 // Отказ внешнего ИИ-звена (n8n) невидим напрямую: ни метрик, ни health, учётка HDE
 // общая с плагином. Судить можно только по нашему потоку — сколько вебхуков пришло
 // за час и какая доля раздач доехала страховкой.

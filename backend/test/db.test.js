@@ -82,6 +82,23 @@ test("openDb: вычищает старые записи «скип: выклю�
   rmSync(dir, { recursive: true, force: true });
 });
 
+// Старая схема помечала завершённую задачу state='done' и строку не удаляла; на проде
+// таких накопилось 1878. Текущий finishTask удаляет строку, а мёртвый груз вычищаем
+// при открытии базы — по образцу чистки skipped_disabled.
+test("openDb: вычищает завершённые задачи старой схемы", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hde-db-"));
+  const file = join(dir, "t.sqlite");
+  const db1 = openDb(file);
+  db1.prepare("INSERT INTO tasks(ticket_id, received_ts, state) VALUES('1', 100, 'done')").run();
+  addTask(db1, "2", 200); // pending — переживает открытие (persist-first)
+  db1.close();
+  const db2 = openDb(file);
+  assert.equal(db2.prepare("SELECT COUNT(*) c FROM tasks").get().c, 1);
+  assert.deepEqual(pendingTasks(db2).map((t) => t.ticket_id), ["2"]);
+  db2.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test("очередь: FIFO, уникальность, attempts", () => {
   const db = openDb(":memory:");
   queuePush(db, "1", 100);

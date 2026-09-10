@@ -62,6 +62,10 @@ const hde = createHde({
 const notifier = createNotifier();
 const engine = createEngine({
   db, hde, notifier,
+  // Ретенция журнала назначений и ошибок. Дефолт 7 суток, но на длинном замере
+  // «сколько плагин экономит времени» данные должны пережить сам замер — иначе к его
+  // концу в базе остаётся только последняя неделя. Env, чтобы менять без правки кода.
+  retentionSec: (Number(process.env.JOURNAL_RETENTION_DAYS) || 7) * 86400,
   // Одна строка на решение в stdout → journald. До этого разбор «раздача встала,
   // а ошибок нет» вёлся только по SQLite, без привязки к минуте инцидента.
   logLine: (m) => console.log(`${new Date().toISOString()} ${m}`),
