@@ -11,7 +11,10 @@ export function createNotifier({
   const subscribers = new Set(); // { res, userId }
   // Буфер держит РАЗОБРАННОЕ событие, а не готовый фрейм: при replay то же событие
   // уходит с меткой catchup (см. subscribe), то есть сериализуется иначе, чем живьём.
-  const buffer = [];             // { id, userId, ts, data }
+  // type в записи обязателен: replay пересобирает фрейм заново, а имя события решает,
+  // кто его получит на клиенте (onmessage — только безымянные), и нужен ли отсчёту
+  // отбор по протухшему дедлайну (см. subscribe).
+  const buffer = [];             // { id, userId, ts, type, data }
   let seq = 0;
   let hbTimer = null;
 
