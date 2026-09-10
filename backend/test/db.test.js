@@ -9,6 +9,7 @@ import {
   queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, logErrorThrottled, recentErrors,
   getListSetting, seedListSetting, pruneOld, getShiftsForDates, usersWithShiftsInMonth, getShiftsMonth, replaceShiftsMonth, operatorIds,
   operatorsList, migrateLabels, lastCallMap, viaCountsSince,
+  slaAlertActive, slaAlertInsert, slaAlertClear, slaAlertsActiveForUser, slaCountsSince,
 } from "../src/db.js";
 
 test("settings: дефолт и запись", () => {
@@ -174,7 +175,7 @@ test("pruneOld: удаляет старое из обеих таблиц, све
 
   const removed = pruneOld(db, 900);
 
-  assert.deepEqual(removed, { assignments: 1, errors: 1, shifts: 0 });
+  assert.deepEqual(removed, { assignments: 1, errors: 1, shifts: 0, slaAlerts: 0 });
   const journal = recentResults(db, 10);
   assert.equal(journal.length, 1);
   assert.equal(journal[0].ticket_id, "fresh");
@@ -370,4 +371,63 @@ test("lastCallMap уважает окно", () => {
   const db = openDb(":memory:");
   logResult(db, { ticketId: "1", userId: "5", result: "assigned", kind: "call" }, 100);
   assert.deepEqual(lastCallMap(db, 200), {});
+});
+
+test("sla_alerts: insert + слепок живого алярма по тикету", () => {
+  const db = openDb(":memory:");
+  slaAlertInsert(db, { ticketId: "42", userId: "98", title: "Тема", firedTs: 1000, deadlineTs: 1180 });
+  const a = slaAlertActive(db, "42", 400);
+  assert.equal(a.user_id, "98");
+  assert.equal(a.deadline_ts, 1180);
+  assert.equal(a.cleared_ts, null);
+  assert.equal(slaAlertActive(db, "43", 400), undefined, "чужой тикет не находится");
+});
+
+test("sla_alerts: погашенный и слишком старый алярм живыми не считаются", () => {
+  const db = openDb(":memory:");
+  slaAlertInsert(db, { ticketId: "42", userId: "98", title: "", firedTs: 1000, deadlineTs: 1180 });
+  assert.ok(slaAlertActive(db, "42", 400), "пока живой");
+  slaAlertClear(db, "42", 1100);
+  assert.equal(slaAlertActive(db, "42", 400), undefined, "погашенный — не живой");
+
+  slaAlertInsert(db, { ticketId: "77", userId: "98", title: "", firedTs: 1000, deadlineTs: 1180 });
+  assert.equal(slaAlertActive(db, "77", 1500), undefined, "старше окна дедупа — не живой");
+});
+
+test("sla_alerts: clear возвращает адресатов и гасит только непогашенные", () => {
+  const db = openDb(":memory:");
+  slaAlertInsert(db, { ticketId: "42", userId: "98", title: "", firedTs: 1000, deadlineTs: 1180 });
+  assert.deepEqual(slaAlertClear(db, "42", 1100).map((r) => r.user_id), ["98"]);
+  assert.deepEqual(slaAlertClear(db, "42", 1150), [], "повторный стоп — некого уведомлять");
+  assert.deepEqual(slaAlertClear(db, "999", 1150), [], "неизвестный тикет — тишина");
+});
+
+test("sla_alerts: догон отдаёт только живые с дедлайном в будущем", () => {
+  const db = openDb(":memory:");
+  slaAlertInsert(db, { ticketId: "1", userId: "98", title: "A", firedTs: 1000, deadlineTs: 1180 });
+  slaAlertInsert(db, { ticketId: "2", userId: "98", title: "B", firedTs: 900, deadlineTs: 1080 }); // просрочен
+  slaAlertInsert(db, { ticketId: "3", userId: "98", title: "C", firedTs: 1000, deadlineTs: 1200 });
+  slaAlertInsert(db, { ticketId: "4", userId: "77", title: "D", firedTs: 1000, deadlineTs: 1200 }); // чужой
+  slaAlertClear(db, "3", 1050);                                                                    // погашен
+  const rows = slaAlertsActiveForUser(db, "98", 1100);
+  assert.deepEqual(rows.map((r) => r.ticket_id), ["1"]);
+  assert.equal(rows[0].title, "A");
+});
+
+test("sla_alerts: счётчики за сутки", () => {
+  const db = openDb(":memory:");
+  slaAlertInsert(db, { ticketId: "1", userId: "98", title: "", firedTs: 1000, deadlineTs: 1180 });
+  slaAlertInsert(db, { ticketId: "2", userId: "98", title: "", firedTs: 1000, deadlineTs: 1180 });
+  slaAlertInsert(db, { ticketId: "3", userId: "98", title: "", firedTs: 100, deadlineTs: 280 }); // вне окна
+  slaAlertClear(db, "1", 1100);
+  assert.deepEqual(slaCountsSince(db, 500), { fired: 2, cleared: 1 });
+});
+
+test("pruneOld: чистит и sla_alerts по fired_ts", () => {
+  const db = openDb(":memory:");
+  slaAlertInsert(db, { ticketId: "1", userId: "98", title: "", firedTs: 100, deadlineTs: 280 });
+  slaAlertInsert(db, { ticketId: "2", userId: "98", title: "", firedTs: 1000, deadlineTs: 1180 });
+  const removed = pruneOld(db, 900);
+  assert.equal(removed.slaAlerts, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM sla_alerts").get().c, 1);
 });

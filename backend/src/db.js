@@ -78,6 +78,26 @@ export function openDb(path) {
     -- Диапазонные выборки по датам (месяц, сегодня+вчера, ретенция) — PK начинается
     -- с user_id и по date не помогает.
     CREATE INDEX IF NOT EXISTS idx_shifts_date ON shifts(date);
+    -- Pre-SLA алярмы: «клиент ждёт, SLA на ответ сгорит через warnSec». Таймер отдаёт
+    -- правило диспетчера HDE, здесь только факт и дедлайн — фонового опроса нет.
+    -- id, а не ticket_id PK: один тикет проходит несколько циклов «клиент написал →
+    -- сотрудник ответил» за день, и история нужна счётчикам «Проблем».
+    CREATE TABLE IF NOT EXISTS sla_alerts (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id   TEXT    NOT NULL,
+      user_id     TEXT    NOT NULL,
+      title       TEXT    NOT NULL DEFAULT '',
+      fired_ts    INTEGER NOT NULL,
+      deadline_ts INTEGER NOT NULL,
+      cleared_ts  INTEGER
+    );
+    -- Дедуп по тикету и стоп-сигнал бьют по непогашенным — частичный индекс убирает SCAN
+    -- (стоп-вебхук приходит на КАЖДЫЙ ответ сотрудника в отделе, это десятки раз в день).
+    CREATE INDEX IF NOT EXISTS idx_sla_ticket_open ON sla_alerts(ticket_id) WHERE cleared_ts IS NULL;
+    -- Догон при подключении агента: живые алярмы конкретного пользователя.
+    CREATE INDEX IF NOT EXISTS idx_sla_user_deadline ON sla_alerts(user_id, deadline_ts) WHERE cleared_ts IS NULL;
+    -- Ретенция и счётчики за сутки идут по fired_ts.
+    CREATE INDEX IF NOT EXISTS idx_sla_fired ON sla_alerts(fired_ts);
   `);
   migrateLabels(db);
   // Частичный индекс под кулдаун звонков: создаётся ПОСЛЕ миграции, иначе колонки
@@ -226,6 +246,53 @@ export function assignedForUserSince(db, userId, sinceTs) {
   ).all(String(userId), sinceTs);
 }
 
+// — Pre-SLA алярмы: локальный SQLite, HDE не трогаем —
+
+// Живой алярм по тикету: не погашен и выстрелил не раньше sinceTs. На нём стоит дедуп
+// (повторный вебхук того же цикла ничего не публикует) — семантика повторного
+// срабатывания события диспетчера живьём не проверена, и дедуп делает нас к ней
+// нечувствительными.
+export function slaAlertActive(db, ticketId, sinceTs) {
+  return db.prepare(
+    "SELECT * FROM sla_alerts WHERE ticket_id = ? AND cleared_ts IS NULL AND fired_ts >= ? ORDER BY id DESC LIMIT 1"
+  ).get(String(ticketId), sinceTs);
+}
+
+export function slaAlertInsert(db, { ticketId, userId, title = "", firedTs, deadlineTs }) {
+  const r = db.prepare(
+    "INSERT INTO sla_alerts(ticket_id, user_id, title, fired_ts, deadline_ts) VALUES(?, ?, ?, ?, ?)"
+  ).run(String(ticketId), String(userId), String(title).slice(0, 300), firedTs, deadlineTs);
+  return Number(r.lastInsertRowid);
+}
+
+// Гасит все непогашенные алярмы тикета и отдаёт, кого уведомить о снятии. Пустой массив —
+// штатный и самый частый случай: стоп-вебхук приходит на каждый ответ сотрудника, а
+// алярм по этому тикету обычно не выстреливал.
+export function slaAlertClear(db, ticketId, ts) {
+  const rows = db.prepare(
+    "SELECT DISTINCT user_id FROM sla_alerts WHERE ticket_id = ? AND cleared_ts IS NULL"
+  ).all(String(ticketId));
+  if (!rows.length) return [];
+  db.prepare("UPDATE sla_alerts SET cleared_ts = ? WHERE ticket_id = ? AND cleared_ts IS NULL")
+    .run(ts, String(ticketId));
+  return rows;
+}
+
+// Догон при подключении агента: живые алярмы с дедлайном в будущем. Отдаётся при КАЖДОМ
+// подключении, независимо от since — перезагрузил страницу, отсчёт должен появиться снова.
+export function slaAlertsActiveForUser(db, userId, nowTs) {
+  return db.prepare(
+    "SELECT ticket_id, title, fired_ts, deadline_ts FROM sla_alerts WHERE user_id = ? AND cleared_ts IS NULL AND deadline_ts > ? ORDER BY deadline_ts"
+  ).all(String(userId), nowTs);
+}
+
+export function slaCountsSince(db, sinceTs) {
+  const r = db.prepare(
+    "SELECT COUNT(*) AS fired, SUM(CASE WHEN cleared_ts IS NOT NULL THEN 1 ELSE 0 END) AS cleared FROM sla_alerts WHERE fired_ts >= ?"
+  ).get(sinceTs);
+  return { fired: Number(r.fired || 0), cleared: Number(r.cleared || 0) };
+}
+
 // — Табель смен (Вариант «график»): только локальный SQLite, HDE не трогаем —
 
 export function getShiftsForDates(db, dates) {
@@ -333,5 +400,9 @@ export function pruneOld(db, olderThanTs, shiftsBeforeDate) {
   const shifts = shiftsBeforeDate
     ? db.prepare("DELETE FROM shifts WHERE date < ?").run(shiftsBeforeDate).changes
     : 0;
-  return { assignments, errors, shifts };
+  // Алярмы pre-SLA: та же 7-дневная ретенция, что у журнала. По fired_ts, а не по
+  // deadline_ts — второй у просроченного всегда в прошлом, и разницы нет, но fired_ts
+  // покрыт индексом и совпадает по смыслу с ts остальных таблиц.
+  const slaAlerts = db.prepare("DELETE FROM sla_alerts WHERE fired_ts < ?").run(olderThanTs).changes;
+  return { assignments, errors, shifts, slaAlerts };
 }
