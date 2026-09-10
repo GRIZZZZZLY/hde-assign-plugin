@@ -16,6 +16,12 @@
     --asg-text: #2c3338;        --asg-muted: #6a757b;          --asg-faint: #b6c0c6;
     --asg-border: #e4e9ec;      --asg-border-strong: #d5dce0;  --asg-row-line: #f0f3f5;
     --asg-bg: #f0f3f5;          --asg-card: #ffffff;           --asg-thead: #fafbfc;
+    /* Нейтральная «фишка» (бейдж, чип, сегмент, тост) и состояния наведения — были
+       рассыпаны литералами #eef1f3 / #f7f9fa / #b9c4ca по всему файлу, включая
+       вкладку табеля со своей палитрой. Один набор на обе вкладки. */
+    --asg-chip: #eef1f3;        --asg-chip-text: #5c676d;
+    --asg-hover: #f7f9fa;       --asg-border-hover: #b9c4ca;   --asg-danger-hover: #a93226;
+    --asg-row-alt: #fbfcfd;     --asg-row-hover: #f5fafb;
     --asg-radius: 10px;         --asg-radius-sm: 8px;          --asg-pill: 999px;
     --asg-shadow: 0 1px 2px rgba(16,32,39,.05), 0 2px 8px rgba(16,32,39,.06);
     --asg-dur: 180ms;
@@ -33,17 +39,17 @@
   .asg-topbar { position: sticky; top: 0; z-index: 20; background: var(--asg-card); border-bottom: 1px solid var(--asg-border); box-shadow: 0 1px 2px rgba(16,32,39,.04); }
   .asg-topbar-inner { padding: 14px 20px 12px; display: flex; flex-direction: column; gap: 10px; }
   .asg-head-row { display: flex; align-items: center; gap: 12px; }
-  .asg-title { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
+  .asg-title { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
   .asg-spacer { flex: 1; }
   #asg-updated { font-size: 12px; color: var(--asg-muted); }
   #asg-updated b { font-weight: 600; color: var(--asg-text); }
-  .asg-badge { display: inline-flex; align-items: center; gap: 7px; padding: 3px 12px 3px 10px; border-radius: var(--asg-pill); font-size: 12px; font-weight: 650; background: #eef1f3; color: #667; }
+  .asg-badge { display: inline-flex; align-items: center; gap: 7px; padding: 3px 12px 3px 10px; border-radius: var(--asg-pill); font-size: 12px; font-weight: 650; background: var(--asg-chip); color: var(--asg-chip-text); }
   .asg-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--asg-faint); flex: none; }
   .asg-badge.asg-ok   { background: var(--asg-success-tint); color: var(--asg-success-text); } .asg-badge.asg-ok .asg-dot { background: var(--asg-success); }
   .asg-badge.asg-warn { background: var(--asg-warn-tint);    color: var(--asg-warn-text); }    .asg-badge.asg-warn .asg-dot { background: var(--asg-warn); }
   .asg-badge.asg-err  { background: var(--asg-danger-tint);  color: var(--asg-danger-deep); }  .asg-badge.asg-err .asg-dot { background: var(--asg-danger); }
   #asg-refresh { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex: none; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-radius-sm); background: var(--asg-card); color: var(--asg-text); cursor: pointer; transition: border-color var(--asg-dur), background var(--asg-dur); }
-  #asg-refresh:hover { background: #f7f9fa; border-color: #b9c4ca; }
+  #asg-refresh:hover { background: var(--asg-hover); border-color: var(--asg-border-hover); }
   .asg-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; font-size: 12px; color: var(--asg-muted); }
   .asg-metric { display: inline-flex; align-items: center; gap: 8px; }
   .asg-summary b { font-weight: 600; color: var(--asg-text); }
@@ -98,17 +104,31 @@
     min-height: 32px; padding: 6px 10px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-radius-sm);
     font: inherit; font-size: 13px; color: var(--asg-text); background: var(--asg-card); transition: border-color var(--asg-dur), box-shadow var(--asg-dur);
   }
-  #asg-root input:focus, #asg-root select:focus { border-color: var(--asg-accent); outline: none; box-shadow: 0 0 0 3px rgba(0,165,181,.15); }
+  #asg-root input:focus, #asg-root select:focus { border-color: var(--asg-accent); outline: none; box-shadow: 0 0 0 3px rgba(0,165,181,.28); }
   #asg-limit { width: 76px; }
   .asg-limit-row { margin-top: 16px; }
+  /* Пояснение под полем настройки: что произойдёт, а не как называется параметр.
+     Настройки раздачи читает админ раз в полгода — подпись поля («Пауза, сек») сама
+     по себе не отвечает на вопрос «а если пауза у всех сразу». */
+  .asg-hint { margin: 6px 0 0; font-size: 12px; line-height: 1.45; color: var(--asg-muted); }
+  /* Раскрывашка для редких настроек. Тот же приём, что у «Не в раздаче» на вкладке
+     табеля (.shg-imp-map-title), но в своём неймспейсе: выглядит подписью, кликается,
+     доступна с клавиатуры. */
+  .asg-disclose { display: flex; align-items: center; gap: 6px; min-height: 32px; margin-top: 12px;
+                  font: 650 13px/1.4 inherit; color: var(--asg-text); background: none; border: 0;
+                  padding: 4px 0; cursor: pointer; }
+  .asg-disclose:hover { color: var(--asg-accent-deep); }
+  .asg-disclose:focus-visible { outline: 2px solid var(--asg-accent); outline-offset: 2px; }
   /* Скрыто визуально, доступно скринридеру (смысл цветной точки, полные заголовки колонок) */
   .asg-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
   /* ——— Сегмент-контрол (вертикальный: колонка узкая, подписи вариантов не режем) ——— */
-  .asg-seg { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 4px; background: #eef1f3; border-radius: var(--asg-radius-sm); }
+  .asg-seg { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 4px; background: var(--asg-chip); border-radius: var(--asg-radius-sm); }
   .asg-seg button { display: block; width: 100%; min-height: 44px; padding: 7px 12px; border: none; border-radius: 6px; background: transparent; color: var(--asg-muted); font: inherit; text-align: left; cursor: pointer; transition: background var(--asg-dur), color var(--asg-dur), box-shadow var(--asg-dur); }
   .asg-seg-t { display: block; font-size: 13px; font-weight: 600; }
-  .asg-seg-sub { display: block; font-size: 11px; margin-top: 1px; color: #8a959b; }
+  /* 12px, а не 11px, и текст цвета --asg-muted: на фоне #eef1f3 прежний #8a959b давал
+     контраст ~2.9:1 — подпись, которая и объясняет, чем варианты отличаются. */
+  .asg-seg-sub { display: block; font-size: 12px; margin-top: 1px; color: var(--asg-muted); }
   .asg-seg button.active { background: var(--asg-accent); color: #fff; box-shadow: 0 1px 3px rgba(0,120,132,.35); cursor: default; }
   .asg-seg button.active .asg-seg-sub { color: rgba(255,255,255,.85); }
 
@@ -124,7 +144,7 @@
   .asg-switch input:checked + .asg-slider-lg:after { left: 22px; }
 
   /* ——— Главный тумблер (акцентный бокс) ——— */
-  .asg-main-toggle { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 14px; border-radius: var(--asg-radius-sm); background: #f4f6f8; border: 1px solid var(--asg-border); transition: background var(--asg-dur), border-color var(--asg-dur); }
+  .asg-main-toggle { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 14px; border-radius: var(--asg-radius-sm); background: var(--asg-chip); border: 1px solid var(--asg-border); transition: background var(--asg-dur), border-color var(--asg-dur); }
   /* Компактных переопределений .asg-mode больше нет: «Раздача сегодня» переехала в
      свою колонку, ужимать режим ради сгиба не нужно — вернулись полные 44px у кнопок. */
   .asg-main-toggle.asg-on { background: var(--asg-accent-tint); border-color: rgba(0,165,181,.35); }
@@ -132,20 +152,30 @@
   .asg-main-title { display: block; font-size: 14px; font-weight: 650; }
   .asg-main-sub { display: block; font-size: 12px; color: var(--asg-muted); margin-top: 2px; }
 
-  /* ——— Подтверждение аварийного тормоза ——— */
-  #asg-stop-confirm { display: none; margin-top: 10px; padding: 12px 14px; background: var(--asg-danger-tint); border: 1px solid rgba(245,108,108,.45); border-radius: var(--asg-radius-sm); }
+  /* ——— Инлайн-подтверждение опасного действия ———
+     Аварийный тормоз завёл этот паттерн, вкладка табеля переиспользует его вместо
+     нативного confirm(): последствие названо словами, опасная кнопка отделена от
+     «Отмены», фокус по умолчанию — на отмене, Esc закрывает. */
+  #asg-stop-confirm { display: none; }
+  .asg-confirm { margin-top: 10px; padding: 12px 14px; background: var(--asg-danger-tint); border: 1px solid rgba(245,108,108,.45); border-radius: var(--asg-radius-sm); }
   .asg-confirm-title { font-size: 13px; font-weight: 600; color: var(--asg-danger-deep); }
+  .asg-confirm-text { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--asg-text); }
+  .asg-confirm-text b { font-weight: 650; }
   .asg-confirm-btns { display: flex; gap: 8px; margin-top: 10px; }
 
 
   /* ——— Кнопки ——— */
   .asg-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 7px 14px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-radius-sm); background: var(--asg-card); color: var(--asg-text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background var(--asg-dur), border-color var(--asg-dur); }
-  .asg-btn:hover { background: #f7f9fa; border-color: #b9c4ca; }
+  .asg-btn:hover:not(:disabled) { background: var(--asg-hover); border-color: var(--asg-border-hover); }
   .asg-btn-primary { background: var(--asg-accent); border-color: var(--asg-accent); color: #fff; }
-  .asg-btn-primary:hover { background: var(--asg-accent-hover); border-color: var(--asg-accent-hover); }
+  .asg-btn-primary:hover:not(:disabled) { background: var(--asg-accent-hover); border-color: var(--asg-accent-hover); }
   .asg-btn-danger { background: var(--asg-danger-deep); border-color: var(--asg-danger-deep); color: #fff; }
-  .asg-btn-danger:hover { background: #a93226; border-color: #a93226; }
+  .asg-btn-danger:hover:not(:disabled) { background: var(--asg-danger-hover); border-color: var(--asg-danger-hover); }
   .asg-btn-sm { min-height: 32px; padding: 6px 12px; font-size: 12px; }
+  /* Раскрывашка: шеврон рисуется, а не набирается глифом ▸/▾ — один и тот же элемент
+     у «Ещё N», маппинга имён и «Не в раздаче», поворот на 90° = раскрыто. */
+  .asg-caret { display: inline-flex; flex: none; transition: transform var(--asg-dur); }
+  .asg-caret.asg-caret-open { transform: rotate(90deg); }
 
   /* ——— Раздача сегодня (сводка + канал сотрудника) ——— */
   .asg-rcard { padding: 18px 0 8px; overflow: hidden; }
@@ -157,37 +187,39 @@
   /* max-width: в двух- и одноколоночной раскладке карточка широкая, и без потолка
      колонки таблицы разъезжались — имя у левого края, цифры где-то справа */
   table.asg-sum { width: 100%; max-width: 560px; border-collapse: collapse; font-size: 13px; }
-  .asg-sum th { text-align: left; color: #7a8496; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .03em; padding: 6px 8px 4px; position: sticky; top: 0; background: #fff; white-space: nowrap; }
+  .asg-sum th { text-align: left; color: var(--asg-muted); font-weight: 650; font-size: 12px; padding: 6px 8px 4px; position: sticky; top: 0; background: var(--asg-card); white-space: nowrap; }
   .asg-sum td { padding: 4px 8px; border-top: 1px solid var(--asg-row-line); }
   .asg-sum .asg-sum-n { font-weight: 700; font-size: 15px; }
   .asg-sum .asg-sum-num { text-align: right; }
   /* имя не должно выдавливать колонку канала: переносим по словам, а не режем —
      обрезка съедала пометку «по online» до «no onli…» */
   .asg-sum-name { line-height: 1.3; }
-  .asg-sum .asg-sum-dim td { color: #8a93a3; }
+  .asg-sum .asg-sum-dim td { color: var(--asg-muted); }
   /* Точка = статус сотрудника в HDE. Серая — статус ещё не загружен (панель не
      опрашивает HDE фоном, статусы приезжают по кнопке «Обновить из HDE»). */
-  .asg-sum-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; }
-  .asg-sum-dot.asg-st-online { background: #16a34a; }
+  .asg-sum-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--asg-border-strong); }
+  .asg-sum-dot.asg-st-online { background: var(--asg-success); }
   .asg-sum-dot.asg-st-hold   { background: var(--asg-warn); }
   .asg-sum-dot.asg-st-off    { background: var(--asg-danger); }
   .asg-sum-more { padding: 10px 20px 2px; }
   /* раскрытая секция «вне смены» не должна читаться продолжением основного списка */
   #asg-sum-extra tr:first-child td { border-top: 2px solid var(--asg-border-strong); }
-  .asg-sum-soft { color: #8a93a3; font-size: 11px; }
+  .asg-sum-soft { color: var(--asg-muted); font-size: 12px; }
   /* расхождение табеля с реальностью — заметнее обычной пометки, но не алярм */
-  .asg-sum-warn { color: var(--asg-warn-text); font-size: 11px; font-weight: 600; }
+  .asg-sum-warn { color: var(--asg-warn-text); font-size: 12px; font-weight: 600; }
   .asg-chan-cell { width: 1%; white-space: nowrap; }
   #asg-root select.asg-chan { width: 134px; min-height: 30px; padding: 4px 6px; border: 1px solid var(--asg-border-strong); border-radius: 6px; background: var(--asg-card); color: var(--asg-text); font: inherit; font-size: 12px; cursor: pointer; transition: border-color var(--asg-dur), background var(--asg-dur), box-shadow var(--asg-dur); }
-  #asg-root select.asg-chan:hover { border-color: #b9c4ca; }
+  #asg-root select.asg-chan:hover { border-color: var(--asg-border-hover); }
   /* канал сужен (не «все») — видно строкой, не читая текст селекта */
   #asg-root select.asg-chan.asg-chan-set { border-color: rgba(0,165,181,.5); background: var(--asg-accent-tint); color: var(--asg-accent-deep); font-weight: 600; }
 
   /* ——— Проблемы / Очередь ——— */
-  .asg-problems { border: 1px solid rgba(245,108,108,.45); border-left: 3px solid var(--asg-danger); color: var(--asg-text); }
+  /* Толстой цветной полосы слева нет: рамка danger по всему периметру и заголовок
+     «Проблемы» тем же цветом уже несут сигнал, а 3px-полоса дублировала его. */
+  .asg-problems { border: 1px solid var(--asg-danger); color: var(--asg-text); }
   .asg-problems b { color: var(--asg-muted); font-weight: 600; }
   .asg-queue-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
-  .asg-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 10px; border-radius: var(--asg-radius-sm); background: #eef1f3; border: 1px solid transparent; font-size: 13px; color: var(--asg-text); }
+  .asg-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 10px; border-radius: var(--asg-radius-sm); background: var(--asg-chip); border: 1px solid transparent; font-size: 13px; color: var(--asg-text); }
   .asg-chip.asg-q-warn { background: var(--asg-warn-tint); border-color: rgba(230,162,60,.45); }
   .asg-chip.asg-q-old  { background: var(--asg-danger-tint); border-color: rgba(245,108,108,.45); }
 
@@ -197,28 +229,32 @@
   .asg-jhead .asg-card-title { margin: 0; }
   .asg-filters { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 16px 14px; }
   .asg-filter { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 12px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-pill); background: var(--asg-card); color: var(--asg-muted); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: background var(--asg-dur), border-color var(--asg-dur), color var(--asg-dur); }
-  .asg-filter:hover { border-color: #b9c4ca; }
+  .asg-filter:hover { border-color: var(--asg-border-hover); }
   .asg-filter.active { background: var(--asg-accent-tint); border-color: rgba(0,165,181,.5); color: var(--asg-accent-deep); }
-  .asg-filter-n { font-weight: 650; color: var(--asg-faint); }
+  /* Счётчик рядом с названием фильтра — это данные, а не декор: на --asg-faint
+     он давал контраст ~1.9:1 и на светлом мониторе просто не читался. */
+  .asg-filter-n { font-weight: 650; color: var(--asg-muted); }
   .asg-filter.active .asg-filter-n { color: var(--asg-accent-deep); }
   .asg-jscroll { max-height: min(620px, 74vh); overflow: auto; border-top: 1px solid var(--asg-row-line); }
   /* Плотность под узкую колонку: те же 6 колонок, но паддинги и кегль меньше,
      «Вариант 3» в ячейке сокращён до «В3» (полное — в title). */
   .asg-jtable { width: 100%; border-collapse: collapse; font-size: 12px; }
-  .asg-jtable thead th { position: sticky; top: 0; z-index: 2; background: var(--asg-thead); text-align: left; padding: 8px 10px; font-size: 10px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--asg-muted); border-bottom: 1px solid var(--asg-border); white-space: nowrap; }
+  /* Было 10px uppercase с разрядкой — нижний предел читаемости для подписи колонки.
+     12px в обычном регистре занимает ту же ширину и читается без прищура. */
+  .asg-jtable thead th { position: sticky; top: 0; z-index: 2; background: var(--asg-thead); text-align: left; padding: 8px 10px; font-size: 12px; font-weight: 650; color: var(--asg-muted); border-bottom: 1px solid var(--asg-border); white-space: nowrap; }
   .asg-jtable thead th:last-child { width: 100%; }
   .asg-jtable td { padding: 7px 10px; border-bottom: 1px solid var(--asg-row-line); white-space: nowrap; }
   .asg-jtable td:first-child, .asg-jtable td:nth-child(4) { color: var(--asg-muted); }
   .asg-jtable td:nth-child(3) { font-weight: 500; }
   .asg-jtable td:last-child { white-space: normal; color: var(--asg-muted); }
-  .asg-jtable tbody tr:nth-child(even) { background: #fbfcfd; }
-  .asg-jtable tbody tr:hover { background: #f5fafb; }
+  .asg-jtable tbody tr:nth-child(even) { background: var(--asg-row-alt); }
+  .asg-jtable tbody tr:hover { background: var(--asg-row-hover); }
   .asg-link { font-weight: 600; }
   .asg-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: var(--asg-pill); font-size: 12px; font-weight: 650; white-space: nowrap; }
   .asg-r-assigned { background: var(--asg-success-tint); color: var(--asg-success-text); }
   .asg-r-queued   { background: var(--asg-warn-tint); color: var(--asg-warn-text); }
   .asg-r-failed   { background: var(--asg-danger-tint); color: var(--asg-danger-deep); }
-  .asg-r-skip     { background: #eef1f3; color: #5c676d; }
+  .asg-r-skip     { background: var(--asg-chip); color: var(--asg-chip-text); }
   .asg-empty { padding: 32px 16px; text-align: center; color: var(--asg-muted); border-top: 1px solid var(--asg-row-line); }
   #asg-pager { display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 10px 16px; border-top: 1px solid var(--asg-row-line); }
   #asg-pager .asg-dim b { color: var(--asg-text); font-weight: 600; }
@@ -233,77 +269,128 @@
   @keyframes asg-rotate { to { transform: rotate(360deg); } }
   .asg-flash-ok { animation: asg-flash .9s ease-out; }
   @keyframes asg-flash { 0% { box-shadow: 0 0 0 3px rgba(46,174,78,.4); } 100% { box-shadow: 0 0 0 3px rgba(46,174,78,0); } }
-  #asg-toasts { position: fixed; right: 20px; bottom: 20px; z-index: 9999; display: flex; flex-direction: column; gap: 10px; width: 320px; }
-  .asg-toast { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--asg-radius); background: var(--asg-card); border: 1px solid var(--asg-border); box-shadow: 0 6px 24px rgba(16,32,39,.14); font-size: 13px; font-weight: 600; opacity: 0; transform: translateY(8px); transition: opacity .2s ease-out, transform .2s ease-out; }
+  /* Тосты живут инлайном в строке заголовка, а не в fixed-углу экрана: панель
+     встроена в высокий iframe админки HDE, у которого свой вьюпорт, поэтому
+     right/bottom отсчитывались от низа всего iframe — «Сохранено» появлялось
+     ниже видимой области, и подтверждения не было видно вовсе. Форма — как
+     у .asg-badge рядом: одна строка, длинный текст ушивается ellipsis
+     (полный — в title), иначе ошибка распирала бы шапку. */
+  #asg-toasts { display: inline-flex; flex: 0 1 auto; min-width: 0; overflow: hidden; }
+  /* Пустой хост — display:none, иначе gap строки заголовка держал бы 12 px пустоты
+     между бейджем и остальной шапкой всё время, пока тоста нет. */
+  #asg-toasts:empty { display: none; }
+  .asg-toast { display: inline-flex; align-items: center; max-width: 100%; padding: 3px 12px; border-radius: var(--asg-pill); background: var(--asg-chip); color: var(--asg-chip-text); font-size: 12px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transform: translateY(-4px); transition: opacity .2s ease-out, transform .2s ease-out; }
   .asg-toast.asg-show { opacity: 1; transform: none; }
-  .asg-toast-ok  { border-left: 3px solid var(--asg-success); }
-  .asg-toast-err { border-left: 3px solid var(--asg-danger); color: var(--asg-danger-deep); }
+  .asg-toast-ok  { background: var(--asg-success-tint); color: var(--asg-success-text); }
+  .asg-toast-err { background: var(--asg-danger-tint);  color: var(--asg-danger-deep); }
+  /* Крестик «погасить» у гасимых строк «Проблем»: отброшенные кнопочные сигналы и
+     «Настройки и метки» (см. renderProblems) */
+  .asg-dismiss { margin-left: 8px; padding: 0 6px; border: 0; background: transparent; color: var(--asg-muted); font-size: 15px; line-height: 1; cursor: pointer; }
+  .asg-dismiss:hover { color: var(--asg-danger-deep); }
   @media (prefers-reduced-motion: reduce) {
     #asg-root *, .asg-slider, .asg-slider:after, .asg-toast { transition: none !important; }
     .asg-spin, .asg-flash-ok { animation: none !important; }
   }
 
-  /* ——— График смен (перенесено из panel/schedule.html) ——— */
-  #shg-root { font: 13px/1.45 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: #1f2430; padding: 12px; }
-  .shg-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
-  .shg-toolbar h1 { font-size: 16px; margin: 0 8px 0 0; }
-  .shg-badge { padding: 2px 10px; border-radius: 12px; background: #eef1f6; }
-  .shg-badge.shg-err { background: #fde8e8; color: #b42318; }
-  .shg-btn { padding: 5px 12px; border: 1px solid #cfd6e0; border-radius: 6px; background: #fff; cursor: pointer; }
-  .shg-btn:disabled { opacity: .5; cursor: default; }
-  .shg-btn-primary { background: #2563eb; border-color: #2563eb; color: #fff; font-weight: 600; }
-  .shg-search { padding: 5px 10px; border: 1px solid #cfd6e0; border-radius: 6px; min-width: 220px; }
-  .shg-month { font-weight: 700; min-width: 110px; text-align: center; }
-  .shg-dirty { color: #b45309; font-weight: 600; display: none; }
+  /* ——— График смен ———
+     Своей палитры и своего шрифта у вкладки больше нет: те же токены --asg-*, те же
+     кнопки, бейдж и радиусы, что у раздачи. Раньше это читалось как второй продукт,
+     склеенный с первым: синий primary против teal, свои бордеры, свой font-stack. */
+  #shg-root { color: var(--asg-text); padding: 16px 20px 40px; }
+  .shg-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  /* Навигация по месяцу — один блок: стрелки и подпись не разъезжаются среди
+     остальных семи контролов тулбара. */
+  .shg-nav { display: inline-flex; align-items: center; gap: 2px; padding: 2px; background: var(--asg-chip); border-radius: var(--asg-radius-sm); }
+  .shg-badge { display: inline-flex; align-items: center; gap: 7px; padding: 3px 12px; border-radius: var(--asg-pill); font-size: 12px; font-weight: 650; background: var(--asg-chip); color: var(--asg-chip-text); }
+  .shg-badge.shg-err { background: var(--asg-danger-tint); color: var(--asg-danger-deep); }
+  .shg-badge.shg-ok  { background: var(--asg-success-tint); color: var(--asg-success-text); }
+  .shg-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 32px; padding: 7px 14px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-radius-sm); background: var(--asg-card); color: var(--asg-text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background var(--asg-dur), border-color var(--asg-dur); }
+  .shg-btn:hover:not(:disabled) { background: var(--asg-hover); border-color: var(--asg-border-hover); }
+  .shg-btn:disabled { opacity: .5; cursor: not-allowed; }
+  .shg-btn-primary { background: var(--asg-accent); border-color: var(--asg-accent); color: #fff; }
+  .shg-btn-primary:hover:not(:disabled) { background: var(--asg-accent-hover); border-color: var(--asg-accent-hover); }
+  .shg-btn-icon { min-width: 32px; padding: 6px 9px; border-color: transparent; background: transparent; }
+  .shg-btn-icon:hover:not(:disabled) { background: var(--asg-card); border-color: var(--asg-border-strong); }
+  #shg-root input.shg-search { min-height: 32px; padding: 6px 10px; border: 1px solid var(--asg-border-strong); border-radius: var(--asg-radius-sm); font: inherit; font-size: 13px; color: var(--asg-text); background: var(--asg-card); min-width: 220px; }
+  .shg-month { font-weight: 650; min-width: 132px; text-align: center; }
+  .shg-dirty { color: var(--asg-warn-text); font-weight: 600; font-size: 12px; display: none; }
   /* кисти */
-  .shg-brushes { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
-  .shg-brush { padding: 3px 10px; border-radius: 12px; border: 2px solid transparent; cursor: pointer; user-select: none; }
-  .shg-brush.shg-active { border-color: #1f2430; }
-  .shg-custom input[type=time] { width: 84px; }
+  .shg-brushes { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .shg-brush { min-height: 28px; padding: 3px 10px; border-radius: var(--asg-pill); border: 2px solid var(--asg-border); cursor: pointer; user-select: none; font: inherit; font-size: 12px; font-weight: 600; color: var(--asg-text); transition: border-color var(--asg-dur), box-shadow var(--asg-dur); }
+  .shg-brush.shg-active { border-color: var(--asg-accent-deep); box-shadow: 0 0 0 3px var(--asg-accent-tint); }
+  .shg-brush:focus-visible { outline: 2px solid var(--asg-accent); outline-offset: 2px; }
+  .shg-brush-sep { width: 1px; height: 18px; background: var(--asg-border); flex: none; margin: 0 2px; }
+  /* Пока кисть не выбрана, клик по ячейке молча ничего не делал — подсказка держит
+     ответ на «почему не красится» рядом с самими кистями. */
+  .shg-brush-hint { font-size: 12px; color: var(--asg-muted); }
+  .shg-custom { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--asg-muted); }
+  #shg-root .shg-custom input[type=time] { width: 92px; min-height: 28px; padding: 3px 6px; border: 1px solid var(--asg-border-strong); border-radius: 6px; font: inherit; font-size: 12px; color: var(--asg-text); background: var(--asg-card); }
   /* сетка: sticky имя и шапка. Выходной бледный, смены цветные — инверсия шума Excel. */
-  .shg-wrap { overflow: auto; max-height: 72vh; border: 1px solid #e3e8ef; border-radius: 8px; }
+  .shg-wrap { overflow: auto; max-height: min(620px, 72vh); border: 1px solid var(--asg-border); border-radius: var(--asg-radius-sm); background: var(--asg-card); }
   table.shg { border-collapse: separate; border-spacing: 0; }
   /* сетка: вертикальный разделитель светлее, горизонтальный (между строками) — чуть темнее,
      шапка — явная нижняя граница 2px. Раньше border-bottom/right были #edf0f4 (почти невидимо). */
-  .shg th, .shg td { border-right: 1px solid #dfe4ec; padding: 3px 6px; white-space: nowrap; text-align: center; min-width: 52px; }
-  .shg tbody td { border-bottom: 1px solid #ccd4dc; }
-  .shg thead th { position: sticky; top: 0; background: #f7f9fc; z-index: 2; border-bottom: 2px solid #c3ccd6; }
-  .shg th.shg-name, .shg td.shg-name { position: sticky; left: 0; background: #fff; z-index: 1; text-align: left; min-width: 170px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
-  .shg thead th.shg-name { z-index: 3; background: #f7f9fc; }
-  .shg th.shg-we { color: #b42318; }            /* сб/вс в шапке */
-  .shg .shg-today { background: #eef4ff !important; box-shadow: inset 0 0 0 1px #93b4f5; }
-  .shg td.shg-cell { cursor: pointer; color: #b8c0c8; background: #fafbfc; }  /* выходной: пустая ячейка, почти белая, текста нет */
+  .shg th, .shg td { border-right: 1px solid var(--asg-border); padding: 3px 6px; white-space: nowrap; text-align: center; min-width: 52px; }
+  .shg tbody td { border-bottom: 1px solid var(--asg-border-strong); }
+  .shg thead th { position: sticky; top: 0; background: var(--asg-thead); z-index: 2; border-bottom: 2px solid var(--asg-border-strong); font-size: 12px; }
+  .shg th.shg-name, .shg td.shg-name { position: sticky; left: 0; background: var(--asg-card); z-index: 1; text-align: left; min-width: 170px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  .shg thead th.shg-name { z-index: 3; background: var(--asg-thead); }
+  .shg th.shg-we { color: var(--asg-danger-deep); }            /* сб/вс в шапке */
+  /* «Сегодня» — рамка-кольцо, а не заливка через !important: у смен фон стоит инлайном
+     (presetStyle), и заливка могла победить его только силой. Кольцо видно на любой
+     смене, а бледный фон достаётся лишь пустым ячейкам, где спорить не с чем. */
+  .shg .shg-today { box-shadow: inset 0 0 0 1px var(--asg-accent); }
+  .shg td.shg-cell:not(.shg-shift):not(.shg-vac).shg-today, .shg thead th.shg-today { background: var(--asg-accent-tint); }
+  .shg td.shg-cell { cursor: pointer; color: var(--asg-faint); background: var(--asg-thead); }  /* выходной: пустая ячейка, почти белая, текста нет */
+  /* Ячейка — управляющий элемент: в неё можно прийти табом, ходить стрелками и красить
+     Enter/Пробелом. Без этого весь табель был доступен только мышью. */
+  .shg td.shg-cell:focus-visible { outline: 2px solid var(--asg-accent); outline-offset: -2px; }
   .shg td.shg-cell.shg-shift { font-weight: 500; }               /* цвет и фон задаются inline по пресету (presetStyle) */
   .shg td.shg-cell.shg-shift.shg-shift-bold { font-weight: 700; } /* 12ч смены (ДН/НЧ) — полужирный */
   .shg td.shg-cell.shg-vac { background: #faedcd; color: #92400e; font-weight: 600; box-shadow: inset 0 0 0 1px #eeda9e; }
-  .shg-import { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 10px; }
-  .shg-imp-status { font-size: 12px; color: #4b5563; }
-  .shg-imp-status.shg-imp-err { color: #b42318; font-weight: 600; }
-  .shg-imp-report { flex: 1 1 100%; font-size: 12px; color: #4b5563; background: #f6f7f9; border-radius: 6px; padding: 6px 8px; }
-  .shg-imp-report b { color: #1f2430; }
+  .shg-import { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 12px; }
+  .shg-imp-sync { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--asg-muted); cursor: pointer; }
+  .shg-imp-status { font-size: 12px; color: var(--asg-muted); }
+  .shg-imp-status.shg-imp-err { color: var(--asg-danger-deep); font-weight: 600; }
+  /* Успех больше не серая строчка 12px рядом с кнопкой: месяц перезаписан — это
+     событие того же веса, что и подтверждение перед ним. */
+  .shg-imp-status.shg-imp-ok { display: inline-flex; align-items: center; padding: 3px 12px; border-radius: var(--asg-pill); background: var(--asg-success-tint); color: var(--asg-success-text); font-weight: 650; }
+  .shg-imp-report { flex: 1 1 100%; font-size: 12px; line-height: 1.5; color: var(--asg-muted); background: var(--asg-thead); border: 1px solid var(--asg-border); border-radius: var(--asg-radius-sm); padding: 8px 10px; }
+  .shg-imp-report b { color: var(--asg-text); }
   /* ——— Редактор маппинга «имя из шапки Google-листа → сотрудник HDE» ——— */
   .shg-imp-map-editor { margin: 10px 0 0; }
   /* Заголовок — кнопка-раскрывашка: выглядит как подпись, но кликается и доступна с клавиатуры. */
-  .shg-imp-map-title { display: flex; align-items: center; gap: 6px; font: 700 12px/1.4 inherit; color: #1f2430;
+  .shg-imp-map-title { display: flex; align-items: center; gap: 6px; min-height: 32px; font: 650 13px/1.4 inherit; color: var(--asg-text);
                        background: none; border: 0; padding: 4px 0; margin-bottom: 4px; cursor: pointer; }
-  .shg-imp-map-title:hover { color: #0b62d6; }
-  .shg-imp-map-count { font-weight: 400; color: #5b6472; }
-  .shg-imp-map-rows { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow: auto; border: 1px solid #e3e8ef; border-radius: 6px; padding: 6px 8px; background: #fff; margin-bottom: 8px; }
-  .shg-imp-map-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .shg-imp-map-title:hover { color: var(--asg-accent-deep); }
+  .shg-imp-map-title:focus-visible { outline: 2px solid var(--asg-accent); outline-offset: 2px; }
+  .shg-imp-map-count { font-weight: 400; font-size: 12px; color: var(--asg-muted); }
+  .shg-imp-map-rows { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow: auto; border: 1px solid var(--asg-border); border-radius: var(--asg-radius-sm); padding: 6px 8px; background: var(--asg-card); margin-bottom: 8px; }
+  .shg-imp-map-row { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 12px; }
   .shg-imp-map-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .shg-imp-map-warn { color: #b42318; font-weight: 600; font-size: 11px; white-space: nowrap; }
-  .shg-imp-map-select { min-width: 180px; }
-  .shg-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #16a34a; margin-right: 6px; vertical-align: 1px; }
-  .shg-soft { color: #8a93a3; font-size: 11px; margin-left: 6px; }
-  .shg-excl { color: #b0605c; font-size: 11px; font-weight: 600; margin-left: 6px; } /* сотрудник исключён из раздачи, но есть смены в этом месяце */
-  .shg-legend { margin-top: 8px; color: #5b6472; }
+  .shg-imp-map-warn { color: var(--asg-danger-deep); font-weight: 600; font-size: 12px; white-space: nowrap; }
+  #shg-root select.shg-imp-map-select { min-width: 180px; min-height: 28px; padding: 3px 6px; border: 1px solid var(--asg-border-strong); border-radius: 6px; font: inherit; font-size: 12px; color: var(--asg-text); background: var(--asg-card); cursor: pointer; }
+  /* ——— Редактор «Не в раздаче» (exclude_users) — те же строки, что у маппинга ——— */
+  label.shg-imp-map-row { cursor: pointer; }
+  .shg-excl-search { margin-bottom: 6px; }
+  .shg-excl-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .shg-excl-ghost { color: var(--asg-muted); font-size: 12px; white-space: nowrap; }
+  .shg-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--asg-success); margin-right: 6px; vertical-align: 1px; }
+  .shg-soft { color: var(--asg-muted); font-size: 12px; margin-left: 6px; }
+  .shg-excl { color: var(--asg-warn-text); font-size: 12px; font-weight: 600; margin-left: 6px; } /* сотрудник исключён из раздачи, но есть смены в этом месяце */
+  /* Легенда была абзацем из пяти предложений подряд — сплошная стена под таблицей.
+     Те же факты, но по строке на факт: их читают по одному и в разное время. */
+  .shg-legend { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--asg-border); color: var(--asg-muted); font-size: 12px; line-height: 1.6; }
+  .shg-legend div + div { margin-top: 2px; }
+  .shg-legend b { color: var(--asg-text); font-weight: 600; }
+  .shg-empty { display: none; padding: 24px 16px; text-align: center; color: var(--asg-muted); }
 
-  /* ——— Crosshair при наведении: подсветка строки и колонки, не перебивает цвет смен ——— */
-  .shg tr.shg-hl-row > td, .shg tr.shg-hl-row > th.shg-name { box-shadow: inset 0 0 0 999px rgba(37,99,235,.055); }
-  .shg .shg-hl-col { box-shadow: inset 0 0 0 999px rgba(37,99,235,.055); }
-  .shg tr.shg-hl-row > td.shg-hl-col, .shg tr.shg-hl-row > th.shg-hl-col { box-shadow: inset 0 0 0 999px rgba(37,99,235,.11); }
-  .shg td.shg-cell.shg-vac.shg-hl-col, .shg tr.shg-hl-row > td.shg-cell.shg-vac { box-shadow: inset 0 0 0 1px #eeda9e, inset 0 0 0 999px rgba(37,99,235,.055); }
-  .shg tr.shg-hl-row > td.shg-cell.shg-vac.shg-hl-col { box-shadow: inset 0 0 0 1px #eeda9e, inset 0 0 0 999px rgba(37,99,235,.11); }
+  /* ——— Crosshair при наведении и с клавиатуры: подсветка строки и колонки ——— */
+  .shg tr.shg-hl-row > td, .shg tr.shg-hl-row > th.shg-name { box-shadow: inset 0 0 0 999px rgba(0,165,181,.06); }
+  .shg .shg-hl-col { box-shadow: inset 0 0 0 999px rgba(0,165,181,.06); }
+  .shg tr.shg-hl-row > td.shg-hl-col, .shg tr.shg-hl-row > th.shg-hl-col { box-shadow: inset 0 0 0 999px rgba(0,165,181,.12); }
+  .shg td.shg-cell.shg-vac.shg-hl-col, .shg tr.shg-hl-row > td.shg-cell.shg-vac { box-shadow: inset 0 0 0 1px #eeda9e, inset 0 0 0 999px rgba(0,165,181,.06); }
+  .shg tr.shg-hl-row > td.shg-cell.shg-vac.shg-hl-col { box-shadow: inset 0 0 0 1px #eeda9e, inset 0 0 0 999px rgba(0,165,181,.12); }
 </style>
 <div id="asg-root">
   <div class="asg-tabbar" role="tablist" aria-label="Разделы панели">
@@ -315,8 +402,12 @@
   <header class="asg-topbar">
     <div class="asg-topbar-inner">
       <div class="asg-head-row">
-        <span class="asg-title">Распределение тикетов</span>
+        <h1 class="asg-title">Распределение тикетов</h1>
         <span id="asg-badge" class="asg-badge" role="status" aria-live="polite"><span class="asg-dot"></span><span id="asg-badge-text">загрузка…</span></span>
+        <!-- Хост тостов: свободное место в строке заголовка. Все вызовы toast() живут
+             в первом script-блоке (вкладка раздачи), «График смен» отчитывается своим
+             #shg-badge — привязка к шапке этой вкладки ничего не прячет. -->
+        <span id="asg-toasts" aria-live="polite"></span>
         <span class="asg-spacer"></span>
         <span id="asg-updated"></span>
         <button id="asg-refresh" type="button" title="Обновить данные" aria-label="Обновить данные"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
@@ -341,30 +432,49 @@
     <section class="asg-card asg-mode">
       <div class="asg-card-title">Режим распределения</div>
       <div class="asg-seg" id="asg-seg" role="radiogroup" aria-label="Алгоритм распределения">
-        <button type="button" role="radio" data-alg="round_robin"><span class="asg-seg-t">Вариант 1</span><span class="asg-seg-sub">по очереди</span></button>
-        <button type="button" role="radio" data-alg="least_loaded"><span class="asg-seg-t">Вариант 2</span><span class="asg-seg-sub">справедливость</span></button>
-        <button type="button" role="radio" data-alg="fair_daily"><span class="asg-seg-t">Вариант 3</span><span class="asg-seg-sub">поровну за день</span></button>
+        <!-- Первой строкой — что алгоритм делает, номер варианта второй. «Вариант 1/2/3»
+             остаётся (им оперируют в разговорах команды и в журнале), но выбирать
+             режим по номеру значило держать таблицу соответствий в голове. -->
+        <button type="button" role="radio" data-alg="round_robin"><span class="asg-seg-t">По очереди</span><span class="asg-seg-sub">Вариант 1 · каждому по кругу</span></button>
+        <button type="button" role="radio" data-alg="least_loaded"><span class="asg-seg-t">Кому меньше в работе</span><span class="asg-seg-sub">Вариант 2 · по текущей нагрузке</span></button>
+        <button type="button" role="radio" data-alg="fair_daily"><span class="asg-seg-t">Поровну за день</span><span class="asg-seg-sub">Вариант 3 · по числу заявок за день</span></button>
       </div>
-      <div class="asg-inline asg-limit-row" id="asg-limit-row">
-        <label class="asg-flabel" for="asg-limit">Лимит «в работе»</label>
-        <input type="number" id="asg-limit" min="0" max="999">
-        <span class="asg-dim" style="font-size:12px;">0 — без лимита</span>
+      <!-- Подписи полей — про поведение, а не про имя параметра. «Лимит «в работе»»
+           читалось как жёсткий стоп-кран, и админ справедливо боялся его ставить:
+           непонятно, что будет с заявкой, когда упрутся все. Теперь порог мягкий
+           (см. tryAssign в engine.js), и подпись это проговаривает словами. -->
+      <div id="asg-limit-row">
+        <div class="asg-inline asg-limit-row">
+          <label class="asg-flabel" for="asg-limit">Не больше заявок на человека</label>
+          <input type="number" id="asg-limit" min="0" max="999">
+          <span class="asg-dim" style="font-size:12px;">0 — без ограничения</span>
+        </div>
+        <p class="asg-hint">Пока есть кто-то ниже этого числа, перегруженные заявок не получают. Если перегружены все — заявка всё равно уйдёт тому, у кого открытых меньше всех, а не ляжет в очередь.</p>
       </div>
       <div id="asg-fair-block" style="display:none;">
         <div class="asg-inline asg-limit-row">
-          <label class="asg-flabel" for="asg-fair-max">Лимит «в работе»</label>
+          <label class="asg-flabel" for="asg-fair-max">Не больше заявок на человека</label>
           <input type="number" id="asg-fair-max" min="0" max="1000">
-          <span class="asg-dim" style="font-size:12px;">0 — без лимита</span>
+          <span class="asg-dim" style="font-size:12px;">0 — без ограничения</span>
         </div>
-        <div class="asg-inline asg-limit-row">
-          <label class="asg-flabel" for="asg-fair-cooldown">Пауза после выдачи, сек</label>
-          <input type="number" id="asg-fair-cooldown" min="0" max="86400">
-          <span class="asg-dim" style="font-size:12px;">0 — выкл</span>
-        </div>
-        <div class="asg-inline asg-limit-row">
-          <label class="asg-flabel" for="asg-fair-window">Окно счётчика, сек</label>
-          <input type="number" id="asg-fair-window" min="0" max="604800">
-          <span class="asg-dim" style="font-size:12px;">0 — календарный день</span>
+        <p class="asg-hint">Пока есть кто-то ниже этого числа, перегруженные заявок не получают. Если перегружены все — заявка всё равно уйдёт тому, у кого открытых меньше всех, а не ляжет в очередь.</p>
+        <!-- «Пауза после выдачи» свёрнута: её трогают раз в полгода, а в шапке карточки
+             она занимала столько же места, сколько выбор алгоритма. «Окно счётчика»
+             убрано из панели совсем — за год его ни разу не меняли, а календарный день
+             и есть тот смысл, который люди вкладывают в «поровну за день». Ключ
+             fair_window_sec жив в БД и правится через PATCH /panel/settings (как
+             department_ids), поведение по умолчанию не изменилось. -->
+        <button type="button" class="asg-disclose" id="asg-fair-more" aria-expanded="false" aria-controls="asg-fair-more-body">
+          <span class="asg-caret" id="asg-fair-more-caret" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>
+          Тонкая настройка
+        </button>
+        <div id="asg-fair-more-body" hidden>
+          <div class="asg-inline">
+            <label class="asg-flabel" for="asg-fair-cooldown">Пауза после выдачи, сек</label>
+            <input type="number" id="asg-fair-cooldown" min="0" max="86400">
+            <span class="asg-dim" style="font-size:12px;">0 — выкл</span>
+          </div>
+          <p class="asg-hint">Только что получивший заявку столько секунд пропускается — чтобы три подряд не ушли одному. Если в паузе оказались все, она отменяется: заявка не ждёт.</p>
         </div>
       </div>
       <div class="asg-field asg-limit-row" id="asg-trigger-row">
@@ -387,9 +497,9 @@
           <span class="asg-main-sub" id="asg-main-sub"></span>
         </span>
       </label>
-      <div id="asg-stop-confirm">
+      <div id="asg-stop-confirm" class="asg-confirm">
         <div class="asg-confirm-title">Остановить раздачу тикетов?</div>
-        <div class="asg-dim" style="font-size:12px;margin-top:2px;">Новые эскалации будут копиться в очереди.</div>
+        <div class="asg-confirm-text">Новые эскалации будут копиться в очереди.</div>
         <div class="asg-confirm-btns">
           <button type="button" class="asg-btn asg-btn-danger" id="asg-stop-yes">Остановить</button>
           <button type="button" class="asg-btn" id="asg-stop-no">Отмена</button>
@@ -407,9 +517,8 @@
         <button type="button" class="asg-btn asg-btn-sm" id="asg-load-btn">Обновить из HDE</button>
       </div>
       <p class="asg-rhead asg-dim asg-sum-note">
-        Показаны те, кто сегодня в смене, и те, у кого график не заполнен («по online»).
-        Канал — какие заявки получает сотрудник; по умолчанию все.
-        «Обновить из HDE» покажет статус в HDE и «в работе».
+        В списке — кто сегодня в смене и у кого график не заполнен («по online»).
+        «Обновить из HDE» подтянет статус и число тикетов в работе.
       </p>
       <div class="asg-sum-scroll">
         <table class="asg-sum">
@@ -464,25 +573,36 @@
   <div id="asg-tab-sched" role="tabpanel" aria-labelledby="asg-tab-btn-sched" hidden>
   <div id="shg-root">
     <div class="shg-toolbar">
-      <h1>График смен</h1>
-      <span id="shg-badge" class="shg-badge"><span id="shg-badge-text">не открыто</span></span>
-      <button type="button" class="shg-btn" id="shg-prev">←</button>
-      <span class="shg-month" id="shg-month"></span>
-      <button type="button" class="shg-btn" id="shg-next">→</button>
-      <input type="search" class="shg-search" id="shg-search" placeholder="Найти сотрудника…">
-      <button type="button" class="shg-btn" id="shg-copy">Копировать из прошлого месяца</button>
-      <button type="button" class="shg-btn shg-btn-primary" id="shg-save">Сохранить месяц</button>
+      <h1 class="asg-title">График смен</h1>
+      <span id="shg-badge" class="shg-badge" role="status" aria-live="polite"><span id="shg-badge-text">не открыто</span></span>
+      <!-- Стрелки и подпись месяца — одна группа: раньше семь контролов тулбара
+           стояли одним рядом без границ, и «←» читалась просто как ещё одна кнопка.
+           Стрелки без подписи скринридер читал как символы — теперь у них имена. -->
+      <span class="shg-nav">
+        <button type="button" class="shg-btn shg-btn-icon" id="shg-prev" title="Предыдущий месяц" aria-label="Предыдущий месяц"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <span class="shg-month" id="shg-month"></span>
+        <button type="button" class="shg-btn shg-btn-icon" id="shg-next" title="Следующий месяц" aria-label="Следующий месяц"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg></button>
+      </span>
+      <input type="search" class="shg-search" id="shg-search" placeholder="Найти сотрудника…" aria-label="Поиск сотрудника в графике">
+      <span class="asg-spacer"></span>
       <span class="shg-dirty" id="shg-dirty">есть несохранённые правки</span>
+      <button type="button" class="shg-btn shg-btn-primary" id="shg-save">Сохранить месяц</button>
     </div>
     <div class="shg-brushes" id="shg-brushes"></div>
     <div class="shg-import" id="shg-import">
       <button type="button" class="shg-btn" id="shg-imp-load">Загрузить из Google</button>
       <label class="shg-imp-sync"><input type="checkbox" id="shg-imp-sync"> ночная синхронизация</label>
-      <span class="shg-imp-status" id="shg-imp-status"></span>
+      <span class="shg-imp-status" id="shg-imp-status" role="status" aria-live="polite"></span>
       <button type="button" class="shg-btn shg-btn-primary" id="shg-imp-apply" disabled>Применить импорт</button>
       <div class="shg-imp-report" id="shg-imp-report" hidden></div>
     </div>
+    <!-- Инлайн-подтверждение опасных действий вкладки (перезапись месяца импортом, уход
+         с несохранёнными правками). Раньше здесь был нативный confirm(): системное окно
+         не может показать цифры diff, а вкладка раздачи для тормоза давно рисует карточку
+         с последствием словами. Содержимое собирает shgConfirm(). -->
+    <div id="shg-confirm" class="asg-confirm" hidden></div>
     <div class="shg-wrap"><table class="shg"><thead id="shg-head"></thead><tbody id="shg-body"></tbody></table></div>
+    <div class="shg-empty" id="shg-empty"></div>
     <!-- Редактор sheet_name_map: без него настройка правилась только через PATCH и, будучи
          пустой, давала 0 ячеек импорта молча. Строки — из последнего предпросмотра И уже
          сохранённой настройки (сотрудник, снятый или переименованный, остаётся виден и снимаем).
@@ -492,7 +612,7 @@
          новое имя. Второй случай раскрывает список сам (см. renderMapEditor). -->
     <div class="shg-imp-map-editor" id="shg-imp-map-editor" hidden>
       <button type="button" class="shg-imp-map-title" id="shg-imp-map-toggle" aria-expanded="false" aria-controls="shg-imp-map-body">
-        <span id="shg-imp-map-caret" aria-hidden="true">▸</span>
+        <span class="asg-caret" id="shg-imp-map-caret" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>
         Маппинг имён из таблицы → сотрудник HDE
         <span class="shg-imp-map-count" id="shg-imp-map-count"></span>
       </button>
@@ -501,7 +621,32 @@
         <button type="button" class="shg-btn shg-btn-primary" id="shg-imp-map-save">Сохранить маппинг</button>
       </div>
     </div>
-    <p class="shg-legend">Кисть → клик или протяжка по ячейкам. Пустая ячейка — выходной. «по online» — график не заполнен: сотрудник получает тикеты по старой логике (только онлайн-статус). Ночная смена (конец ≤ начала) заканчивается на следующий день. Время — МСК. Источник истины по графику — Google-таблица: ночная синхронизация перезаписывает месяц её данными, поэтому ручные правки здесь живут до следующей ночи.</p>
+    <!-- Редактор exclude_users: до него список правился только через PATCH руками, а
+         справочник HDE (все департаменты) занимал строки таблицы ботами и чужими отделами.
+         Стоит рядом с маппингом и свёрнут по той же причине: нужен редко — при заведении
+         нового сотрудника и при уходе старого. Исключённый без смен пропадает из таблицы
+         выше (render), поэтому именно здесь он остаётся видимым и снимаемым. -->
+    <div class="shg-imp-map-editor" id="shg-excl-editor" hidden>
+      <button type="button" class="shg-imp-map-title" id="shg-excl-toggle" aria-expanded="false" aria-controls="shg-excl-body">
+        <span class="asg-caret" id="shg-excl-caret" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>
+        Не в раздаче
+        <span class="shg-imp-map-count" id="shg-excl-count"></span>
+      </button>
+      <div id="shg-excl-body" hidden>
+        <input type="search" class="shg-search shg-excl-search" id="shg-excl-search" placeholder="Найти сотрудника…" aria-label="Поиск сотрудника в списке «Не в раздаче»">
+        <div class="shg-imp-map-rows" id="shg-excl-rows"></div>
+        <div class="shg-excl-foot">
+          <button type="button" class="shg-btn shg-btn-primary" id="shg-excl-save">Сохранить список</button>
+          <span class="shg-imp-status" id="shg-excl-status"></span>
+        </div>
+      </div>
+    </div>
+    <div class="shg-legend">
+      <div><b>Как красить:</b> выберите кисть, затем клик или протяжка по ячейкам. С клавиатуры — стрелки по сетке, Enter или пробел красит. Пустая ячейка — выходной.</div>
+      <div><b>«по online»:</b> график не заполнен, сотрудник получает тикеты по старой логике — только по онлайн-статусу.</div>
+      <div><b>Время — МСК.</b> Ночная смена (конец ≤ начала) заканчивается на следующий день.</div>
+      <div><b>Источник истины — Google-таблица:</b> ночная синхронизация перезаписывает месяц её данными, поэтому ручные правки здесь живут до следующей ночи.</div>
+    </div>
   </div>
   </div><!-- /asg-tab-sched -->
 </div>
@@ -616,12 +761,51 @@
   function esc(s) { var d = document.createElement("div"); d.textContent = String(s == null ? "" : s); return d.innerHTML; }
   function fmt(ts) { return ts ? new Date(ts * 1000).toLocaleString() : "—"; }
   function fmtT(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString() : "—"; }
+  // Шеврон раскрывашки — один рисунок на все свёрнутые блоки панели (данных внутри нет,
+  // строка статическая). Открытое состояние — поворот на 90°, а не второй глиф.
+  function caretHtml(open) {
+    return '<span class="asg-caret' + (open ? " asg-caret-open" : "") + '" aria-hidden="true">'
+      + '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>';
+  }
+
+  // Сколько отброшенных кнопочных сигналов админ уже видел и погасил (см. renderProblems).
+  // В localStorage — чтобы «погашено» жило между открытиями панели; зеркало в памяти —
+  // на случай недоступного хранилища (приватный режим, политика браузера), тогда
+  // крестик работает хотя бы до перезагрузки страницы, а не молча ничего не делает.
+  var DROP_SEEN = 0;
+  try { DROP_SEEN = parseInt(window.localStorage.getItem("asgDroppedSeen"), 10) || 0; } catch (e) { DROP_SEEN = 0; }
+  function setDropSeen(n) {
+    DROP_SEEN = n;
+    try { window.localStorage.setItem("asgDroppedSeen", String(n)); } catch (e) { /* хватит зеркала в памяти */ }
+  }
+
+  // То же для строки «Настройки и метки»: id последней ошибки конфигурации, которую
+  // админ уже прочитал и погасил. Водораздел именно по id (AUTOINCREMENT), а не по ts:
+  // ts у нескольких записей совпадает запросто, и по нему крестик гасил бы соседей.
+  // Строка гасимая по той же причине, что и у droppedButtonHooks: разовый сбой (ночной
+  // импорт не нашёл лист следующего месяца, которого ещё нет) висит в «Проблемах» до
+  // ретенции 7 дней — вытеснить его нечем, если других ошибок в журнале нет. Красная
+  // карточка, которую нельзя погасить, приучает игнорировать «Проблемы» — единственный
+  // канал и для отказов очереди, и для кривых меток.
+  var CFG_SEEN = 0;
+  try { CFG_SEEN = parseInt(window.localStorage.getItem("asgCfgErrSeen"), 10) || 0; } catch (e) { CFG_SEEN = 0; }
+  function setCfgSeen(n) {
+    CFG_SEEN = n;
+    try { window.localStorage.setItem("asgCfgErrSeen", String(n)); } catch (e) { /* хватит зеркала в памяти */ }
+  }
 
   // Тосты: один за раз, aria-live (успех — polite, ошибка — alert), авто-скрытие.
-  var toastBox = document.createElement("div");
-  toastBox.id = "asg-toasts";
-  toastBox.setAttribute("aria-live", "polite");
-  document.getElementById("asg-root").appendChild(toastBox);
+  // Хост — статический span в строке заголовка (см. разметку и CSS #asg-toasts).
+  // Фоллбэк на создание элемента оставлен намеренно: toast() вызывается из .then()
+  // сохранения настроек, и падение на отсутствующем хосте съело бы результат
+  // сохранения вместе с подтверждением.
+  var toastBox = document.getElementById("asg-toasts");
+  if (!toastBox) {
+    toastBox = document.createElement("span");
+    toastBox.id = "asg-toasts";
+    toastBox.setAttribute("aria-live", "polite");
+    document.getElementById("asg-root").appendChild(toastBox);
+  }
   var toastTimer = null;
   function toast(kind, text) {
     toastBox.innerHTML = "";
@@ -630,12 +814,27 @@
     t.className = "asg-toast " + (kind === "err" ? "asg-toast-err" : "asg-toast-ok");
     if (kind === "err") t.setAttribute("role", "alert");
     t.textContent = text;
+    t.title = text; // текст ушит ellipsis — полный виден по наведению
     toastBox.appendChild(t);
     requestAnimationFrame(function () { t.className += " asg-show"; });
     toastTimer = setTimeout(function () {
       t.className = t.className.replace(" asg-show", "");
       setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 200);
     }, kind === "err" ? 5000 : 3500);
+  }
+  // Кнопка на время запроса: раньше она просто гасла (disabled) и секунду-три выглядела
+  // сломанной, а не работающей. Возвращает функцию восстановления — её зовут в обоих
+  // исходах, поэтому подпись не может залипнуть на «Обновляю…».
+  function btnBusy(btn, busyText) {
+    var label = btn.textContent;
+    btn.disabled = true;
+    btn.classList.add("asg-pending");
+    if (busyText) btn.textContent = busyText;
+    return function () {
+      btn.disabled = false;
+      btn.classList.remove("asg-pending");
+      if (busyText) btn.textContent = label;
+    };
   }
   function errText(e) {
     var msg = e && e.message ? String(e.message) : String(e);
@@ -644,13 +843,22 @@
     return "не сохранилось: " + msg;
   }
 
-  // Единая точка сохранения настроек: блокирует повторные клики (inFlight),
+  // Единая точка сохранения настроек: отбивает параллельное сохранение (inFlight),
   // гасит переданные элементы на время запроса, показывает тост и в любом
   // исходе сверяется с сервером через load() — при ошибке это откатывает
-  // оптимистичный UI к серверному состоянию.
+  // оптимистичный UI к серверному состоянию. Проверку inFlight держим ЗДЕСЬ, а не
+  // в обработчиках полей: ранний return у них означал молча потерянную правку.
   var inFlight = false;
   function saveSettings(body, okMsg, pendingEls, onOk) {
-    if (inFlight) return;
+    if (inFlight) {
+      // Раньше здесь был молчаливый return: селект канала и числовые поля уже показывали
+      // новое значение, а PATCH не уходил — на экране оставалось несохранённое, и админ
+      // об этом не узнавал. Тост + load() возвращают UI к серверному состоянию (тот же
+      // приём отката, что в .catch ниже).
+      toast("err", "идёт сохранение — повторите через секунду");
+      load();
+      return;
+    }
     inFlight = true;
     (pendingEls || []).forEach(function (el) { el.classList.add("asg-pending"); if (el.tagName === "INPUT" || el.tagName === "BUTTON") el.disabled = true; });
     function done() {
@@ -665,15 +873,23 @@
   }
 
   var RESULT_RU = {
-    assigned: "назначен", queued: "в очереди", failed: "ОТКАЗ",
-    skipped_has_owner: "скип: уже есть исполнитель",
-    skipped_duplicate: "скип: дубль",
+    // «отказ» строчными: пилюля и так красная, капс добавлял крика там, где рядом
+    // в той же колонке стоят спокойные «назначен» и «в очереди».
+    assigned: "назначен", queued: "в очереди", failed: "отказ",
+    skipped_has_owner: "пропущен: уже есть исполнитель",
+    skipped_duplicate: "пропущен: дубль",
   };
   var RESULT_CLASS = {
     assigned: "asg-r-assigned", queued: "asg-r-queued", failed: "asg-r-failed",
     skipped_has_owner: "asg-r-skip", skipped_duplicate: "asg-r-skip",
   };
-  var ALG_RU = { round_robin: "Вариант 1", least_loaded: "Вариант 2", fair_daily: "Вариант 3" };
+  // В ячейке журнала — короткая метка, в title — номер варианта И что он делает:
+  // колонка узкая, но «В2» само по себе ничего не объясняет.
+  var ALG_RU = {
+    round_robin: "Вариант 1 · по очереди",
+    least_loaded: "Вариант 2 · кому меньше в работе",
+    fair_daily: "Вариант 3 · поровну за день",
+  };
   // Журнал сузился до одной колонки из трёх — в ячейке короткая метка, полная в title.
   var ALG_SHORT = { round_robin: "В1", least_loaded: "В2", fair_daily: "В3" };
 
@@ -739,6 +955,13 @@
   // по кнопке «Обновить из HDE», что имена и нагрузка: своих вызовов HDE панель не делает.
   // Пусто до первого клика — точка серая, смысл в title.
   var STATUS = {};
+  // Живые подписчики SSE-уведомлений из problems.sseSubscribers (локальный счётчик
+  // бекенда, 0 вызовов HDE). null — состояние ещё не загружено; ноль от «не загружено»
+  // надо отличать, иначе подпись врала бы «уведомления 0» на первой отрисовке.
+  var SSE_SUBS = null;
+  // Сколько заявок за сутки доехало страховочным правилом диспетчера (problems.
+  // assignedLastDay.fallback). Ноль — норма и в подписи не показывается.
+  var FALLBACK_DAY = 0;
   var STATUS_RU = { online: "в сети", "on-hold": "в ожидании", offline: "не в сети" };
   var STATUS_CLS = { online: "asg-st-online", "on-hold": "asg-st-hold", offline: "asg-st-off" };
   var SUM_MORE_OPEN = false; // раскрыта ли секция «вне смены»
@@ -810,11 +1033,20 @@
     moreBtn.setAttribute("aria-expanded", SUM_MORE_OPEN ? "true" : "false");
     // В секции два разных случая — выходной по табелю и «нет в раздаче» (весь справочник
     // HDE после «Обновить из HDE»), поэтому в подписи оба, а не одно «вне смены».
-    moreBtn.textContent = (SUM_MORE_OPEN ? "▾ Скрыть " : "▸ Ещё ") + hiddenN + ": выходной или вне раздачи";
+    // Шеврон — рисованный (asg-caret), не глиф ▸/▾: подпись всё равно собирается
+    // textContent'ом, поэтому статичный SVG в innerHTML безопасен.
+    moreBtn.innerHTML = caretHtml(SUM_MORE_OPEN) + "<span></span>";
+    moreBtn.lastChild.textContent = (SUM_MORE_OPEN ? "Скрыть " : "Ещё ") + hiddenN + ": выходной или вне раздачи";
     var parts = [];
     if (onCount) parts.push("в смене " + onCount);
     if (softCount) parts.push("по online " + softCount);
     if (onCount + softCount) parts.push("назначено сегодня " + total);
+    // Сколько агентов реально слушают уведомления. Стоит рядом с «в смене N», потому
+    // что вопрос всегда парный: люди на смене есть, а уведомления до них доходят?
+    if (SSE_SUBS !== null) parts.push("уведомления " + SSE_SUBS);
+    // Сколько заявок за сутки доехало страховочным правилом диспетчера. Ноль — молчим:
+    // это норма, и лишнее слово в подписи стоит дороже, чем польза от «страховкой 0».
+    if (FALLBACK_DAY) parts.push("страховкой " + FALLBACK_DAY);
     $("asg-sum-hint").textContent = parts.length ? "· " + parts.join(" · ") : "";
     // Фокус после сохранения канала: перерисовка не должна выбрасывать с клавиатуры.
     if (CHAN_FOCUS) {
@@ -907,8 +1139,10 @@
   function kindBadge(r) {
     if (!r.channel && !r.kind) return "";
     var chan = r.channel === "tg" ? "TG" : (r.channel === "other" ? "Прочие" : esc(r.channel));
-    var k = r.kind === "call" ? " · 📞" : (r.kind === "chat" ? " · 💬" : "");
-    return ' <span class="asg-chip" style="font-size:11px;padding:2px 6px;">' + chan + k + "</span>";
+    // Тип обращения — словом, а не эмодзи: 📞/💬 в 11px не читались, а скринридер
+    // произносил их именами символов посреди номера тикета.
+    var k = r.kind === "call" ? " · звонок" : (r.kind === "chat" ? " · чат" : "");
+    return ' <span class="asg-chip" style="font-size:12px;padding:2px 8px;min-height:0;">' + chan + k + "</span>";
   }
   function fallbackCopy(txt) {
     var ta = document.createElement("textarea");
@@ -939,7 +1173,7 @@
     return r.result === JFILTER;
   }
   function renderFilters(journal) {
-    var defs = [["all", "Все"], ["assigned", "Назначен"], ["failed", "Отказ"], ["queued", "В очереди"], ["skip", "Скип"]];
+    var defs = [["all", "Все"], ["assigned", "Назначен"], ["failed", "Отказ"], ["queued", "В очереди"], ["skip", "Пропущен"]];
     var counts = { all: journal.length, assigned: 0, failed: 0, queued: 0, skip: 0 };
     journal.forEach(function (r) {
       if (r.result === "assigned") counts.assigned++;
@@ -1011,12 +1245,153 @@
     renderPager(rows.length, pages);
   }
 
+  // «Проблемы» вынесены из render() отдельной функцией: строка отброшенных кнопочных
+  // сигналов гасится крестиком, и обработчику нужно перерисовать только эту полосу.
+  // Вызов render(LAST) для этого не годится — он сбросил бы страницу журнала и сдвинул
+  // метку «обновлено», соврав, что данные только что перечитаны из бекенда.
+  var lastProblemsKey = null; // см. дедуп записи в узел ниже
+  function renderProblems(st) {
+    var p = st.problems;
+    var parts = [];
+    if (p.failed.length) parts.push("<b>Отказы:</b> " + p.failed.map(function (f) { return "#" + esc(f.ticket_id) + " — " + esc(f.reason); }).join("; "));
+    if (p.lastError) parts.push("<b>Последняя ошибка HDE:</b> " + esc(p.lastError.message) + " (" + fmt(p.lastError.ts) + ")");
+    // «Cooldown после 429» — внутренний жаргон: 429 знает разработчик, админ читает
+    // строку, чтобы понять, почему встала раздача, и до какого времени это нормально.
+    if (p.cooldownUntil * 1000 > Date.now()) parts.push("<b>HDE ограничил запросы:</b> пауза до " + fmt(p.cooldownUntil) + ", до этого времени назначений не будет");
+    // Счётчик отброшенных живёт в памяти бекенда и обнуляется только рестартом, а
+    // штатный порядок выката (сначала правила в диспетчере, потом переключение повода)
+    // гарантирует, что к моменту переключения он уже ненулевой. Поэтому строку
+    // показываем только в режиме «Не ОК» — именно там комбинация опасна. В tg_button
+    // счётчик ничего не значит, а негасимая красная карточка приучает игнорировать
+    // «Проблемы» — единственный канал и для отказов очереди, и для кривых меток.
+    // Сбрасывать счётчик при записи trigger_mode не стали: при откате на «Не ОК»
+    // кнопки в боте живы, предупреждение снова верно — и старое значение тоже.
+    //
+    // Строка гасимая (×) — иначе админ, который сознательно оставил повод «Не ОК» и
+    // выключил кнопочные правила в диспетчере, видел бы красную карточку до рестарта
+    // сервиса. Гасим не насовсем, а до РОСТА счётчика: запоминаем текущее значение, и
+    // строка возвращается, только если сигналы отбрасываются дальше — то есть правила
+    // в HDE на самом деле живы. Значение меньше запомненного = бекенд рестартовал
+    // (счётчик в памяти), метку сбрасываем: без этого после рестарта строка молчала бы
+    // навсегда — ровно тот тихий регресс, от которого она и защищает.
+    if (p.droppedButtonHooks < DROP_SEEN) setDropSeen(0);
+    if (p.droppedButtonHooks > DROP_SEEN && st.settings.trigger_mode !== "tg_button") {
+      parts.push("<b>Отброшено кнопочных сигналов:</b> " + esc(p.droppedButtonHooks)
+        + " — повод «Не ОК», а бот, похоже, уже переключён на кнопки"
+        + '<button type="button" class="asg-dismiss" id="asg-drop-x"'
+        + ' title="Скрыть — вернётся, если сигналы продолжат отбрасываться"'
+        + ' aria-label="Скрыть предупреждение об отброшенных сигналах">×</button>');
+    }
+    // Пустой текущий месяц в табеле — тихий регресс (все сотрудники становятся
+    // «мягкими», окно раздачи раскрывается в 24/7), но только когда импорт настроен:
+    // без sheet_id график может вестись руками или не вестись вовсе, и негасимая
+    // красная карточка приучила бы игнорировать «Проблемы» (тот же приём, что у
+    // droppedButtonHooks в режиме tg_button).
+    if (p.scheduleEmptyMonth && st.settings.sheet_id) {
+      parts.push("<b>Табель пуст на текущий месяц:</b> импорт из таблицы не подтянул график — все сотрудники «мягкие», окно раздачи 24/7");
+    }
+    // Пустой график на СЛЕДУЮЩИЙ месяц, видно с 25-го числа (порог считает бекенд).
+    // Смысл предупреждения — время на реакцию: 1-го в 00:00 пустой табель молча
+    // раскрывает окно в 24/7, и ночью заявка уходит любому, кто не закрыл браузер.
+    if (p.scheduleNextMonthMissing) {
+      parts.push("<b>Нет графика на следующий месяц:</b> 1-го числа табель окажется пустым — раздача перейдёт в режим 24/7 и заявки пойдут всем, кто в сети");
+    }
+    // Раздача идёт страховкой: заявки доходят, но обычный повод («ИИ = Не ОК» от
+    // внешнего сервиса) не наступает — значит отметку перестали проставлять, а
+    // спасает только правило диспетчера по времени. Порог доли, а не факта: одно
+    // срабатывание нормально (клиент написал ровно в момент паузы бота).
+    var ald = p.assignedLastDay || { total: 0, fallback: 0 };
+    if (ald.fallback && ald.total && ald.fallback / ald.total >= 0.2) {
+      parts.push("<b>Раздача идёт страховкой:</b> " + esc(ald.fallback) + " из " + esc(ald.total)
+        + " заявок за сутки пришли по правилу «никто не взял 10 минут»"
+        + " — похоже, отметку «ИИ = Не ОК» перестали проставлять");
+    }
+    // Ни одного живого подписчика SSE при открытом окне раздачи и включённом
+    // распределении: заявки назначаются, а уведомить о них некого — плагин-уведомитель
+    // у агентов не запущен (инцидент 2026-09-08: 0 подключений за две недели, и панель
+    // при этом показывала полное здоровье). Три условия обязательны: ночью и в выходной
+    // ноль подписчиков нормален, при enabled=0 раздачи нет вовсе — без них строка была
+    // бы негасимым ложным алярмом, а такая карточка приучает игнорировать «Проблемы».
+    if (p.sseSubscribers === 0 && st.settings.enabled && st.withinSchedule) {
+      parts.push("<b>Уведомления никому не доставляются:</b> подписчиков 0, хотя окно раздачи открыто"
+        + " — плагин-уведомитель у агентов не запущен (проверить его настройки в админке HDE)");
+    }
+    // Кривые метки в правилах, противоречия в настройках каналов и сбои импорта
+    // табеля (kind sheets — ночной прогон упал, лист месяца не найден, HTML вместо
+    // CSV) пишутся в errors; без этой строки они оставались бы невидимыми —
+    // /panel/state их отдаёт давно, но панель показывала только webhook/settings.
+    //
+    // Гасится крестиком до появления ошибки НОВЕЕ погашенной: запоминаем максимальный
+    // id показанного и прячем всё до него включительно. Условие «максимальный id в
+    // журнале меньше запомненного → сбросить метку» обязательно по той же причине, что
+    // и у droppedButtonHooks: журнал могли восстановить из бэкапа или пересоздать, и без
+    // сброса новые ошибки с маленькими id молчали бы навсегда — ровно тот тихий регресс,
+    // от которого строка и защищает.
+    var allErrors = p.recentErrors || [];
+    var maxErrId = 0;
+    for (var ei = 0; ei < allErrors.length; ei++) if (allErrors[ei].id > maxErrId) maxErrId = allErrors[ei].id;
+    if (allErrors.length && maxErrId < CFG_SEEN) setCfgSeen(0);
+    var cfgErrors = allErrors.filter(function (er) {
+      return (er.kind === "webhook" || er.kind === "settings" || er.kind === "sheets") && er.id > CFG_SEEN;
+    });
+    var cfgSeenTo = 0;
+    for (var ci = 0; ci < cfgErrors.length; ci++) if (cfgErrors[ci].id > cfgSeenTo) cfgSeenTo = cfgErrors[ci].id;
+    if (cfgErrors.length) parts.push("<b>Настройки и метки:</b> " + cfgErrors.map(function (er) {
+      return esc(er.message) + " (" + fmt(er.ts) + ")";
+    }).join("; ")
+      + '<button type="button" class="asg-dismiss" id="asg-cfg-x"'
+      + ' title="Скрыть — вернётся, если появится новая ошибка настроек"'
+      + ' aria-label="Скрыть сообщение об ошибках настроек">×</button>');
+    var probBox = $("asg-problems");
+    probBox.style.display = parts.length ? "block" : "none";
+    // role="alert" перечитывает содержимое при КАЖДОЙ записи в узел, а render() зовут
+    // и ⟳, и любое сохранение настройки — скринридер зачитывал один и тот же список
+    // проблем заново по несколько раз подряд. Ничего не изменилось — не трогаем DOM.
+    var key = parts.join("");
+    if (key === lastProblemsKey) return;
+    lastProblemsKey = key;
+    probBox.innerHTML = parts.length
+      ? '<div class="asg-card-title" style="color:var(--asg-danger-deep);">Проблемы</div>' + parts.join("<br>")
+      : "";
+    var dropX = $("asg-drop-x");
+    if (dropX) dropX.addEventListener("click", function () {
+      setDropSeen(p.droppedButtonHooks);
+      renderProblems(st);
+    });
+    var cfgX = $("asg-cfg-x");
+    if (cfgX) cfgX.addEventListener("click", function () {
+      setCfgSeen(cfgSeenTo);
+      renderProblems(st);
+    });
+    if (parts.length) { // «Скопировать» — чтобы админ мог переслать ошибку разработчику текстом
+      var cp = document.createElement("button");
+      // display:block — «Проблемы» теперь полоса во всю ширину, инлайновая кнопка
+      // вставала в хвост последней записи и читалась как часть текста ошибки
+      cp.type = "button"; cp.className = "asg-btn asg-btn-sm"; cp.style.cssText = "display:block;margin-top:12px;";
+      cp.textContent = "Скопировать";
+      cp.addEventListener("click", function () {
+        // Крестик «погасить» стоит в хвосте своей строки и попадает в innerText —
+        // в тексте для разработчика он мусор, режем вместе с «Скопировать».
+        var txt = probBox.innerText.replace(/\s*Скопировать\s*$/, "").replace(/\s*×\s*(?=\n|$)/g, "");
+        function okDone() { toast("ok", "Скопировано в буфер"); }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(txt).then(okDone, function () { fallbackCopy(txt); okDone(); });
+        } else { fallbackCopy(txt); okDone(); }
+      });
+      probBox.appendChild(cp);
+    }
+  }
+
   function render(st) {
     setBadge(st.badge === "ok" ? "asg-ok" : st.badge === "warn" ? "asg-warn" : "asg-err",
              st.badge === "ok" ? "в норме" : st.badge === "warn" ? "деградация" : "ошибка");
     LAST = st;
     JPAGE = 1; // свежие данные — журнал с первой страницы
     markFresh();
+    SSE_SUBS = st.problems && typeof st.problems.sseSubscribers === "number"
+      ? st.problems.sseSubscribers : null; // старый бекенд поля не отдаёт — подпись молчит
+    // Доля раздач через страховку: старый бекенд поля не отдаёт → 0, подпись молчит.
+    FALLBACK_DAY = (st.problems && st.problems.assignedLastDay && st.problems.assignedLastDay.fallback) || 0;
 
     var p = st.problems;
     var div = '<span class="asg-sep" aria-hidden="true"></span>';
@@ -1040,7 +1415,6 @@
     $("asg-limit").value = st.settings.max_in_work;
     $("asg-fair-max").value = st.settings.fair_max_in_work;
     $("asg-fair-cooldown").value = st.settings.fair_cooldown_sec;
-    $("asg-fair-window").value = st.settings.fair_window_sec;
     updateAlgSections(st.settings.algorithm);
     var trigEls = $("asg-trigger-seg").querySelectorAll("button");
     for (var t = 0; t < trigEls.length; t++) {
@@ -1058,67 +1432,23 @@
     LASTDIST = st.distribution || [];
     renderSummary(LASTDIST);
 
-    var parts = [];
-    if (p.failed.length) parts.push("<b>Отказы:</b> " + p.failed.map(function (f) { return "#" + esc(f.ticket_id) + " — " + esc(f.reason); }).join("; "));
-    if (p.lastError) parts.push("<b>Последняя ошибка HDE:</b> " + esc(p.lastError.message) + " (" + fmt(p.lastError.ts) + ")");
-    if (p.cooldownUntil * 1000 > Date.now()) parts.push("<b>Cooldown после 429 до:</b> " + fmt(p.cooldownUntil));
-    // Счётчик отброшенных живёт в памяти бекенда и обнуляется только рестартом, а
-    // штатный порядок выката (сначала правила в диспетчере, потом переключение повода)
-    // гарантирует, что к моменту переключения он уже ненулевой. Поэтому строку
-    // показываем только в режиме «Не ОК» — именно там комбинация опасна. В tg_button
-    // счётчик ничего не значит, а негасимая красная карточка приучает игнорировать
-    // «Проблемы» — единственный канал и для отказов очереди, и для кривых меток.
-    // Сбрасывать счётчик при записи trigger_mode не стали: при откате на «Не ОК»
-    // кнопки в боте живы, предупреждение снова верно — и старое значение тоже.
-    if (p.droppedButtonHooks && st.settings.trigger_mode !== "tg_button") {
-      parts.push("<b>Отброшено кнопочных сигналов:</b> " + esc(p.droppedButtonHooks)
-        + " — повод «Не ОК», а бот, похоже, уже переключён на кнопки");
-    }
-    // Пустой текущий месяц в табеле — тихий регресс (все сотрудники становятся
-    // «мягкими», окно раздачи раскрывается в 24/7), но только когда импорт настроен:
-    // без sheet_id график может вестись руками или не вестись вовсе, и негасимая
-    // красная карточка приучила бы игнорировать «Проблемы» (тот же приём, что у
-    // droppedButtonHooks в режиме tg_button).
-    if (p.scheduleEmptyMonth && st.settings.sheet_id) {
-      parts.push("<b>Табель пуст на текущий месяц:</b> импорт из таблицы не подтянул график — все сотрудники «мягкие», окно раздачи 24/7");
-    }
-    // Кривые метки в правилах, противоречия в настройках каналов и сбои импорта
-    // табеля (kind sheets — ночной прогон упал, лист месяца не найден, HTML вместо
-    // CSV) пишутся в errors; без этой строки они оставались бы невидимыми —
-    // /panel/state их отдаёт давно, но панель показывала только webhook/settings.
-    var cfgErrors = (p.recentErrors || []).filter(function (er) { return er.kind === "webhook" || er.kind === "settings" || er.kind === "sheets"; });
-    if (cfgErrors.length) parts.push("<b>Настройки и метки:</b> " + cfgErrors.map(function (er) {
-      return esc(er.message) + " (" + fmt(er.ts) + ")";
-    }).join("; "));
-    var probBox = $("asg-problems");
-    probBox.innerHTML = parts.length
-      ? '<div class="asg-card-title" style="color:var(--asg-danger-deep);">Проблемы</div>' + parts.join("<br>")
-      : "";
-    if (parts.length) { // «Скопировать» — чтобы админ мог переслать ошибку разработчику текстом
-      var cp = document.createElement("button");
-      // display:block — «Проблемы» теперь полоса во всю ширину, инлайновая кнопка
-      // вставала в хвост последней записи и читалась как часть текста ошибки
-      cp.type = "button"; cp.className = "asg-btn asg-btn-sm"; cp.style.cssText = "display:block;margin-top:12px;";
-      cp.textContent = "Скопировать";
-      cp.addEventListener("click", function () {
-        var txt = probBox.innerText.replace(/\s*Скопировать\s*$/, "");
-        function okDone() { toast("ok", "Скопировано в буфер"); }
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(txt).then(okDone, function () { fallbackCopy(txt); okDone(); });
-        } else { fallbackCopy(txt); okDone(); }
-      });
-      probBox.appendChild(cp);
-    }
-    probBox.style.display = parts.length ? "block" : "none";
+    renderProblems(st);
 
     $("asg-queue-card").style.display = st.queue.length ? "block" : "none";
     $("asg-queue-n").textContent = st.queue.length;
-    $("asg-queue").innerHTML = st.queue.map(function (q) {
+    // Потолок на число чипов: в инциденте очередь уходит в сотни, и полоса «Очередь
+    // ожидания» выдавливала с экрана и «Проблемы», и весь пульт. Точное число уже
+    // стоит в заголовке карточки, поэтому хвост сворачивается в одну строку.
+    var QCAP = 40;
+    var qShown = st.queue.slice(0, QCAP);
+    $("asg-queue").innerHTML = qShown.map(function (q) {
       // возраст тикета: >15 мин — жёлтый, >60 мин — красный (застрявшие видны сразу)
       var age = Math.floor(Date.now() / 1000) - (q.enqueued_ts || 0);
       var cls = age > 3600 ? " asg-q-old" : age > 900 ? " asg-q-warn" : "";
       return '<span class="asg-chip' + cls + '">' + ticketLink(q.ticket_id) + ' <span class="asg-dim">с ' + esc(fmtT(q.enqueued_ts)) + ", попыток " + esc(q.attempts) + "</span></span>";
-    }).join("");
+    }).join("") + (st.queue.length > qShown.length
+      ? '<span class="asg-chip asg-dim">…и ещё ' + esc(st.queue.length - qShown.length) + "</span>"
+      : "");
 
     renderFilters(st.journal);
     renderJournal(st.journal);
@@ -1137,14 +1467,14 @@
   function loadCounts() {
     var b = $("asg-load-btn");
     if (b.disabled) return;
-    b.disabled = true; b.classList.add("asg-pending");
+    var done = btnBusy(b, "Обновляю…");
     return req("GET", "/panel/load").then(function (r) {
       LOADCOUNTS = r.counts || {};
     }).catch(function (e) {
       toast("err", errText(e));
     }).then(function () {
       renderSummary(LASTDIST);
-      b.disabled = false; b.classList.remove("asg-pending");
+      done();
     });
   }
   // Свёрнутая секция «вне смены»: только переключение видимости уже нарисованного
@@ -1161,7 +1491,7 @@
   function hdeSnapshot(silent) {
     var btn = $("asg-load-btn");
     if (btn.disabled) return Promise.resolve();
-    btn.disabled = true;
+    var done = btnBusy(btn, "Обновляю…");
     return Promise.all([req("GET", "/panel/load"), req("GET", "/panel/staff")]).then(function (rs) {
       LOADCOUNTS = (rs[0] && rs[0].counts) || {};
       ((rs[1] && rs[1].staff) || []).forEach(function (u) {
@@ -1169,9 +1499,9 @@
         STATUS[String(u.id)] = u.status || "offline";
       });
       renderSummary(LASTDIST);
-      btn.disabled = false;
+      done();
     }).catch(function (e) {
-      btn.disabled = false;
+      done();
       if (!silent) toast("err", errText(e));
     });
   }
@@ -1207,7 +1537,7 @@
   for (var i = 0; i < segBtns.length; i++) {
     (function (btn) {
       btn.addEventListener("click", function () {
-        if (btn.className === "active" || inFlight) return; // уже выбран / идёт сохранение
+        if (btn.className === "active") return; // уже выбран; параллельное сохранение отобьёт saveSettings
         // Оптимистично: подсветка сразу; при ошибке load() вернёт серверное состояние.
         setSegActive(btn);
         var alg = btn.getAttribute("data-alg");
@@ -1254,7 +1584,6 @@
     saveSettings({ enabled: true }, "Распределение включено", [$("asg-main-toggle")]);
   });
   $("asg-stop-yes").addEventListener("click", function () {
-    if (inFlight) return;
     $("asg-stop-confirm").style.display = "none";
     $("asg-enabled").checked = false;
     setMainToggleUI(false);
@@ -1272,61 +1601,79 @@
       setMainToggleUI(true);
     }
   });
+  // Зелёная вспышка рамки — точечное «сохранилось» у самого поля.
+  function flashOk(el) {
+    return function () {
+      el.classList.add("asg-flash-ok");
+      setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
+    };
+  }
+  // Числовые поля уходили в PATCH сырым el.value: пустое поле отправляло на сервер
+  // пустую строку, значение вне min/max — как есть. Проверяем у поля и говорим словами,
+  // что не так: сервер не должен быть первым, кто узнаёт об опечатке. Возврат null =
+  // сохранять нечего, поле откачено к последнему серверному значению.
+  function numOrNull(el, fallback) {
+    var raw = String(el.value).trim();
+    var min = Number(el.getAttribute("min") || 0);
+    var max = Number(el.getAttribute("max") || 1000000);
+    var n = parseInt(raw, 10);
+    if (raw === "" || isNaN(n)) {
+      el.value = String(fallback == null ? min : fallback);
+      toast("err", "Нужно целое число от " + min + " до " + max);
+      return null;
+    }
+    if (n < min || n > max) {
+      n = Math.min(max, Math.max(min, n));
+      toast("err", "Значение вне диапазона — поставили " + n);
+    }
+    el.value = String(n);
+    return n;
+  }
+  function setting(name, dflt) { return LAST && LAST.settings && LAST.settings[name] != null ? LAST.settings[name] : dflt; }
+
   $("asg-limit").addEventListener("change", function () {
     var el = $("asg-limit");
-    if (inFlight) return;
-    saveSettings({ max_in_work: el.value },
-      "Лимит «в работе»: " + (String(el.value) === "0" ? "без лимита" : el.value), [el],
-      function () { // зелёная вспышка рамки — точечное «сохранилось» у самого поля
-        el.classList.add("asg-flash-ok");
-        setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
-      });
+    var v = numOrNull(el, setting("max_in_work", 0));
+    if (v === null) return;
+    saveSettings({ max_in_work: v },
+      "Не больше заявок на человека: " + (v === 0 ? "без ограничения" : v), [el], flashOk(el));
   });
   $("asg-fair-max").addEventListener("change", function () {
     var el = $("asg-fair-max");
-    if (inFlight) return;
-    saveSettings({ fair_max_in_work: el.value },
-      "Лимит В3: " + (String(el.value) === "0" ? "без лимита" : el.value), [el],
-      function () {
-        el.classList.add("asg-flash-ok");
-        setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
-      });
+    var v = numOrNull(el, setting("fair_max_in_work", 0));
+    if (v === null) return;
+    saveSettings({ fair_max_in_work: v },
+      "Не больше заявок на человека: " + (v === 0 ? "без ограничения" : v), [el], flashOk(el));
   });
   $("asg-fair-cooldown").addEventListener("change", function () {
     var el = $("asg-fair-cooldown");
-    if (inFlight) return;
-    saveSettings({ fair_cooldown_sec: el.value }, "Пауза В3: " + el.value + "с", [el],
-      function () {
-        el.classList.add("asg-flash-ok");
-        setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
-      });
+    var v = numOrNull(el, setting("fair_cooldown_sec", 0));
+    if (v === null) return;
+    saveSettings({ fair_cooldown_sec: v },
+      "Пауза после выдачи: " + (v === 0 ? "выкл" : v + " сек"), [el], flashOk(el));
   });
-  $("asg-fair-window").addEventListener("change", function () {
-    var el = $("asg-fair-window");
-    if (inFlight) return;
-    saveSettings({ fair_window_sec: el.value },
-      "Окно В3: " + (String(el.value) === "0" ? "день" : el.value + "с"), [el],
-      function () {
-        el.classList.add("asg-flash-ok");
-        setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
-      });
+  // «Тонкая настройка» Варианта 3. Состояние — в памяти вкладки: настройку открывают,
+  // чтобы тут же поправить поле, и запоминать раскрытость между сессиями незачем.
+  var FAIR_MORE_OPEN = false;
+  $("asg-fair-more").addEventListener("click", function () {
+    FAIR_MORE_OPEN = !FAIR_MORE_OPEN;
+    $("asg-fair-more-body").hidden = !FAIR_MORE_OPEN;
+    $("asg-fair-more").setAttribute("aria-expanded", FAIR_MORE_OPEN ? "true" : "false");
+    $("asg-fair-more-caret").className = "asg-caret" + (FAIR_MORE_OPEN ? " asg-caret-open" : "");
   });
   $("asg-trigger-seg").addEventListener("click", function (ev) {
     var btn = ev.target.closest ? ev.target.closest("button[data-mode]") : null;
-    if (!btn || inFlight) return;
+    if (!btn) return;
     var mode = btn.getAttribute("data-mode");
     saveSettings({ trigger_mode: mode },
       mode === "tg_button" ? "Повод: Telegram по кнопке" : "Повод: все каналы по «Не ОК»", [btn]);
   });
   $("asg-callcd").addEventListener("change", function () {
     var el = $("asg-callcd");
-    if (inFlight) return;
-    saveSettings({ call_cooldown_sec: el.value },
-      "Пауза между звонками: " + (String(el.value) === "0" ? "выкл" : el.value + "с"), [el],
-      function () {
-        el.classList.add("asg-flash-ok");
-        setTimeout(function () { el.classList.remove("asg-flash-ok"); }, 900);
-      });
+    var v = numOrNull(el, setting("call_cooldown_sec", 0));
+    if (v === null) return;
+    saveSettings({ call_cooldown_sec: v },
+      "Пауза между звонками: " + (v === 0 ? "выкл" : v + " сек"), [el], flashOk(el));
   });
   // Одна загрузка состояния при открытии страницы плагина + один снимок из HDE
   // (имена и статусы) — оба ровно по разу, дальше только по кнопкам.
@@ -1413,12 +1760,27 @@
   var MSK_MS = 3 * 3600 * 1000;
   function mskNow() { return new Date(Date.now() + MSK_MS); } // UTC-поля = МСК
   function ymd(d) { return d.toISOString().slice(0, 10); }
+  // Месяц в тулбаре читался как «2026-09». Для человека это дата из лога, а не месяц,
+  // на который он смотрит; ISO-форма остаётся в title и в запросах.
+  var MONTHS_RU = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+                   "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+  var MONTHS_RU_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня",
+                       "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+  function monthTitle(month) {
+    var m = Number(month.slice(5, 7)) - 1;
+    return (MONTHS_RU[m] || month) + " " + month.slice(0, 4);
+  }
+  function dayTitle(dateStr_) { // «12 августа» — для подписи ячейки скринридеру
+    var m = Number(dateStr_.slice(5, 7)) - 1;
+    return String(Number(dateStr_.slice(8, 10))) + " " + (MONTHS_RU_GEN[m] || dateStr_.slice(5, 7));
+  }
   var state = {
     month: ymd(mskNow()).slice(0, 7),
     staff: [],                 // [{id, name, online}]
     cells: {},                 // "uid|YYYY-MM-DD" -> {type, start, end}
     dirty: false,
     brush: null,               // null | {type:'shift',start,end} | {type:'vacation'} | {type:'off'}
+    brushLabel: "",            // подпись выбранной кисти — для строки-подсказки под ними
     filter: "",
   };
   // Спокойная палитра: все три ТП-смены (8ч) — один общий серо-голубой тон (различаются
@@ -1466,7 +1828,8 @@
     $("shg-badge-text").textContent = "загрузка…";
     return req("GET", "/panel/staff").then(function (st) {
       state.staff = (st.staff || []).slice().sort(function (a, b) { return a.name.localeCompare(b.name, "ru"); });
-      renderMapEditor(); // список сотрудников подгрузился — обновить <select> у уже показанных строк редактора
+      renderMapEditor();  // список сотрудников подгрузился — обновить <select> у уже показанных строк редактора
+      renderExclEditor(); // и строки редактора «Не в раздаче» — они тоже из справочника
       return loadMonth();
     }).catch(function (e) { initError("сотрудники не загрузились: " + ((e && e.message) || e)); });
   }
@@ -1480,6 +1843,7 @@
       });
       state.dirty = false;
       render();
+      renderExclEditor(); // пометка «есть смены в этом месяце» считается по загруженным ячейкам
       $("shg-badge-text").textContent = "готово";
       $("shg-badge").className = "shg-badge";
     }).catch(function (e) {
@@ -1489,8 +1853,17 @@
   }
 
   // — рендер —
+  // Подпись ячейки для скринридера: «Иванов, 12 августа — смена 09:00–18:00».
+  // Без неё сетка озвучивалась как поток чисел без привязки к человеку и дате.
+  function cellLabel(name, ds, c) {
+    var what = "выходной";
+    if (c && c.type === "vacation") what = "отпуск";
+    else if (c) what = "смена " + c.start + "–" + c.end;
+    return name + ", " + dayTitle(ds) + " — " + what;
+  }
   function render() {
-    $("shg-month").textContent = state.month;
+    $("shg-month").textContent = monthTitle(state.month);
+    $("shg-month").title = state.month;
     $("shg-dirty").style.display = state.dirty ? "" : "none";
     var n = daysInMonth(state.month);
     var todayStr = ymd(mskNow());
@@ -1503,6 +1876,7 @@
     $("shg-head").innerHTML = head + "</tr>";
     var f = state.filter.toLowerCase();
     var rows = "";
+    var shownRows = 0;
     state.staff.forEach(function (s) {
       if (f && s.name.toLowerCase().indexOf(f) < 0) return;
       var hasAny = false;
@@ -1511,9 +1885,13 @@
       // Исключённые, но с ячейками — показываем с пометкой «не в раздаче», без зелёной точки
       // (они не кандидаты на назначение, даже если формально «в смене» по табелю).
       if (s.excluded && !hasAny) return;
+      shownRows++;
       var badge = s.excluded ? "<span class=\"shg-excl\">не в раздаче</span>"
         : (hasAny ? "" : "<span class=\"shg-soft\">по online</span>");
-      rows += "<tr><td class=\"shg-name\">" + (!s.excluded && onShiftNow(s.id) ? "<span class=\"shg-dot\"></span>" : "")
+      // data-name — чтобы точечная перерисовка ячейки (paintCell) могла обновить её
+      // подпись для скринридера, не разбирая содержимое колонки имени с пометками.
+      rows += "<tr data-name=\"" + esc(s.name) + "\"><td class=\"shg-name\">"
+        + (!s.excluded && onShiftNow(s.id) ? "<span class=\"shg-dot\"></span>" : "")
         + esc(s.name) + badge + "</td>";
       for (var d2 = 1; d2 <= n; d2++) {
         var ds2 = dateStr(state.month, d2);
@@ -1528,16 +1906,32 @@
           text = c.start.slice(0, 2) + "–" + c.end.slice(0, 2);
         }
         if (ds2 === todayStr) cls += " shg-today";
-        rows += "<td class=\"" + cls + "\" style=\"" + style + "\" data-uid=\"" + s.id + "\" data-date=\"" + ds2 + "\">" + text + "</td>";
+        // tabindex + aria-label: ячейка — управляющий элемент, а не просто клетка.
+        // Ровно одна ячейка сетки держит tabindex="0" (roving), остальные -1: табом
+        // в сетку заходят один раз, дальше ходят стрелками — иначе Tab пришлось бы
+        // жать до 500 раз, чтобы её пройти.
+        rows += "<td class=\"" + cls + "\" style=\"" + style + "\" tabindex=\"-1\""
+          + " aria-label=\"" + esc(cellLabel(s.name, ds2, c)) + "\""
+          + " data-uid=\"" + s.id + "\" data-date=\"" + ds2 + "\">" + text + "</td>";
       }
       rows += "</tr>";
     });
     $("shg-body").innerHTML = rows;
+    // Пустой результат поиска был неотличим от «все ушли из графика»: шапка с числами
+    // месяца и ни одной строки под ней, без единого слова.
+    var emptyBox = $("shg-empty");
+    if (emptyBox) {
+      emptyBox.style.display = shownRows ? "none" : "block";
+      emptyBox.textContent = shownRows ? ""
+        : (state.filter ? "Никого не нашли по запросу «" + state.filter + "»."
+                        : "Список сотрудников пуст — проверьте пул департаментов и список «Не в раздаче».");
+    }
     // Кэш строк тела и строки шапки — крестовина при наведении снимает/навешивает классы
     // точечно по кэшу, не гоняя querySelectorAll по всей таблице на каждый mouseover.
     headRowCache = $("shg-head").querySelector("tr");
     bodyRowsCache = Array.prototype.slice.call($("shg-body").querySelectorAll("tr"));
     clearHighlight(); // сетка перестроена — старые ссылки на подсветку невалидны
+    restoreRoving();  // и табстоп сетки: без этого после перерисовки в неё не зайти табом
     // автоскролл к «сегодня» — один раз после первого рендера текущего месяца
     if (!render.scrolled && state.month === todayStr.slice(0, 7)) {
       render.scrolled = true;
@@ -1548,36 +1942,115 @@
   function esc(s) { var d = document.createElement("div"); d.textContent = String(s == null ? "" : s); return d.innerHTML; }
 
   // — кисти —
+  // Подсказка держит ответ на «почему ячейка не красится» рядом с кистями: пока кисть
+  // не выбрана, клик и Enter по ячейке ничего не делали и ничего не говорили.
+  var brushHintEl = null;
+  function brushHint(warn) {
+    if (!brushHintEl) return;
+    if (warn && !state.brush) {
+      brushHintEl.textContent = "Сначала выберите кисть — она задаёт, что поставить в ячейку.";
+      brushHintEl.style.color = "var(--asg-warn-text)";
+      brushHintEl.style.fontWeight = "600";
+      return;
+    }
+    brushHintEl.style.color = "";
+    brushHintEl.style.fontWeight = "";
+    brushHintEl.textContent = state.brush
+      ? "Кисть: " + (state.brushLabel || "своя") + " — клик или протяжка по ячейкам, с клавиатуры Enter."
+      : "Выберите кисть, затем клик или протяжка по ячейкам.";
+  }
   function renderBrushes() {
     var box = $("shg-brushes");
     box.innerHTML = "";
+    // <button>, а не <span>: кисть — управляющий элемент, ей нужны Tab, Enter/Space и
+    // озвучка скринридером; выбранная помечается aria-pressed, а не только рамкой.
     function chip(label, color, brush) {
-      var el = document.createElement("span");
+      var el = document.createElement("button");
+      el.type = "button";
       el.className = "shg-brush";
+      el.setAttribute("aria-pressed", "false");
       el.style.background = color;
       el.textContent = label;
       el.addEventListener("click", function () {
         state.brush = brush;
-        box.querySelectorAll(".shg-brush").forEach(function (x) { x.classList.remove("shg-active"); });
+        state.brushLabel = label;
+        box.querySelectorAll(".shg-brush").forEach(function (x) {
+          x.classList.remove("shg-active");
+          x.setAttribute("aria-pressed", "false");
+        });
         el.classList.add("shg-active");
+        el.setAttribute("aria-pressed", "true");
+        brushHint(false);
       });
       box.appendChild(el);
       return el;
     }
+    // Разделители: восемь кистей подряд читались одним рядом одинаковых пилюль.
+    // Группы — смены, «не работает», свой интервал.
+    function sep() {
+      var s = document.createElement("span");
+      s.className = "shg-brush-sep";
+      s.setAttribute("aria-hidden", "true");
+      box.appendChild(s);
+    }
     PRESETS.forEach(function (p) { chip(p.label, p.color, { type: "shift", start: p.start, end: p.end }); });
+    sep();
     chip("отпуск", "#faedcd", { type: "vacation" });
     chip("выходной", "#fafbfc", { type: "off" });
-    // свой интервал
+    sep();
+    // Свой интервал. Поля времени собираются узлами, а не innerHTML: у них должны быть
+    // настоящие подписи — раньше единственным пояснением было слово «свой:» рядом,
+    // ни с одним из двух полей не связанное.
     var custom = document.createElement("span");
     custom.className = "shg-custom";
-    custom.innerHTML = ' свой: <input type="time" id="shg-cs" value="09:00"> – <input type="time" id="shg-ce" value="18:00"> ';
+    var csLabel = document.createElement("label");
+    csLabel.setAttribute("for", "shg-cs");
+    csLabel.textContent = "свой интервал";
+    var cs = document.createElement("input");
+    cs.type = "time"; cs.id = "shg-cs"; cs.value = "09:00";
+    cs.setAttribute("aria-label", "Начало своей смены");
+    var dash = document.createElement("span");
+    dash.textContent = "–";
+    var ce = document.createElement("input");
+    ce.type = "time"; ce.id = "shg-ce"; ce.value = "18:00";
+    ce.setAttribute("aria-label", "Конец своей смены");
+    custom.appendChild(csLabel); custom.appendChild(cs); custom.appendChild(dash); custom.appendChild(ce);
     box.appendChild(custom);
     var cchip = chip("применить свой", "#e5e7eb", null);
     cchip.addEventListener("click", function () {
       var s = $("shg-cs").value, e = $("shg-ce").value;
-      if (!s || !e) return;
+      if (!s || !e) { brushHint(true); return; }
       state.brush = { type: "shift", start: s, end: e }; // end <= start = ночная
+      state.brushLabel = s + "–" + e;
+      brushHint(false);
     });
+    brushHintEl = document.createElement("span");
+    brushHintEl.className = "shg-brush-hint";
+    box.appendChild(brushHintEl);
+    brushHint(false);
+  }
+  // Перерисовка ОДНОЙ ячейки по state.cells — тот же вид, что даёт render(). Класс
+  // подсветки крестовины сохраняем: он навешан снаружи и render() его не знает.
+  function paintCell(td, key) {
+    var c = state.cells[key];
+    var cls = "shg-cell", style = "", text = "";
+    if (c && c.type === "vacation") { cls += " shg-vac"; text = "отп"; }
+    else if (c) {
+      cls += " shg-shift";
+      var ps = presetStyle(c);
+      if (ps.bold) cls += " shg-shift-bold";
+      style = "background:" + ps.bg + ";color:" + ps.color + ";";
+      text = c.start.slice(0, 2) + "–" + c.end.slice(0, 2);
+    }
+    if (td.dataset.date === ymd(mskNow())) cls += " shg-today";
+    if (td.classList.contains("shg-hl-col")) cls += " shg-hl-col";
+    td.className = cls;
+    td.style.cssText = style;
+    td.textContent = text;
+    // Подпись обязана меняться вместе с содержимым: иначе скринридер после покраски
+    // продолжал бы читать «выходной» на ячейке, где уже стоит смена.
+    var rowName = (td.parentElement && td.parentElement.dataset && td.parentElement.dataset.name) || "";
+    td.setAttribute("aria-label", cellLabel(rowName, td.dataset.date, c));
   }
   function applyBrush(td) {
     if (!state.brush || !td || !td.dataset || !td.dataset.uid) return;
@@ -1586,16 +2059,95 @@
     else if (state.brush.type === "vacation") state.cells[key] = { type: "vacation", start: null, end: null };
     else state.cells[key] = { type: "shift", start: state.brush.start, end: state.brush.end };
     state.dirty = true;
-    render();
+    $("shg-dirty").style.display = "";
+    // При протяжке mouseover летит на каждую ячейку, а полный render() пересобирал бы
+    // всю сетку (~16×31) и сбрасывал кэш крестовины на каждое движение мыши. Исключение —
+    // сегодня и вчера: от них зависит зелёная точка «сейчас в смене» в колонке имени,
+    // её точечная перерисовка не покажет.
+    var now = mskNow();
+    var d = td.dataset.date;
+    if (d === ymd(now) || d === ymd(new Date(now.getTime() - 86400000))) render();
+    else paintCell(td, key);
   }
+  // — клавиатура —
+  // Сетка была доступна только мышью: у ячеек не было ни фокуса, ни роли, ни обработчика
+  // клавиш — вся вкладка выпадала для клавиатурной и screen-reader работы. Схема
+  // стандартная для редактируемых таблиц: один табстоп на всю сетку (roving tabindex),
+  // внутри — стрелки, Home/End по строке, Enter/пробел красит выбранной кистью.
+  var roving = null; // {uid, date} — где стоял табстоп до перерисовки
+  function cellAt(uid, date) {
+    return $("shg-body").querySelector('td.shg-cell[data-uid="' + uid + '"][data-date="' + date + '"]');
+  }
+  function setRoving(td) {
+    if (!td) return;
+    var prev = $("shg-body").querySelector('td.shg-cell[tabindex="0"]');
+    if (prev && prev !== td) prev.tabIndex = -1;
+    td.tabIndex = 0;
+    roving = { uid: td.dataset.uid, date: td.dataset.date };
+  }
+  // После render() все ячейки новые и все с tabindex="-1" — без восстановления в сетку
+  // нельзя было бы зайти табом вовсе. Ячейка та же, если пережила перерисовку;
+  // иначе (сменился месяц, отфильтровали строки) — первая в сетке.
+  function restoreRoving() {
+    var td = roving ? cellAt(roving.uid, roving.date) : null;
+    if (!td) td = $("shg-body").querySelector("td.shg-cell");
+    if (!td) { roving = null; return; }
+    td.tabIndex = 0;
+    roving = { uid: td.dataset.uid, date: td.dataset.date };
+  }
+  function moveFocus(td, dRow, dCol) {
+    var ri = bodyRowsCache.indexOf(td.parentElement);
+    if (ri < 0) return;
+    var nr = ri + dRow;
+    if (nr < 0 || nr >= bodyRowsCache.length) return;
+    var cell = bodyRowsCache[nr].children[td.cellIndex + dCol];
+    if (!cell || !cell.classList.contains("shg-cell")) return;
+    setRoving(cell);
+    cell.focus();
+  }
+  $("shg-body").addEventListener("focusin", function (e) {
+    var td = e.target;
+    if (!td || !td.classList || !td.classList.contains("shg-cell")) return;
+    setRoving(td);
+    setHighlight(td.parentElement, td.cellIndex); // крестовина работает и от клавиатуры
+  });
+  $("shg-body").addEventListener("keydown", function (ev) {
+    var td = ev.target;
+    if (!td || !td.classList || !td.classList.contains("shg-cell")) return;
+    var k = ev.key;
+    if (k === "Enter" || k === " " || k === "Spacebar") {
+      ev.preventDefault();
+      if (!state.brush) { brushHint(true); return; }
+      var uid = td.dataset.uid, date = td.dataset.date;
+      applyBrush(td);
+      // Для сегодня и вчера applyBrush пересобирает всю сетку (от них зависит зелёная
+      // точка «сейчас в смене»), и прежний <td> уже вне документа — фокус без
+      // восстановления улетел бы в начало страницы.
+      var again = cellAt(uid, date);
+      if (again) { setRoving(again); again.focus(); }
+      return;
+    }
+    var step = k === "ArrowLeft" ? [0, -1] : k === "ArrowRight" ? [0, 1]
+             : k === "ArrowUp" ? [-1, 0] : k === "ArrowDown" ? [1, 0] : null;
+    if (step) { ev.preventDefault(); moveFocus(td, step[0], step[1]); return; }
+    if (k === "Home" || k === "End") {
+      ev.preventDefault();
+      var cells = td.parentElement.querySelectorAll("td.shg-cell");
+      var target = k === "Home" ? cells[0] : cells[cells.length - 1];
+      if (target) { setRoving(target); target.focus(); }
+    }
+  });
+
   // клик и протяжка
   var painting = false;
   $("shg-body").addEventListener("mousedown", function (e) {
     var td = e.target.closest("td.shg-cell");
     if (!td) return;
+    e.preventDefault(); // до всего: иначе протяжка по сетке выделяла бы текст
     painting = true;
+    setRoving(td); // мышь и клавиатура делят один табстоп: Tab вернёт туда, где кликнули
+    if (!state.brush) { brushHint(true); return; } // раньше клик без кисти не делал вообще ничего
     applyBrush(td);
-    e.preventDefault();
   });
   $("shg-body").addEventListener("mouseover", function (e) {
     if (!painting) return;
@@ -1639,44 +2191,114 @@
     clearHighlight();
   });
 
-  // — тулбар —
-  function guardDirty() {
-    return !state.dirty || confirm("Есть несохранённые правки — уйти без сохранения?");
+  // — инлайн-подтверждение опасного действия —
+  // Аварийный тормоз на вкладке раздачи давно подтверждается карточкой с последствием
+  // словами, а перезапись целого месяца — самое дорогое действие вкладки — спрашивала
+  // нативным confirm(): системное окно не показывает ни цифр diff, ни того, чьи смены
+  // исчезнут. Фокус по умолчанию на «Отмене», Esc закрывает — как у тормоза.
+  function shgConfirmClose() {
+    var box = $("shg-confirm");
+    box.hidden = true;
+    box.innerHTML = "";
   }
-  $("shg-prev").addEventListener("click", function () { if (guardDirty()) { state.month = shiftMonth(state.month, -1); render.scrolled = true; resetImportState(); loadMonth(); } });
-  $("shg-next").addEventListener("click", function () { if (guardDirty()) { state.month = shiftMonth(state.month, 1); render.scrolled = true; resetImportState(); loadMonth(); } });
-  $("shg-search").addEventListener("input", function (e) { state.filter = e.target.value; render(); });
-  $("shg-copy").addEventListener("click", function () {
-    var prev = shiftMonth(state.month, -1);
-    req("GET", "/panel/schedule?month=" + prev).then(function (r) {
-      var n = daysInMonth(state.month);
-      (r.shifts || []).forEach(function (s) {
-        var day = Number(s.date.slice(8, 10));
-        if (day > n) return; // 31-е не влезает в короткий месяц
-        state.cells[s.userId + "|" + dateStr(state.month, day)] = { type: s.type, start: s.start, end: s.end };
-      });
-      state.dirty = true;
-      render();
-    }).catch(function (e) { initError("прошлый месяц не загрузился: " + ((e && e.message) || e)); });
+  function shgConfirm(opts, onYes) {
+    var box = $("shg-confirm");
+    box.innerHTML = "";
+    var t = document.createElement("div");
+    t.className = "asg-confirm-title";
+    t.textContent = opts.title;
+    box.appendChild(t);
+    (opts.lines || []).forEach(function (line) {
+      if (!line) return;
+      var d = document.createElement("div");
+      d.className = "asg-confirm-text";
+      d.textContent = line;
+      box.appendChild(d);
+    });
+    var btns = document.createElement("div");
+    btns.className = "asg-confirm-btns";
+    var yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "asg-btn asg-btn-danger";
+    yes.textContent = opts.yes || "Продолжить";
+    yes.addEventListener("click", function () { shgConfirmClose(); onYes(); });
+    var no = document.createElement("button");
+    no.type = "button";
+    no.className = "asg-btn";
+    no.textContent = "Отмена";
+    no.addEventListener("click", shgConfirmClose);
+    btns.appendChild(yes);
+    btns.appendChild(no);
+    box.appendChild(btns);
+    box.hidden = false;
+    no.focus(); // безопасный дефолт: Enter сразу после открытия ничего не ломает
+  }
+  $("shg-confirm").addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" || ev.key === "Esc") shgConfirmClose();
   });
+
+  // — тулбар —
+  // Колбэк, а не boolean: подтверждение теперь асинхронное (карточка вместо confirm()).
+  function guardDirty(onOk) {
+    if (!state.dirty) { onOk(); return; }
+    shgConfirm({
+      title: "Уйти без сохранения?",
+      lines: ["В открытом месяце есть несохранённые правки — они пропадут.",
+              "Чтобы сохранить, закройте это окно и нажмите «Сохранить месяц»."],
+      yes: "Уйти без сохранения",
+    }, onOk);
+  }
+  // Навигация по месяцам глохнет на время сохранения: ответ PUT приходит к тому месяцу,
+  // с которого ушёл запрос, и переключение под ним снимало бы флаг «есть несохранённые
+  // правки» уже с ДРУГОГО месяца (правки нового месяца выглядели бы сохранёнными).
+  function setMonthNav(on) { $("shg-prev").disabled = !on; $("shg-next").disabled = !on; }
+  function goMonth(delta) {
+    guardDirty(function () {
+      state.month = shiftMonth(state.month, delta);
+      render.scrolled = true;
+      resetImportState();
+      shgConfirmClose();
+      loadMonth();
+    });
+  }
+  $("shg-prev").addEventListener("click", function () { goMonth(-1); });
+  $("shg-next").addEventListener("click", function () { goMonth(1); });
+  $("shg-search").addEventListener("input", function (e) { state.filter = e.target.value; render(); });
+  // Кнопки «Копировать из прошлого месяца» больше нет: источник истины по графику —
+  // Google-таблица (ночная синхронизация перезаписывает месяц), и копия прошлого месяца
+  // жила бы ровно до ближайшей ночи. Плюс её обработчик был гонкой: месяц запроса не
+  // фиксировался, и ответ, пришедший после переключения стрелками, писал прошлый месяц
+  // в тот, что уже открыт на экране.
   $("shg-save").addEventListener("click", function () {
+    var targetMonth = state.month; // фиксируем месяц запроса — как в loadMonth()
     var shifts = [];
     Object.keys(state.cells).forEach(function (key) {
-      if (key.split("|")[1].slice(0, 7) !== state.month) return; // PUT — только текущий месяц
+      if (key.split("|")[1].slice(0, 7) !== targetMonth) return; // PUT — только текущий месяц
       var c = state.cells[key];
       shifts.push({ userId: key.split("|")[0], date: key.split("|")[1], type: c.type, start: c.start, end: c.end });
     });
     $("shg-save").disabled = true;
+    setMonthNav(false);
     // POST (не PUT): прокси HDE.request живьём проверен только на GET/POST/PATCH.
     // shifts JSON-строкой: form-encoding прокси ломает вложенные структуры (как в plugin.html).
-    req("POST", "/panel/schedule", { month: state.month, shifts: JSON.stringify(shifts) }).then(function (r) {
+    req("POST", "/panel/schedule", { month: targetMonth, shifts: JSON.stringify(shifts) }).then(function (r) {
       $("shg-save").disabled = false;
-      if (!r || r.ok !== true) { initError("не сохранилось: " + JSON.stringify(r)); return; }
+      setMonthNav(true);
+      // JSON.stringify(r) в лицо администратору — это дамп для разработчика, а не
+      // сообщение: он не говорит ни что случилось, ни что делать.
+      if (!r || r.ok !== true) { initError("не сохранилось — бекенд не подтвердил запись, повторите"); return; }
+      if (state.month !== targetMonth) return; // на экране уже другой месяц — его dirty не наш
       state.dirty = false;
       render();
+      // Зелёный бейдж, а не серая пилюля: сохранение месяца — это 16×31 правок,
+      // и подтверждение должно весить столько же, сколько само действие.
       $("shg-badge-text").textContent = "сохранено: " + r.count + " ячеек";
-      $("shg-badge").className = "shg-badge";
-    }).catch(function (e) { $("shg-save").disabled = false; initError("не сохранилось: " + ((e && e.message) || e)); });
+      $("shg-badge").className = "shg-badge shg-ok";
+    }).catch(function (e) {
+      $("shg-save").disabled = false;
+      setMonthNav(true);
+      initError("не сохранилось: " + shgErr(e));
+    });
   });
 
   // — импорт из Google-таблицы —
@@ -1703,13 +2325,22 @@
     imported = null;
     $("shg-imp-apply").disabled = true;
     $("shg-imp-report").hidden = true;
+    shgConfirmClose(); // открытая карточка подтверждения относилась к сброшенному предпросмотру
     impStatus("");
   }
 
-  function impStatus(text, isErr) {
+  // Те же переводы, что errText на вкладке раздачи: «budget»/«429» — внутренние
+  // коды, админ по ним не понимает, что делать и когда пробовать снова.
+  function shgErr(e) {
+    var msg = (e && e.message) ? String(e.message) : String(e);
+    if (msg.indexOf("budget") >= 0 || msg.indexOf("503") >= 0) return "лимит запросов HDE — попробуйте позже";
+    if (msg.indexOf("429") >= 0) return "HDE ограничил запросы (429) — попробуйте позже";
+    return msg;
+  }
+  function impStatus(text, isErr, isOk) {
     var el = $("shg-imp-status");
     el.textContent = text;
-    el.className = "shg-imp-status" + (isErr ? " shg-imp-err" : "");
+    el.className = "shg-imp-status" + (isErr ? " shg-imp-err" : (isOk ? " shg-imp-ok" : ""));
   }
   function impList(title, arr) {
     if (!arr || !arr.length) return "";
@@ -1764,7 +2395,8 @@
   function setMapOpen(open) {
     mapOpen = !!open;
     $("shg-imp-map-body").hidden = !mapOpen;
-    $("shg-imp-map-caret").textContent = mapOpen ? "▾" : "▸";
+    // Шеврон поворачивается классом: textContent затёр бы сам рисунок.
+    $("shg-imp-map-caret").className = "asg-caret" + (mapOpen ? " asg-caret-open" : "");
     $("shg-imp-map-toggle").setAttribute("aria-expanded", mapOpen ? "true" : "false");
   }
 
@@ -1838,33 +2470,182 @@
     });
   }
 
+  // — редактор «Не в раздаче» (settings.exclude_users) —
+  // excludeSaved — то, что реально лежит на бекенде (из /panel/state и после каждого
+  // успешного сохранения); exclDraft — несохранённые галки. Разделение то же, что у
+  // nameMap/mapDraft: перерисовка блока не должна терять выбор админа.
+  var excludeSaved = {}; // id -> имя на момент сохранения
+  var exclDraft = {};    // id -> true|false, несохранённая правка
+  var exclOpen = false;
+  var exclFilter = "";
+
+  function exclStatus(text, isErr, isOk) {
+    var el = $("shg-excl-status");
+    el.textContent = text;
+    el.className = "shg-imp-status" + (isErr ? " shg-imp-err" : (isOk ? " shg-imp-ok" : ""));
+  }
+  function setExclOpen(open) {
+    exclOpen = !!open;
+    $("shg-excl-body").hidden = !exclOpen;
+    $("shg-excl-caret").className = "asg-caret" + (exclOpen ? " asg-caret-open" : "");
+    $("shg-excl-toggle").setAttribute("aria-expanded", exclOpen ? "true" : "false");
+  }
+  function exclIsOn(id) { // текущее состояние: черновик важнее сохранённого
+    var k = String(id);
+    return Object.prototype.hasOwnProperty.call(exclDraft, k) ? !!exclDraft[k] : Object.prototype.hasOwnProperty.call(excludeSaved, k);
+  }
+  // Строки — справочник HDE ∪ ключи excludeSaved: уволенный (его в справочнике уже нет)
+  // не должен исчезнуть из редактора молча, иначе «Сохранить список» стёр бы его
+  // исключение без ведома админа (та же причина, что у ghost-опции в маппинге).
+  function exclRowIds() {
+    var ids = [], seen = {};
+    state.staff.forEach(function (s) { var k = String(s.id); if (!seen[k]) { seen[k] = 1; ids.push(k); } });
+    Object.keys(excludeSaved).forEach(function (k) { if (!seen[k]) { seen[k] = 1; ids.push(k); } });
+    return ids;
+  }
+  function exclNameOf(id) {
+    for (var i = 0; i < state.staff.length; i++) if (String(state.staff[i].id) === String(id)) return state.staff[i].name;
+    return excludeSaved[String(id)] || "";
+  }
+  function exclKnown(id) { // есть ли в текущем справочнике HDE
+    for (var i = 0; i < state.staff.length; i++) if (String(state.staff[i].id) === String(id)) return true;
+    return false;
+  }
+  function exclHasCells(id) { // есть ли у сотрудника ячейки в ОТКРЫТОМ месяце
+    var n = daysInMonth(state.month);
+    for (var d = 1; d <= n; d++) if (state.cells[id + "|" + dateStr(state.month, d)]) return true;
+    return false;
+  }
+  // Полный список для PATCH: ключ заменяется целиком (как channel_tg_only, sheet_name_map).
+  function exclEntries() {
+    var out = [];
+    exclRowIds().forEach(function (id) {
+      if (exclIsOn(id)) out.push({ id: String(id), name: exclNameOf(id) });
+    });
+    return out;
+  }
+
+  function renderExclEditor() {
+    var ids = exclRowIds();
+    var editor = $("shg-excl-editor");
+    var box = $("shg-excl-rows");
+    if (!ids.length) { editor.hidden = true; box.innerHTML = ""; return; } // справочник ещё не загрузился
+    editor.hidden = false;
+    var onN = ids.filter(exclIsOn).length;
+    var dirtyN = Object.keys(exclDraft).filter(function (k) {
+      return !!exclDraft[k] !== Object.prototype.hasOwnProperty.call(excludeSaved, k);
+    }).length;
+    // Свёрнутый заголовок обязан сам сказать, есть ли несохранённое: иначе галка,
+    // поставленная и забытая, выглядела бы применённой.
+    $("shg-excl-count").textContent = "· не в раздаче: " + onN + (dirtyN ? ", не сохранено: " + dirtyN : "");
+    var f = exclFilter.toLowerCase();
+    box.innerHTML = "";
+    ids.sort(function (a, b) { return (exclNameOf(a) || a).localeCompare(exclNameOf(b) || b, "ru"); });
+    ids.forEach(function (id) {
+      var nm = exclNameOf(id);
+      if (f && (nm || id).toLowerCase().indexOf(f) < 0) return;
+      var row = document.createElement("label");
+      row.className = "shg-imp-map-row";
+
+      var cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = exclIsOn(id);
+      cb.addEventListener("change", function () {
+        exclDraft[String(id)] = cb.checked;
+        renderExclEditor(); // счётчик в заголовке и пометки пересчитываются сразу
+      });
+      row.appendChild(cb);
+
+      var nameEl = document.createElement("span");
+      nameEl.className = "shg-imp-map-name";
+      nameEl.title = nm || ("id " + id);
+      nameEl.textContent = nm || ("id " + id); // имя из HDE — только textContent
+      row.appendChild(nameEl);
+
+      if (!exclKnown(id)) { // сохранённый id, которого в справочнике нет — уволенный
+        var ghost = document.createElement("span");
+        ghost.className = "shg-excl-ghost";
+        ghost.textContent = "id " + id + " · нет в справочнике HDE";
+        row.appendChild(ghost);
+      } else if (exclHasCells(id)) {
+        // Смены в открытом месяце — вероятно живой сотрудник, а не бот. Исключение
+        // действует немедленно, поэтому предупреждаем; действие не блокируем.
+        var warn = document.createElement("span");
+        warn.className = "shg-imp-map-warn";
+        warn.textContent = "есть смены в этом месяце";
+        row.appendChild(warn);
+      }
+
+      box.appendChild(row);
+    });
+  }
+
+  $("shg-excl-toggle").addEventListener("click", function () { setExclOpen(!exclOpen); });
+  $("shg-excl-search").addEventListener("input", function (e) { exclFilter = e.target.value; renderExclEditor(); });
+
+  $("shg-excl-save").addEventListener("click", function () {
+    var btn = $("shg-excl-save");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    var out = exclEntries();
+    exclStatus("сохраняю список…");
+    // JSON-строкой: form-encoding прокси HDE.request ломает вложенные структуры
+    // (тот же приём, что у shifts и sheet_name_map).
+    req("PATCH", "/panel/settings", { exclude_users: JSON.stringify(out) }).then(function () {
+      excludeSaved = {};
+      out.forEach(function (u) { excludeSaved[String(u.id)] = u.name || ""; });
+      exclDraft = {};
+      btn.disabled = false;
+      // Правим excluded локально и перерисовываем сетку: повторный /panel/staff — это
+      // вызов HDE, а имена и id у нас уже есть (инвариант «0 вызовов HDE без события»).
+      state.staff.forEach(function (s) {
+        s.excluded = Object.prototype.hasOwnProperty.call(excludeSaved, String(s.id));
+      });
+      render();
+      renderExclEditor();
+      exclStatus("сохранено · не в раздаче: " + out.length, false, true);
+    }).catch(function (e) {
+      // Черновик НЕ откатываем: правки админа не должны пропасть из-за сбоя сети.
+      btn.disabled = false;
+      exclStatus("не сохранилось: " + shgErr(e), true);
+    });
+  });
+
   // Предпросмотр — общая функция: её же (не копию) зовёт и кнопка «Загрузить из
   // Google», и автообновление после сохранения маппинга (п.4 требований).
   function runPreview() {
+    // Месяц запроса фиксируется, как в loadMonth(): resetImportState() при переключении
+    // стрелками гасит уже ПОКАЗАННЫЙ предпросмотр, но не летящий — без этого гварда
+    // ответ по июлю приходил после ухода на август, снова зажигал «Применить» и отчёт,
+    // и клик применял июль, пока на экране август.
+    var targetMonth = state.month;
     $("shg-imp-load").disabled = true;
     $("shg-imp-apply").disabled = true;
     imported = null;
     impStatus("читаю таблицу…");
-    return req("POST", "/panel/schedule/import/preview", { month: state.month }).then(function (r) {
+    return req("POST", "/panel/schedule/import/preview", { month: targetMonth }).then(function (r) {
       $("shg-imp-load").disabled = false;
-      if (!r || !r.diff) { impStatus("не прочиталось: " + JSON.stringify(r), true); return; }
+      if (state.month !== targetMonth) return; // предпросмотр устарел — resetImportState уже всё погасил
+      if (!r || !r.diff) { impStatus("не прочиталось — бекенд вернул ответ без разбора листа", true); return; }
       renderImport(r);
       lastNames = r.names || [];
       lastUnmapped = r.unmapped || [];
       renderMapEditor();
       if (!r.count) { impStatus("в листе не нашлось ни одной ячейки для импорта", true); return; }
-      imported = { month: r.month, shifts: r.shifts };
+      // diff и несопоставленные имена едут вместе с предпросмотром: подтверждение перед
+      // перезаписью месяца показывает именно их, а не общее «данные будут заменены».
+      imported = { month: r.month, shifts: r.shifts, diff: r.diff, count: r.count, unmapped: r.unmapped || [] };
       $("shg-imp-apply").disabled = false;
       impStatus("готово к применению: " + r.count + " ячеек");
     }).catch(function (e) {
       $("shg-imp-load").disabled = false;
-      impStatus("не прочиталось: " + ((e && e.message) || e), true);
+      if (state.month !== targetMonth) return; // ошибка по чужому месяцу — не поверх текущего статуса
+      impStatus("не прочиталось: " + shgErr(e), true);
     });
   }
 
   $("shg-imp-load").addEventListener("click", function () {
-    if (!guardDirty()) return;
-    runPreview();
+    guardDirty(runPreview);
   });
 
   $("shg-imp-map-toggle").addEventListener("click", function () { setMapOpen(!mapOpen); });
@@ -1887,23 +2668,55 @@
       runPreview();
     }).catch(function (e) {
       btn.disabled = false;
-      impStatus("маппинг не сохранился: " + ((e && e.message) || e), true);
+      impStatus("маппинг не сохранился: " + shgErr(e), true);
     });
   });
 
   $("shg-imp-apply").addEventListener("click", function () {
     if (!imported) return;
-    if (!confirm("Заменить график за " + imported.month + " данными таблицы? Текущие ячейки месяца будут перезаписаны.")) return;
-    $("shg-imp-apply").disabled = true;
-    // shifts JSON-строкой: form-encoding прокси HDE ломает вложенные структуры.
-    req("POST", "/panel/schedule/import/apply", { month: imported.month, shifts: JSON.stringify(imported.shifts) }).then(function (r) {
-      if (!r || r.ok !== true) { impStatus("не применилось: " + JSON.stringify(r), true); $("shg-imp-apply").disabled = false; return; }
-      impStatus("применено: " + r.count + " ячеек");
-      imported = null;
-      loadMonth();
-    }).catch(function (e) {
-      $("shg-imp-apply").disabled = false;
-      impStatus("не применилось: " + ((e && e.message) || e), true);
+    // Последний рубеж: применяем только то, что относится к месяцу на экране. Дублирует
+    // гвард в runPreview намеренно — путей, зажигающих кнопку, больше одного.
+    if (imported.month !== state.month) {
+      resetImportState();
+      impStatus("предпросмотр относится к " + imported.month + " — повторите «Загрузить из Google»", true);
+      return;
+    }
+    // Цифры diff уже посчитаны предпросмотром — именно они отвечают на вопрос «что
+    // именно я сейчас перезапишу»; нативный confirm() их показать не мог.
+    var d = imported.diff || {};
+    var unmapped = imported.unmapped || [];
+    shgConfirm({
+      title: "Заменить график за " + monthTitle(imported.month) + " данными таблицы?",
+      lines: [
+        "Добавится " + (d.added || 0) + ", изменится " + (d.changed || 0) + ", удалится " + (d.removed || 0) + " ячеек.",
+        "Текущие ячейки месяца будут перезаписаны целиком, ручные правки пропадут.",
+        unmapped.length
+          ? "Не сопоставлены с сотрудниками HDE: " + unmapped.join(", ") + " — их смены не попадут в табель."
+          : "",
+      ],
+      yes: "Заменить месяц",
+    }, function () {
+      // Между показом карточки и нажатием «Заменить месяц» пользователь мог уйти
+      // стрелками на другой месяц — тогда resetImportState уже обнулил предпросмотр.
+      // Третья проверка того же инварианта, что в runPreview и выше: путей, ведущих
+      // к применению, больше одного, а цена ошибки — перезаписанный чужой месяц.
+      if (!imported || imported.month !== state.month) {
+        impStatus("предпросмотр устарел — повторите «Загрузить из Google»", true);
+        return;
+      }
+      var applyBtn = $("shg-imp-apply");
+      applyBtn.disabled = true;
+      impStatus("применяю…");
+      // shifts JSON-строкой: form-encoding прокси HDE ломает вложенные структуры.
+      req("POST", "/panel/schedule/import/apply", { month: imported.month, shifts: JSON.stringify(imported.shifts) }).then(function (r) {
+        if (!r || r.ok !== true) { impStatus("не применилось — бекенд не подтвердил запись, повторите", true); applyBtn.disabled = false; return; }
+        impStatus("применено: " + r.count + " ячеек", false, true);
+        imported = null;
+        loadMonth();
+      }).catch(function (e) {
+        applyBtn.disabled = false;
+        impStatus("не применилось: " + shgErr(e), true);
+      });
     });
   });
 
@@ -1916,6 +2729,13 @@
     // имена из шапки листа появятся в объединении после первого preview.
     nameMap = (st && st.settings && st.settings.sheet_name_map) || {};
     renderMapEditor();
+    // Тот же локальный ответ несёт exclude_users — редактор «Не в раздаче» получает
+    // сохранённое состояние без единого обращения к HDE.
+    excludeSaved = {};
+    ((st && st.settings && st.settings.exclude_users) || []).forEach(function (u) {
+      excludeSaved[String(u.id)] = u.name || "";
+    });
+    renderExclEditor();
     if (st && st.problems && st.problems.sheetSync) {
       var s = st.problems.sheetSync;
       var bad = (s.months || []).filter(function (m) { return !m.applied; });
