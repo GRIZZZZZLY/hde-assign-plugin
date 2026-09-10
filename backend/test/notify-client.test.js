@@ -134,7 +134,15 @@ function openTab(storage, clock, { visible = true, notificationPermission = null
     localStorage: storage,
     document: doc,
     AudioContext: function () { return audio; },
-    EventSource: function (url) { this.url = url; this.readyState = 1; es = this; },
+    EventSource: function (url) {
+      this.url = url; this.readyState = 1; this._named = {};
+      // Именованные события (event: pre_sla) приходят только тем, кто подписался
+      // addEventListener — ровно как в браузере. Прежняя версия плагина с одним
+      // onmessage их не увидит, и это осознанное свойство обратной совместимости.
+      this.addEventListener = function (name, fn) { (this._named[name] = this._named[name] || []).push(fn); };
+      this.emit = function (name, data) { (this._named[name] || []).forEach(function (f) { f({ data: JSON.stringify(data) }); }); };
+      es = this;
+    },
     matchMedia: () => ({ matches: false }),
     requestAnimationFrame: (fn) => clock.setTimeout(fn, 0, owner),
     setTimeout: (fn, ms) => clock.setTimeout(fn, ms, owner),
@@ -191,6 +199,15 @@ function event({ ticketId = "777", kind = "", ts = 1788, title = "Тема", cat
   const payload = { ticketId, userId: "98", title, kind, ts };
   if (catchup) payload.catchup = true;
   return { data: JSON.stringify(payload) };
+}
+
+// Событие pre-SLA: дедлайн задаётся в секундах ОТ ТЕКУЩЕГО фейкового времени, чтобы
+// тесты не считали абсолютные метки руками.
+function slaEvent(clock, { ticketId = "777", inSec = 180, title = "Тема", catchup = false } = {}) {
+  const ts = Math.floor(clock.now / 1000);
+  const payload = { ticketId, userId: "98", title, deadlineTs: ts + inSec, ts };
+  if (catchup) payload.catchup = true;
+  return payload;
 }
 
 test("уведомитель подписывается на /events с id агента из страницы HDE", () => {
@@ -533,4 +550,103 @@ test("при видимой вкладке системное уведомлен
   b.clock.advance(600);
   assert.equal(a.notifications.length, 0, "человек смотрит на страницу — тоста достаточно");
   assert.equal(a.toasts().length, 1);
+});
+
+test("pre-SLA: тост показывает остаток и обновляет его каждую секунду", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "500", inSec: 180 }));
+  b.clock.advance(600);
+  assert.equal(a.toasts().length, 1);
+  assert.match(a.toastHead(), /SLA по тикету #500 через 2:5\d/);
+  b.clock.advance(60000);
+  assert.match(a.toastHead(), /через 1:5\d/, "счётчик идёт");
+});
+
+test("pre-SLA: на последней минуте тост краснеет, на нуле — «истёк»", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "501", inSec: 90 }));
+  b.clock.advance(600);
+  const node = a.doc.getElementById("asgn-sla-501");
+  assert.equal(node.style.borderLeftColor, "#e6a23c", "пока полторы минуты — жёлтый");
+  b.clock.advance(40000);
+  assert.equal(node.style.borderLeftColor, "#e74c3c", "меньше минуты — красный");
+  b.clock.advance(60000);
+  assert.match(a.toastHead(), /истёк/);
+});
+
+test("pre-SLA: истёкший тост снимается через минуту после нуля", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "502", inSec: 20 }));
+  b.clock.advance(600);
+  b.clock.advance(20000);
+  assert.equal(a.toasts().length, 1, "на нуле ещё виден");
+  b.clock.advance(60000 + 300);
+  assert.equal(a.toasts().length, 0);
+});
+
+test("pre-SLA: повторное событие по тикету не задваивает узел, а двигает дедлайн", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "503", inSec: 60 }));
+  b.clock.advance(600);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "503", inSec: 180 }));
+  b.clock.advance(600);
+  assert.equal(a.toasts().length, 1);
+  assert.match(a.toastHead(), /через 2:5\d/);
+});
+
+test("pre-SLA: ответ сотрудника снимает отсчёт во вкладке", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "504", inSec: 180 }));
+  b.clock.advance(600);
+  assert.equal(a.toasts().length, 1);
+  a.es().emit("pre_sla_clear", { ticketId: "504", userId: "98", ts: 1 });
+  b.clock.advance(300);
+  assert.equal(a.toasts().length, 0);
+});
+
+test("pre-SLA: догон показывается счётчиком сразу, а не сводкой «пока вас не было»", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "505", inSec: 120, catchup: true }));
+  b.clock.advance(600);
+  assert.match(a.toastHead(), /SLA по тикету #505/);
+});
+
+test("pre-SLA: отсчёт переживает смерть iframe — новый экземпляр его продолжает", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "506", inSec: 180 }));
+  b.clock.advance(600);
+  a.destroy();                 // HDE пересоздал iframe при навигации SPA
+  b.clock.advance(60000);
+  const next = b.recreate(a);
+  b.clock.advance(1400);
+  assert.equal(next.toasts().length, 1, "узел жив");
+  assert.match(next.toastHead(), /через 1:5\d/, "и отсчёт идёт дальше, а не замер");
+});
+
+test("pre-SLA: узел не вытесняется потолком обычных тостов", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "507", inSec: 180 }));
+  b.clock.advance(600);
+  for (let i = 0; i < 5; i++) {
+    a.es().onmessage(event({ ticketId: "60" + i, ts: 2000 + i }));
+    b.clock.advance(100);
+  }
+  b.clock.advance(600);
+  assert.ok(a.doc.getElementById("asgn-sla-507"), "цена вытеснения — пропущенное сгорание");
 });

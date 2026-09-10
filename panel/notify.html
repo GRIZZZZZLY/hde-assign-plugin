@@ -207,6 +207,8 @@
     }, delay);
   }
 
+  function playSlaSoundOnce(key) { playSoundOnce(key); }
+
   // ——— Оверлей в top.document: идемпотентно по фиксированным id (SPA может
   // пересоздавать iframe плагина — элементы не плодятся, переиспользуются).
   var OVERLAY_ID = "asgn-overlay";
@@ -302,6 +304,58 @@
   var EXPIRE_ATTR = "data-asgn-expire";
   var GONE_ATTR = "data-asgn-gone";     // уже снимается: защита от двойного снятия
 
+  // ——— Pre-SLA: отсчёт до сгорания SLA на ответ. Узел один на тикет и живёт по своим
+  // правилам: он не гаснет по таймеру показа, а меняется каждую секунду и снимается либо
+  // ответом сотрудника (событие pre_sla_clear), либо через минуту после нуля.
+  var SLA_DEADLINE_ATTR = "data-asgn-sla-deadline"; // дедлайн SLA, мс — на УЗЛЕ, переживает смерть iframe
+  var SLA_NODE_PREFIX = "asgn-sla-";                 // id тоста; чип — с суффиксом -chip (см. ниже)
+  var SLA_LINGER_MS = 60000;                         // сколько «истёк» висит после нуля
+  var SLA_RED_MS = 60000;                            // с этого остатка тост красный
+  var SLA_ACCENT = "#e6a23c", SLA_ACCENT_RED = "#e74c3c";
+
+  // Узел тикета: тост ИЛИ свёрнутый чип. Пока жив любой из них, повторное событие только
+  // двигает дедлайн — иначе догон при каждой навигации по HDE возвращал бы закрытый тост.
+  function slaNode(ticketId) {
+    try {
+      var doc = window.top.document;
+      return doc.getElementById(SLA_NODE_PREFIX + ticketId) || doc.getElementById(SLA_NODE_PREFIX + ticketId + "-chip");
+    } catch (e) { return null; }
+  }
+
+  function mmss(ms) {
+    var s = Math.max(0, Math.floor(ms / 1000));
+    var m = Math.floor(s / 60);
+    var r = s % 60;
+    return m + ":" + (r < 10 ? "0" + r : String(r));
+  }
+
+  // Текст и цвет по остатку. Один источник для тоста и чипа — иначе они разойдутся.
+  function slaTexts(ticketId, deadlineMs, short) {
+    var left = deadlineMs - Date.now();
+    var num = short ? "#" + ticketId : "тикету #" + ticketId;
+    if (left <= 0) return { head: "🔥 SLA по " + num + " истёк", accent: SLA_ACCENT_RED };
+    var head = (left <= SLA_RED_MS ? "🔥 SLA по " : "⏳ SLA по ") + num + " через " + mmss(left);
+    return { head: head, accent: left <= SLA_RED_MS ? SLA_ACCENT_RED : SLA_ACCENT };
+  }
+
+  // Секундный тик. Таймер живёт в НАШЕМ realm и умрёт вместе с iframe — поэтому дедлайн
+  // лежит на узле, и следующий экземпляр плагина перезапускает тик в rearmToast.
+  function startSlaTick(node, ticketId, deadlineMs, apply) {
+    apply(slaTexts(ticketId, deadlineMs, node.id.indexOf("-chip") > 0));
+    var timer = setTimeout(function tick() {
+      if (!node.parentNode) return;                      // узел сняли — тик больше не нужен
+      var cur = parseInt(node.getAttribute(SLA_DEADLINE_ATTR), 10) || deadlineMs;
+      apply(slaTexts(ticketId, cur, node.id.indexOf("-chip") > 0));
+      if (Date.now() - cur >= SLA_LINGER_MS) { dismissToast(node); return; }
+      timer = setTimeout(tick, 1000);
+    }, 1000);
+  }
+
+  function dropSla(ticketId) {
+    var n = slaNode(ticketId);
+    if (n) dismissToast(n);
+  }
+
   // Снятие тоста: анимация ухода и удаление узла. Отдельной функцией, потому что
   // снимать приходится и своему таймеру, и уборщику НОВОГО экземпляра плагина —
   // у того замыкания hide() нет и быть не может (оно умерло вместе с прошлым iframe).
@@ -343,6 +397,20 @@
     // тосты. Повторный dismissToast тут бесполезен (метка GONE_ATTR уже стоит) —
     // такой узел удаляем сразу, анимировать уход второй раз нечего.
     if (t.getAttribute && t.getAttribute(GONE_ATTR)) { removeToast(t); return; }
+    // Отсчёт SLA: у него свой цикл, а не таймер показа. Новый экземпляр плагина обязан
+    // его перезапустить, иначе цифра замрёт на значении момента смерти прошлого iframe.
+    var slaRaw = t.getAttribute ? t.getAttribute(SLA_DEADLINE_ATTR) : null;
+    if (slaRaw) {
+      var dl = parseInt(slaRaw, 10) || 0;
+      if (Date.now() - dl >= SLA_LINGER_MS) { dismissToast(t); return; }
+      var tid = t.id.replace(SLA_NODE_PREFIX, "").replace("-chip", "");
+      var isChip = t.id.indexOf("-chip") > 0;
+      startSlaTick(t, tid, dl, function (tx) {
+        if (isChip) { t.textContent = tx.head; t.style.borderColor = tx.accent; t.style.color = tx.accent; }
+        else { t.children[0].textContent = tx.head; t.style.borderLeftColor = tx.accent; }
+      });
+      return;
+    }
     var raw = t.getAttribute ? t.getAttribute(EXPIRE_ATTR) : null;
     if (raw === "0") return; // звонок: висит до действия человека, таймера у него нет
     // Узел без дедлайна — наследство прежней версии плагина, у которой уборки не было
@@ -384,7 +452,7 @@
     var t = doc.createElement("div");
     // Дедлайн — сразу на узле: если наш iframe умрёт раньше, снять тост сможет
     // следующий экземпляр плагина (sweepStaleToasts). "0" — звонок, он не гаснет сам.
-    t.setAttribute(EXPIRE_ATTR, sticky ? "0" : String(Date.now() + TOAST_MS));
+    t.setAttribute(EXPIRE_ATTR, opts.expireAt !== undefined ? String(opts.expireAt) : (sticky ? "0" : String(Date.now() + TOAST_MS)));
     t.style.cssText =
       "position:relative;pointer-events:auto;cursor:pointer;max-width:320px;padding:12px 30px 12px 14px;" +
       "border-radius:10px;background:#ffffff;border:1px solid #e4e9ec;box-shadow:0 6px 24px rgba(16,32,39,.14);" +
@@ -457,10 +525,25 @@
     t.addEventListener("focusin", pauseTimer);
     t.addEventListener("focusout", startTimer);
 
+    // id и дедлайн отсчёта ставятся ДО вставки в DOM: потолок TOAST_MAX ниже смотрит
+    // на SLA_DEADLINE_ATTR, чтобы не вытеснить отсчёт, и узел без атрибута был бы
+    // вытеснен собственным появлением при буре назначений.
+    if (opts.nodeId) t.id = opts.nodeId;
+    if (opts.accent) t.style.borderLeftColor = opts.accent;
+    if (opts.slaDeadline) t.setAttribute(SLA_DEADLINE_ATTR, String(opts.slaDeadline));
+
     box.appendChild(t);
     // Потолок числа тостов: при буре назначений колонка иначе уезжает за край экрана,
-    // и самый свежий тикет оказывается невидимым.
-    while (box.children.length > TOAST_MAX) box.removeChild(box.firstChild);
+    // и самый свежий тикет оказывается невидимым. SLA-узлы вытесняются в последнюю
+    // очередь: цена их потери — пропущенное сгорание, а не пропущенное назначение.
+    while (box.children.length > TOAST_MAX) {
+      var victim = null;
+      for (var vi = 0; vi < box.children.length; vi++) {
+        if (!box.children[vi].getAttribute(SLA_DEADLINE_ATTR)) { victim = box.children[vi]; break; }
+      }
+      if (!victim) break; // остались одни отсчёты — пусть висят
+      box.removeChild(victim);
+    }
 
     if (!reduce) {
       // двойной rAF — гарантирует, что браузер зафиксировал начальное состояние
@@ -500,6 +583,36 @@
       sticky: sticky,
       onClick: function () { openTicket(data.ticketId, ticketUrlTpl); },
     });
+  }
+
+  // Тост отсчёта. Не гаснет по таймеру показа (у него свой цикл), крестик его не
+  // снимает, а сворачивает в чип (см. renderSlaChip). Один узел на тикет: повтор
+  // события только двигает дедлайн.
+  function renderSlaToast(data, ticketUrlTpl) {
+    var deadlineMs = Number(data.deadlineTs) * 1000;
+    var exist = slaNode(data.ticketId);
+    if (exist) { exist.setAttribute(SLA_DEADLINE_ATTR, String(deadlineMs)); return false; }
+    var texts = slaTexts(data.ticketId, deadlineMs, false);
+    var sub = hhmm(data.ts);
+    if (data.title) sub = sub ? sub + " · " + String(data.title) : String(data.title);
+    renderToast({
+      head: texts.head,
+      sub: sub,
+      sticky: true,                                   // не гаснет по таймеру показа — у него свой цикл
+      nodeId: SLA_NODE_PREFIX + data.ticketId,
+      accent: texts.accent,
+      expireAt: String(deadlineMs + SLA_LINGER_MS),    // уборщик чужого экземпляра снимет вовремя
+      slaDeadline: deadlineMs,
+      ticketUrlTpl: ticketUrlTpl,                      // нужен крестику: он сворачивает в чип
+      onClick: function () { openTicket(data.ticketId, ticketUrlTpl); },
+    });
+    var node = slaNode(data.ticketId);
+    if (!node) return false;
+    startSlaTick(node, data.ticketId, deadlineMs, function (tx) {
+      node.children[0].textContent = tx.head;
+      node.style.borderLeftColor = tx.accent;
+    });
+    return true;
   }
 
   function plural(n, one, few, many) {
@@ -640,6 +753,21 @@
       if (!data || !data.ticketId) return;
       notify(data, TICKET_URL);
     };
+    // Именованные события: отсчёт SLA и его снятие. Обычное назначение по-прежнему
+    // приходит безымянным в onmessage — формат того фрейма не менялся.
+    es.addEventListener("pre_sla", function (ev) {
+      var data;
+      try { data = JSON.parse(ev.data); } catch (e) { return; }
+      if (!data || !data.ticketId || !data.deadlineTs) return;
+      var created = renderSlaToast(data, TICKET_URL);
+      if (created) playSlaSoundOnce(data.ticketId + ":" + data.deadlineTs);
+    });
+    es.addEventListener("pre_sla_clear", function (ev) {
+      var data;
+      try { data = JSON.parse(ev.data); } catch (e) { return; }
+      if (!data || !data.ticketId) return;
+      dropSla(data.ticketId);
+    });
     // Обрыв потока больше не молчит. Раньше onerror был пустым — «уведомления не
     // приходят» выглядело для агента ровно как «назначений не было», и отличить одно
     // от другого он не мог. Но кричать на каждый onerror нельзя: EventSource штатно
