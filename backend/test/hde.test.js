@@ -205,6 +205,31 @@ test("суточный бюджет: e.code=budget", async () => {
   await assert.rejects(() => hde.getTicket("3"), (e) => e.code === "budget");
 });
 
+// Сутки бюджета — календарные по МСК, а не «86400 сек от старта процесса»: иначе
+// момент исчерпания зависит от времени рестарта и при дневном старте приходится на
+// вечер и ночь, когда в смене один человек и подстраховать раздачу некому.
+test("суточный бюджет обнуляется в полночь МСК, а не через сутки после старта", async () => {
+  const f = fakeFetch(Array.from({ length: 6 }, () => ({ status: 200, body: { data: {} } })));
+  let t = Math.floor(Date.UTC(2026, 8, 9, 18, 0, 0) / 1000); // 09.09.2026 21:00 МСК
+  const hde = createHde({ ...base, fetchImpl: f, now: () => t, perDay: 2 });
+  await hde.getTicket("1");
+  await hde.getTicket("2");
+  await assert.rejects(() => hde.getTicket("3"), (e) => e.code === "budget");
+  t += 4 * 3600; // 01:00 МСК следующих суток — новый календарный день
+  await hde.getTicket("4");
+  assert.equal(hde.snapshot().dayCount, 1, "счётчик начал новые сутки");
+});
+
+test("суточный бюджет: внутри одних суток МСК счётчик не сбрасывается", async () => {
+  const f = fakeFetch(Array.from({ length: 4 }, () => ({ status: 200, body: { data: {} } })));
+  let t = Math.floor(Date.UTC(2026, 8, 9, 3, 0, 0) / 1000); // 06:00 МСК
+  const hde = createHde({ ...base, fetchImpl: f, now: () => t, perDay: 2 });
+  await hde.getTicket("1");
+  t += 14 * 3600; // 20:00 МСК тех же суток
+  await hde.getTicket("2");
+  await assert.rejects(() => hde.getTicket("3"), (e) => e.code === "budget");
+});
+
 test("429 → cooldown 300 сек, потом отпускает", async () => {
   let t = 1000;
   const f = fakeFetch([

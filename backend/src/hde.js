@@ -13,6 +13,14 @@ const MAX_PAGES = 10; // страховка от бесконечной паги
 // значит запереть себя навсегда, если вызовов какое-то время не было.
 const RATE_FRESH_SEC = 60;
 
+// Сутки суточного бюджета — КАЛЕНДАРНЫЕ по МСК (UTC+3, без DST), а не «86400 сек от
+// старта процесса»: иначе момент исчерпания зависит от времени последнего рестарта и
+// при дневном старте приходится на вечер и ночь — когда в смене один человек и
+// подстраховать раздачу некому. Согласовано с MSK-логикой дневного счётчика в
+// engine.js (windowStartTs) и schedule.js.
+const MSK_OFFSET_SEC = 3 * 3600;
+const mskDayIndex = (ts) => Math.floor((ts + MSK_OFFSET_SEC) / 86400);
+
 export function createHde({
   fetchImpl = fetch, baseUrl, authUser, authToken, departmentId, inWorkStatuses,
   closedStatuses = "closed",
@@ -73,7 +81,7 @@ export function createHde({
   }
 
   const minuteCalls = []; // ts вызовов за последние 60 сек
-  let dayStart = now(), dayCount = 0, cooldownUntil = 0, lastOkTs = 0, lastError = null;
+  let dayIndex = mskDayIndex(now()), dayCount = 0, cooldownUntil = 0, lastOkTs = 0, lastError = null;
   let rateRemaining = null; // последний увиденный X-Rate-Limit-Remaining (спайк: 279–284 при лимите 300/мин)
   let rateRemainingTs = 0;  // когда он был увиден: старше RATE_FRESH_SEC — не показатель
   const counters = { ticket: 0, staff: 0, load: 0, assign: 0, denied: 0 };
@@ -96,7 +104,9 @@ export function createHde({
   function budgetCheck() {
     const n = now();
     if (n < cooldownUntil) return `cooldown после 429 ещё ${cooldownUntil - n} сек`;
-    if (n - dayStart >= 86400) { dayStart = n; dayCount = 0; }
+    // Новые календарные сутки МСК — счётчик с нуля (см. mskDayIndex выше).
+    const day = mskDayIndex(n);
+    if (day !== dayIndex) { dayIndex = day; dayCount = 0; }
     pruneMinuteCalls(n);
     if (minuteCalls.length >= perMin) return `превышен лимит ${perMin}/мин`;
     if (dayCount >= perDay) return `превышен лимит ${perDay}/сутки`;
