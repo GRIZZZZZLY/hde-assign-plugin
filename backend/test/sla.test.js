@@ -128,6 +128,31 @@ test("мусорный owner_id в теле игнорируется и уход
   assert.deepEqual(hde.calls, ["42", "43"]);
 });
 
+// Жалоба в «Проблемы» уместна ровно в одном случае: поле в теле ЕСТЬ и не разбирается
+// как id — значит плейсхолдер правила не работает и админу есть что чинить. Два других
+// случая законны и повторяются вечно: "0" — «исполнитель снят с заявки» (правило всё
+// подставило), отсутствие поля — админ убрал неработающий плейсхолдер, как советует
+// README. Запись в них давала бы негасимую карточку «Настройки и метки» раз в час.
+test("жалоба на owner_id — только при кривом значении: «0» и отсутствие поля молчат", async () => {
+  const db = openDb(":memory:");
+  const zero = make(db);
+  await zero.sla.onPreSla("42", { owner_id: "0" });
+  assert.deepEqual(zero.hde.calls, ["42"], "за владельцем всё равно идём");
+  assert.equal(recentErrors(db, 10).filter((e) => /owner_id/.test(e.message)).length, 0, "«0» — не поломка");
+
+  const db2 = openDb(":memory:");
+  const absent = make(db2);
+  await absent.sla.onPreSla("43", {});
+  assert.deepEqual(absent.hde.calls, ["43"]);
+  assert.equal(recentErrors(db2, 10).filter((e) => /owner_id/.test(e.message)).length, 0, "поля нет — жаловаться не на что");
+
+  const db3 = openDb(":memory:");
+  const literal = make(db3);
+  await literal.sla.onPreSla("44", { owner_id: "{owner_id}" });
+  assert.deepEqual(literal.hde.calls, ["44"]);
+  assert.equal(recentErrors(db3, 10).filter((e) => /owner_id/.test(e.message)).length, 1, "плейсхолдер не сработал — админ должен узнать");
+});
+
 test("logLine пишет по строке на каждое решение", async () => {
   const db = openDb(":memory:");
   const lines = [];

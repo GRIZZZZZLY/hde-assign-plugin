@@ -28,11 +28,17 @@ export function createSlaAlerts({
     try { logLine(msg); } catch { /* лог не важнее алярма */ }
   }
 
+  // Сырое значение поля из тела: null — поля нет вовсе (а не пустая строка), это разные
+  // случаи для жалобы в «Проблемы» ниже.
+  function ownerFieldRaw(body) {
+    const raw = body && (body.owner_id ?? body.ownerId);
+    return raw === undefined || raw === null ? null : String(raw).trim();
+  }
+
   // Владелец из тела вебхука, если правило его подставило. "0" — это «нет исполнителя» в
   // HDE, а литерал {owner_id} означает, что подстановки нет вовсе: оба случая — не владелец.
-  function ownerFromBody(body) {
-    const raw = String((body && (body.owner_id ?? body.ownerId)) ?? "").trim();
-    return OWNER_RE.test(raw) && raw !== "0" ? raw : null;
+  function ownerFromRaw(raw) {
+    return raw !== null && OWNER_RE.test(raw) && raw !== "0" ? raw : null;
   }
 
   async function onPreSla(ticketId, body = {}) {
@@ -45,15 +51,22 @@ export function createSlaAlerts({
         return "dup";
       }
 
-      let userId = ownerFromBody(body);
+      const rawOwner = ownerFieldRaw(body);
+      let userId = ownerFromRaw(rawOwner);
       let title = "";
       let src = "body";
       if (!userId) {
-        // Плейсхолдер {owner_id} в теле правила может не поддерживаться — тогда админ
-        // должен об этом узнать, но алярм из-за этого терять нельзя. Троттл на час:
-        // сообщение повторялось бы на каждом срабатывании и выело бы все десять слотов
-        // «Проблем» (recentErrors отдаёт 10).
-        logErrorThrottled(db, "webhook", "pre_sla: правило не подставило owner_id — владелец берётся отдельным запросом к HDE", ts);
+        // Жалуемся ТОЛЬКО когда поле есть и не разбирается как id: это и означает, что
+        // плейсхолдер {owner_id} правило не подставило и админу есть что чинить.
+        // Молчим в двух законных случаях, иначе запись повторялась бы вечно, а карточка
+        // «Настройки и метки» в панели возвращалась бы раз в час, и её научились бы
+        // игнорировать: "0" — «исполнитель снят с заявки» (правило всё подставило),
+        // поля нет / пусто — админ убрал неработающий плейсхолдер, как советует README.
+        // Троттл на час: сообщение повторялось бы на каждом срабатывании и выело бы все
+        // десять слотов «Проблем» (recentErrors отдаёт 10).
+        if (rawOwner !== null && rawOwner !== "" && rawOwner !== "0") {
+          logErrorThrottled(db, "webhook", "pre_sla: правило не подставило owner_id — владелец берётся отдельным запросом к HDE", ts);
+        }
         const ticket = await hde.getTicket(ticketId);
         if (!ticket || !ticket.ownerId) {
           say(`pre_sla_dropped #${ticketId} reason=no_owner`);
