@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<!-- ШАБЛОН тестовой страницы уведомлений. Правится ТОЛЬКО он; собранный
+     panel/notify-demo.html — производный артефакт (node panel/build-demo.mjs).
+     Ниже маркера вклеивается РЕАЛЬНЫЙ скрипт panel/notify.html, поэтому страница
+     показывает и озвучивает ровно то, что увидит агент в HDE. Всё, что здесь
+     объявлено выше маркера, — шим окружения: мост HDE, id агента в инлайн-скрипте
+     и фейковый EventSource, которым кнопки подают события в боевой код. -->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тест уведомлений — HDE Assign</title>
+<style>
+  body { margin: 0; min-height: 100vh; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #2c3338; background: #f0f3f5; }
+  .demo-wrap { max-width: 720px; margin: 0 auto; padding: 40px 20px 160px; }
+  h1 { font-size: 20px; font-weight: 650; margin: 0 0 6px; }
+  .demo-sub { color: #6a757b; margin: 0 0 24px; }
+  .demo-card { background: #fff; border: 1px solid #e4e9ec; border-radius: 10px; box-shadow: 0 1px 2px rgba(16,32,39,.05), 0 2px 8px rgba(16,32,39,.06); padding: 20px; margin-bottom: 16px; }
+  .demo-card h2 { font-size: 14px; font-weight: 650; margin: 0 0 14px; }
+  .demo-row { display: flex; flex-wrap: wrap; gap: 10px; }
+  button.demo-btn { cursor: pointer; border: 1px solid #007985; border-radius: 8px; background: #00a5b5; color: #fff; font: 600 13px/1.3 system-ui, sans-serif; padding: 9px 16px; transition: background .18s; }
+  button.demo-btn:hover { background: #0093a2; }
+  button.demo-btn.secondary { background: #fff; color: #2c3338; border-color: #d5dce0; }
+  button.demo-btn.secondary:hover { background: #f7f9fa; }
+  .demo-facts { font-size: 13px; color: #6a757b; }
+  .demo-facts b { color: #2c3338; font-weight: 600; }
+  .demo-facts li { margin: 4px 0; }
+  code { background: #eef1f3; padding: 1px 6px; border-radius: 5px; font-size: 12px; }
+</style>
+</head>
+<body>
+  <div class="demo-wrap">
+    <h1>Тестовая страница уведомлений</h1>
+    <p class="demo-sub">Здесь работает тот же код, что у сотрудника в HDE: страница вклеивает боевой <code>panel/notify.html</code> целиком. HDE и бекенд не нужны — события подаёт фейковый поток.</p>
+
+    <div class="demo-card">
+      <h2>Назначение тикета</h2>
+      <div class="demo-row">
+        <button class="demo-btn" id="btn-show">С темой</button>
+        <button class="demo-btn secondary" id="btn-notitle">Без темы</button>
+        <button class="demo-btn secondary" id="btn-long">Длинная тема</button>
+        <button class="demo-btn secondary" id="btn-burst">3 подряд</button>
+        <button class="demo-btn secondary" id="btn-call">📞 Звонок</button>
+        <button class="demo-btn secondary" id="btn-catchup">Пачка догона</button>
+        <button class="demo-btn secondary" id="btn-catchup1">Один пропущенный</button>
+      </div>
+      <p class="demo-facts" style="margin:14px 0 0">Тост висит 11 секунд, под курсором отсчёт встаёт на паузу, крестик закрывает. Тост звонка не гаснет сам.</p>
+    </div>
+
+    <div class="demo-card">
+      <h2>Pre-SLA: отсчёт до сгорания</h2>
+      <div class="demo-row">
+        <button class="demo-btn" id="btn-sla">Отсчёт 3:00</button>
+        <button class="demo-btn secondary" id="btn-sla-fast">Отсчёт 20 сек (весь цикл)</button>
+        <button class="demo-btn secondary" id="btn-sla-second">Второй тикет параллельно</button>
+        <button class="demo-btn secondary" id="btn-sla-catchup">Догон живого отсчёта</button>
+        <button class="demo-btn secondary" id="btn-sla-collapse">Свернуть все</button>
+        <button class="demo-btn secondary" id="btn-sla-stop">Ответ сотрудника (стоп)</button>
+      </div>
+      <p class="demo-facts" style="margin:14px 0 0">Жёлтый, на последней минуте красный, на нуле «истёк» и через минуту снимается. Крестик <b>сворачивает отсчёт в чип</b> над тостами, клик по чипу разворачивает обратно. Снять отсчёт могут только ответ сотрудника и истечение.</p>
+    </div>
+
+    <div class="demo-card">
+      <h2>Звуки</h2>
+      <div class="demo-row">
+        <button class="demo-btn secondary" id="btn-sound-assign">▶ Звук назначения</button>
+        <button class="demo-btn secondary" id="btn-sound-sla">▶ Звук pre-SLA</button>
+        <button class="demo-btn secondary" id="btn-reset">Сбросить активацию и дедуп</button>
+      </div>
+      <p class="demo-facts" style="margin:14px 0 0">Кнопки играют звук напрямую, минуя дедуп «один на браузер», — чтобы сравнить подряд. Назначение: <b>две восходящие ноты</b> 880 → 1175 Гц, синус, «дин-дон». Pre-SLA: <b>три коротких ноты</b> 1480 Гц, треугольная волна, «пи-пи-пи».</p>
+    </div>
+
+    <div class="demo-card">
+      <h2>Служебное</h2>
+      <div class="demo-row">
+        <button class="demo-btn secondary" id="btn-hidden-note">Системное уведомление через 5 сек</button>
+        <button class="demo-btn secondary" id="btn-offline">Обрыв потока</button>
+        <button class="demo-btn secondary" id="btn-online">Восстановление</button>
+        <button class="demo-btn secondary" id="btn-reboot">Перезапуск плагина</button>
+      </div>
+      <p class="demo-facts" style="margin:14px 0 0">«Системное уведомление» — нажмите и переключитесь на другую вкладку: всплывашка ОС показывается только скрытой странице. «Перезапуск плагина» заново исполняет его код при живых узлах на странице — так HDE ведёт себя на каждой навигации; уборщик обязан подхватить отсчёт, а не бросить его. Проверка приблизительная: в демке таймеры прежнего экземпляра не умирают, потому что realm тот же. Точный сценарий держит <code>backend/test/notify-client.test.js</code>.</p>
+    </div>
+  </div>
+
+<!-- Шим окружения HDE: мост, id агента и фейковый поток. Боевой скрипт ниже видит их
+     ровно там же, где ищет в браузере (window.top === window на автономной странице). -->
+<script type="application/json" id="demo-hydration">{"currentUser":{"userType":"staff","userId":98}}</script>
+<script>
+(function () {
+  var lastEs = null;
+  // Мост HDE: боевой bootstrap подписывается на ready и параллельно опрашивает
+  // готовность HDE.request — здесь есть и то, и другое.
+  window.HDE = {
+    vars: { API_BASE: "https://demo.example/assign", NOTIFY_SECRET: "demo", TICKET_URL: "#ticket-{id}" },
+    on: function (ev, cb) { if (ev === "ready") setTimeout(cb, 0); },
+    request: function () {},
+  };
+  // Фейковый EventSource: конструктор запоминает экземпляр, кнопки подают в него события.
+  // Именованные (pre_sla) идут только через addEventListener — как в браузере.
+  window.EventSource = function EventSource(url) {
+    this.url = url; this.readyState = 1; this._named = {};
+    this.addEventListener = function (n, f) { (this._named[n] = this._named[n] || []).push(f); };
+    this.close = function () { this.readyState = 2; };
+    lastEs = this;
+    window.demoBus = this;
+  };
+  window.demoEmit = function (name, data) {
+    var es = window.demoBus;
+    if (!es) return;
+    var ev = { data: JSON.stringify(data) };
+    if (!name) { if (es.onmessage) es.onmessage(ev); return; }
+    (es._named[name] || []).forEach(function (f) { f(ev); });
+  };
+  window.demoStream = function () { return lastEs; };
+  window.demoNow = function () { return Math.floor(Date.now() / 1000); };
+})();
+</script>
+
+<!-- NOTIFY_SCRIPT -->
+
+<script>
+// Кнопки. Ниже боевого скрипта: к этому моменту он уже подписан на поток.
+(function () {
+  function on(id, fn) { var el = document.getElementById(id); if (el) el.addEventListener("click", fn); }
+  function assigned(over) {
+    return Object.assign({ ticketId: "48213", userId: "98", title: "Не приходит чек после оплаты", kind: "", ts: window.demoNow() }, over || {});
+  }
+  function sla(over) {
+    return Object.assign({ ticketId: "48213", userId: "98", title: "Клиент ждёт ответа", deadlineTs: window.demoNow() + 180, ts: window.demoNow() }, over || {});
+  }
+  // Поток создаётся боевым кодом с задержкой (bootstrap ждёт ready) — дождёмся его.
+  function ready(fn) { if (window.demoBus) fn(); else setTimeout(function () { ready(fn); }, 100); }
+
+  ready(function () {
+    on("btn-show", function () { window.demoEmit(null, assigned()); });
+    on("btn-notitle", function () { window.demoEmit(null, assigned({ ticketId: "70001", title: "" })); });
+    on("btn-long", function () { window.demoEmit(null, assigned({ ticketId: "48990", title: "Принтер чеков не печатает после обновления прошивки — очень длинная тема для проверки обрезки" })); });
+    on("btn-burst", function () {
+      ["48213", "48990", "70001"].forEach(function (id, i) {
+        setTimeout(function () { window.demoEmit(null, assigned({ ticketId: id, title: "Тестовое назначение " + (i + 1), ts: window.demoNow() + i })); }, i * 700);
+      });
+    });
+    on("btn-call", function () { window.demoEmit(null, assigned({ ticketId: "51402", kind: "call", title: "Пропущенный звонок — просят перезвонить" })); });
+    on("btn-catchup", function () {
+      ["48213", "48990", "70001", "70002"].forEach(function (id, i) {
+        window.demoEmit(null, Object.assign(assigned({ ticketId: id, ts: window.demoNow() + i }), { catchup: true }));
+      });
+    });
+    on("btn-catchup1", function () { window.demoEmit(null, Object.assign(assigned({ ticketId: "70009" }), { catchup: true })); });
+
+    on("btn-sla", function () { window.demoEmit("pre_sla", sla({ ticketId: "48213" })); });
+    on("btn-sla-fast", function () { window.demoEmit("pre_sla", sla({ ticketId: "48214", deadlineTs: window.demoNow() + 20 })); });
+    on("btn-sla-second", function () { window.demoEmit("pre_sla", sla({ ticketId: "48215", title: "Второй тикет", deadlineTs: window.demoNow() + 150 })); });
+    on("btn-sla-catchup", function () { window.demoEmit("pre_sla", Object.assign(sla({ ticketId: "48216" }), { catchup: true })); });
+    on("btn-sla-collapse", function () {
+      var box = document.getElementById("asgn-toasts");
+      if (!box) return;
+      var kids = [];
+      for (var i = 0; i < box.children.length; i++) kids.push(box.children[i]);
+      kids.forEach(function (n) {
+        if (!n.getAttribute("data-asgn-sla-deadline")) return;
+        var btn = n.querySelector("button");
+        if (btn) btn.click();
+      });
+    });
+    on("btn-sla-stop", function () {
+      ["48213", "48214", "48215", "48216", "48299"].forEach(function (id) { window.demoEmit("pre_sla_clear", { ticketId: id, userId: "98", ts: window.demoNow() }); });
+    });
+
+    // Звуки — напрямую, минуя claim: сравнивать надо подряд, а дедуп «один на браузер»
+    // проглотил бы второй клик.
+    function ctx() { window.__demoCtx = window.__demoCtx || new (window.AudioContext || window.webkitAudioContext)(); return window.__demoCtx; }
+    on("btn-sound-assign", function () { var c = ctx(); if (c.state === "suspended") c.resume(); window.demoBeep && window.demoBeep(c); });
+    on("btn-sound-sla", function () { var c = ctx(); if (c.state === "suspended") c.resume(); window.demoBeepSla && window.demoBeepSla(c); });
+    on("btn-reset", function () {
+      try {
+        ["asgn_sound_on", "asgn_sound_claim", "asgn_sla_sound_claim", "asgn_note_claim", "asgn_sla_note_claim", "asgn_last_seen_ts"].forEach(function (k) { localStorage.removeItem(k); });
+        sessionStorage.removeItem("asgn_seen_tab");
+      } catch (e) {}
+      location.reload();
+    });
+
+    on("btn-hidden-note", function () {
+      if (typeof Notification !== "undefined" && Notification.permission === "default") Notification.requestPermission();
+      setTimeout(function () { window.demoEmit("pre_sla", sla({ ticketId: "48299", deadlineTs: window.demoNow() + 170 })); }, 5000);
+    });
+    on("btn-offline", function () { var es = window.demoStream(); if (es) { es.readyState = 2; es.onerror && es.onerror(); } });
+    on("btn-online", function () { var es = window.demoStream(); if (es) { es.readyState = 1; es.onopen && es.onopen(); } });
+    // Перезапуск плагина: заново исполняем его <script> при живых узлах на странице.
+    // Так HDE пересоздаёт iframe при навигации SPA — уборщик нового экземпляра должен
+    // подхватить отсчёт. Ищем блок по коду, а не по индексу: порядок скриптов меняется.
+    on("btn-reboot", function () {
+      var blocks = document.querySelectorAll("script:not([src])");
+      for (var i = 0; i < blocks.length; i++) {
+        if (blocks[i].textContent.indexOf("renderSlaToast") === -1) continue;
+        var s = document.createElement("script");
+        s.textContent = blocks[i].textContent;
+        document.body.appendChild(s);
+        return;
+      }
+    });
+  });
+})();
+</script>
+</body>
+</html>

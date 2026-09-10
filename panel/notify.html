@@ -947,5 +947,13 @@
     if (waitedMs >= 10000) { initError("HDE API недоступен — плагин открыт вне HDE?"); return; }
     setTimeout(poll, 200);
   }, 300);
+
+  // Ручки для тестовой страницы (panel/notify-demo.html): она вклеивает этот скрипт
+  // целиком и должна уметь проиграть оба сигнала подряд, минуя дедуп «один на браузер».
+  // В HDE эти присваивания безвредны — их никто не вызывает.
+  try {
+    window.demoBeep = beep;
+    window.demoBeepSla = beepSla;
+  } catch (e) {}
 })();
 </script>
