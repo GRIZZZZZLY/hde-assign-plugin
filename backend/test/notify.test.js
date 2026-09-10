@@ -210,3 +210,63 @@ test("кольцевой буфер ограничен bufferSize", () => {
   n.subscribe(late, "7", 0); // с нуля — но в буфере только последние 2
   assert.deepEqual(payloads(late).map((e) => e.ticketId), ["2", "3"]);
 });
+
+// Именованное событие SSE — это и есть обратная совместимость. EventSource.onmessage
+// получает только безымянные сообщения, поэтому прежняя версия notify.html, ещё
+// загруженная у агентов в момент обновления файла в админке, pre_sla просто не увидит —
+// вместо того чтобы показать его как «Тикет #N назначен вам».
+test("assigned остаётся безымянным событием, pre_sla — именованным", () => {
+  const n = createNotifier({ now: () => 1000 });
+  const a = mockRes();
+  n.subscribe(a, "7");
+  n.publish({ ticketId: "42", userId: "7", title: "Тема" });
+  n.publish({ type: "pre_sla", ticketId: "43", userId: "7", title: "Тема", deadlineTs: 1180 });
+  const raw = a.chunks.join("");
+  const blocks = raw.split("\n\n").filter(Boolean);
+  assert.ok(!blocks[0].includes("event:"), "назначение — без имени события");
+  assert.ok(blocks[1].includes("event: pre_sla"), "pre-SLA — именованное");
+});
+
+test("pre_sla несёт deadlineTs, pre_sla_clear — только адрес и время", () => {
+  const n = createNotifier({ now: () => 1000 });
+  const a = mockRes();
+  n.subscribe(a, "7");
+  n.publish({ type: "pre_sla", ticketId: "42", userId: "7", title: "Тема", deadlineTs: 1180 });
+  n.publish({ type: "pre_sla_clear", ticketId: "42", userId: "7" });
+  const evs = payloads(a);
+  assert.deepEqual(evs[0], { ticketId: "42", userId: "7", title: "Тема", deadlineTs: 1180, ts: 1000 });
+  assert.deepEqual(evs[1], { ticketId: "42", userId: "7", ts: 1000 });
+});
+
+// Просроченный отсчёт показывать нечего: реконнект после обрыва не должен вываливать
+// счётчик, который истёк ещё до подключения.
+test("replay пропускает pre_sla с прошедшим дедлайном и отдаёт живой", () => {
+  let t = 1000;
+  const n = createNotifier({ now: () => t });
+  n.publish({ type: "pre_sla", ticketId: "1", userId: "7", deadlineTs: 1100 });
+  n.publish({ type: "pre_sla", ticketId: "2", userId: "7", deadlineTs: 1400 });
+  t = 1200;
+  const a = mockRes();
+  n.subscribe(a, "7", 0, 0);
+  assert.deepEqual(payloads(a).map((e) => e.ticketId), ["2"]);
+});
+
+test("replay pre_sla сохраняет имя события и метку catchup", () => {
+  const n = createNotifier({ now: () => 1000 });
+  n.publish({ type: "pre_sla", ticketId: "42", userId: "7", deadlineTs: 1400 });
+  const a = mockRes();
+  n.subscribe(a, "7", 0, 0);
+  const raw = a.chunks.join("");
+  assert.ok(raw.includes("event: pre_sla"));
+  assert.equal(payloads(a)[0].catchup, true);
+});
+
+test("replay pre_sla_clear отдаётся всегда — он идемпотентен", () => {
+  let t = 1000;
+  const n = createNotifier({ now: () => t });
+  n.publish({ type: "pre_sla_clear", ticketId: "42", userId: "7" });
+  t = 5000;
+  const a = mockRes();
+  n.subscribe(a, "7", 0, 0);
+  assert.deepEqual(payloads(a).map((e) => e.ticketId), ["42"]);
+});

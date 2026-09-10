@@ -15,8 +15,15 @@ export function createNotifier({
   let seq = 0;
   let hbTimer = null;
 
-  function frameOf(id, data) {
-    return `id: ${id}\ndata: ${JSON.stringify(data)}\n\n`;
+  // Именованное событие (event: <type>) — не косметика, а обратная совместимость:
+  // EventSource.onmessage получает ТОЛЬКО безымянные сообщения. Прежняя версия
+  // notify.html, всё ещё загруженная у агентов в момент обновления файла в админке HDE,
+  // pre_sla не увидит вовсе — вместо того чтобы показать его как «назначен вам».
+  // Поэтому назначение остаётся безымянным (формат не меняется ни на байт), а всё новое
+  // едет с именем.
+  function frameOf(id, type, data) {
+    const head = type && type !== "assigned" ? `event: ${type}\n` : "";
+    return `id: ${id}\n${head}data: ${JSON.stringify(data)}\n\n`;
   }
 
   function startHeartbeat() {
@@ -53,7 +60,11 @@ export function createNotifier({
     // назначения как новые. id сохраняем — по нему клиент двигает Last-Event-ID.
     for (const e of buffer) {
       if (e.id > lastEventId && e.userId === uid && e.ts >= minTs) {
-        try { res.write(frameOf(e.id, { ...e.data, catchup: true })); } catch { /* закроется по close */ }
+        // Отсчёт, который к моменту реконнекта уже истёк, показывать нечего: тост с
+        // «истёк» о событии получасовой давности читается как поломка. У pre_sla_clear
+        // такого фильтра нет — он идемпотентен и просто снимает узел, если тот есть.
+        if (e.type === "pre_sla" && e.data.deadlineTs <= now()) continue;
+        try { res.write(frameOf(e.id, e.type, { ...e.data, catchup: true })); } catch { /* закроется по close */ }
       }
     }
     const sub = { res, userId: uid };
@@ -62,19 +73,23 @@ export function createNotifier({
     return function unsubscribe() { subscribers.delete(sub); };
   }
 
-  // kind (тип обращения) сериализуется наравне с остальными полями: деструктуризация
-  // здесь — единственное место, где формируется тело живого события, и поле, не
-  // перечисленное тут, молча исчезает по пути от движка к агенту. Порядок ключей
+  // Тело события собирается по типу. Поле, не перечисленное здесь, молча исчезает по
+  // пути от движка к агенту, поэтому ключи всегда явные. Порядок ключей у assigned
   // совпадает с догоном из журнала в app.js — фрейм должен быть один и тот же.
-  // Дефолт "" (а не undefined) — клиент сравнивает kind с "call", и отсутствующее
-  // поле не должно отличаться от «метки нет».
-  function publish({ ticketId, userId, title = "", kind = "", ts = now() }) {
+  function publish({ type = "assigned", ticketId, userId, title = "", kind = "", deadlineTs = 0, ts = now() }) {
     const uid = String(userId);
     const id = ++seq;
-    const data = { ticketId: String(ticketId), userId: uid, title: String(title), kind: String(kind), ts };
-    buffer.push({ id, userId: uid, ts, data });
+    let data;
+    if (type === "pre_sla") {
+      data = { ticketId: String(ticketId), userId: uid, title: String(title), deadlineTs, ts };
+    } else if (type === "pre_sla_clear") {
+      data = { ticketId: String(ticketId), userId: uid, ts };
+    } else {
+      data = { ticketId: String(ticketId), userId: uid, title: String(title), kind: String(kind), ts };
+    }
+    buffer.push({ id, userId: uid, ts, type, data });
     if (buffer.length > bufferSize) buffer.shift();
-    const frame = frameOf(id, data);
+    const frame = frameOf(id, type, data);
     for (const s of [...subscribers]) {
       if (s.userId === uid) {
         try { s.res.write(frame); } catch { subscribers.delete(s); }
