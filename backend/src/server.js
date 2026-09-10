@@ -6,6 +6,7 @@ import { createApp } from "./app.js";
 import { createStats } from "./stats.js";
 import { createNotifier } from "./notify.js";
 import { createSheets } from "./sheets.js";
+import { createSlaAlerts } from "./sla.js";
 
 const REQUIRED = ["PLUGIN_SECRET", "NOTIFY_SECRET", "HDE_ORIGIN", "HDE_BASE_URL", "HDE_AUTH_USER", "HDE_AUTH_TOKEN", "HDE_DEPARTMENT_ID", "HDE_IN_WORK_STATUSES"];
 const missing = REQUIRED.filter((k) => !process.env[k]);
@@ -73,8 +74,19 @@ const engine = createEngine({
 // Импорт табеля из Google-таблицы. Единственная точка исходящих вызовов к
 // docs.google.com; настройки (id таблицы, маппинг имён) живут в SQLite, не в env.
 const sheets = createSheets();
+// Pre-SLA: предупреждение исполнителю за PRE_SLA_WARN_SEC до сгорания SLA на ответ.
+// Таймер отдаёт правило диспетчера HDE («Минут от последнего ответа» = SLA − warnSec),
+// здесь только приём сигнала и доставка. Ноль таймеров, ноль фонового опроса.
+// ВАЖНО: warnSec связан с порогом правила в диспетчере — меняя одно, меняйте другое
+// (см. README, «Правила в диспетчере HDE»).
+const sla = createSlaAlerts({
+  db, hde, notifier,
+  warnSec: Number(process.env.PRE_SLA_WARN_SEC) || undefined,
+  dedupSec: Number(process.env.PRE_SLA_DEDUP_SEC) || undefined,
+  logLine: (m) => console.log(`${new Date().toISOString()} ${m}`),
+});
 const app = createApp({
-  db, engine, hde, notifier, sheets,
+  db, engine, hde, notifier, sheets, sla,
   secret: process.env.PLUGIN_SECRET,
   notifySecret: process.env.NOTIFY_SECRET,
   hdeOrigin: process.env.HDE_ORIGIN, stats,
