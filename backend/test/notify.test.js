@@ -77,6 +77,43 @@ test("replay из буфера: события с id > lastEventId и тем ж�
   assert.equal(id2, id1 + 1);
 });
 
+// Replay — это ПРОПУЩЕННОЕ, а не «прямо сейчас». Пока фрейм буфера отдавался
+// байт-в-байт таким, каким уходил живьём, клиент не мог их различить и рисовал N
+// отдельных тостов «Тикет #N назначен вам» — при обрыве шире буфера они были
+// сколь угодно старыми (инцидент 2026-09-08: 45 минут). Метка catchup сворачивает
+// пачку в одну сводку и звенит один раз.
+test("replay помечен catchup, живое событие — нет", () => {
+  const n = createNotifier({ now: () => 1000 });
+  const live = mockRes();
+  n.subscribe(live, "7");
+  const id1 = n.publish({ ticketId: "1", userId: "7", title: "A" });
+  assert.equal(payloads(live)[0].catchup, undefined, "живое событие случилось сейчас");
+
+  const late = mockRes();
+  n.subscribe(late, "7", id1 - 1);
+  assert.equal(payloads(late)[0].catchup, true, "то же событие в replay — уже пропущенное");
+});
+
+test("replay ограничен окном догона: события старше minTs не отдаются", () => {
+  let t = 1000;
+  const n = createNotifier({ now: () => t });
+  const old = n.publish({ ticketId: "old", userId: "7", title: "" });
+  t = 2000;
+  n.publish({ ticketId: "new", userId: "7", title: "" });
+  const late = mockRes();
+  n.subscribe(late, "7", old - 1, 1500); // окно начинается позже старого события
+  assert.deepEqual(payloads(late).map((e) => e.ticketId), ["new"],
+    "иначе после долгого обрыва старое приезжает как свежее");
+});
+
+test("replay без minTs отдаёт всё, что в буфере (совместимость вызова)", () => {
+  const n = createNotifier({ now: () => 1000 });
+  const id1 = n.publish({ ticketId: "1", userId: "7", title: "" });
+  const late = mockRes();
+  n.subscribe(late, "7", id1 - 1);
+  assert.deepEqual(payloads(late).map((e) => e.ticketId), ["1"]);
+});
+
 test("отписка: после unsubscribe события не приходят, size уменьшается", () => {
   const n = createNotifier({ now: () => 1000 });
   const a = mockRes();
@@ -118,6 +155,50 @@ test("currentId: 0 до publish, растёт с каждым publish", () => {
   const id2 = n.publish({ ticketId: "2", userId: "7", title: "" });
   assert.equal(n.currentId(), id2);
   assert.equal(id2, id1 + 1);
+});
+
+// Утечка подписчиков: при частом пересоздании iframe плагина (HDE рвёт поток на
+// каждой навигации SPA) мёртвые записи копились в Set до maxSubscribers, после чего
+// живые агенты получали отказ подписки. Ошибка write — единственный сигнал, который
+// приходит раньше события close, и его нельзя глотать молча.
+test("publish выбрасывает подписчика с мёртвым сокетом", () => {
+  const n = createNotifier({ now: () => 1000 });
+  const dead = { write() { throw new Error("EPIPE"); } };
+  const alive = mockRes();
+  n.subscribe(dead, "7");
+  n.subscribe(alive, "7");
+  assert.equal(n.size(), 2);
+  n.publish({ ticketId: "1", userId: "7", title: "" });
+  assert.equal(n.size(), 1, "мёртвый убран сразу, а не оставлен ждать close");
+  assert.deepEqual(payloads(alive).map((e) => e.ticketId), ["1"], "живому событие всё равно доставлено");
+});
+
+test("heartbeat выбрасывает подписчика с мёртвым сокетом", () => {
+  let tick = null;
+  const n = createNotifier({
+    now: () => 1000,
+    setIntervalImpl: (fn) => { tick = fn; return {}; },
+    clearIntervalImpl: () => {},
+  });
+  n.subscribe({ write() { throw new Error("EPIPE"); } }, "7");
+  assert.equal(n.size(), 1);
+  tick();
+  assert.equal(n.size(), 0, "heartbeat — регулярная проверка живости, он и должен чистить Set");
+  n.close();
+});
+
+test("oldestId: 0, пока в буфере ничего нет", () => {
+  const n = createNotifier({ now: () => 1000 });
+  assert.equal(n.oldestId(), 0);
+});
+
+test("oldestId: минимальный id в буфере — растёт по мере вытеснения", () => {
+  const n = createNotifier({ now: () => 1000, bufferSize: 2 });
+  n.publish({ ticketId: "1", userId: "7", title: "" });
+  assert.equal(n.oldestId(), 1);
+  n.publish({ ticketId: "2", userId: "7", title: "" });
+  n.publish({ ticketId: "3", userId: "7", title: "" }); // вытеснил id 1
+  assert.equal(n.oldestId(), 2, "по id 1 replay больше невозможен — это и должен показывать oldestId");
 });
 
 test("кольцевой буфер ограничен bufferSize", () => {

@@ -9,15 +9,27 @@ export function createNotifier({
   bufferSize = 50, maxSubscribers = 100, heartbeatMs = 25000,
 } = {}) {
   const subscribers = new Set(); // { res, userId }
-  const buffer = [];             // { id, userId, frame }
+  // Буфер держит РАЗОБРАННОЕ событие, а не готовый фрейм: при replay то же событие
+  // уходит с меткой catchup (см. subscribe), то есть сериализуется иначе, чем живьём.
+  const buffer = [];             // { id, userId, ts, data }
   let seq = 0;
   let hbTimer = null;
 
+  function frameOf(id, data) {
+    return `id: ${id}\ndata: ${JSON.stringify(data)}\n\n`;
+  }
+
   function startHeartbeat() {
     if (hbTimer !== null) return;
+    // Heartbeat заодно чистит Set: ошибка write — самый ранний признак мёртвого
+    // сокета, и глотать её нельзя. HDE пересоздаёт iframe плагина на каждой навигации
+    // SPA, поэтому потоки рвутся десятками в час; если полагаться только на событие
+    // close, мёртвые записи копятся до maxSubscribers и живые агенты получают отказ
+    // подписки (res.end() сразу после retry → реконнект через 3 сек → шторм).
+    // Итерация по копии: удаление во время обхода не должно зависеть от порядка Set.
     hbTimer = setIntervalImpl(() => {
-      for (const s of subscribers) {
-        try { s.res.write(": hb\n\n"); } catch { /* мёртвый сокет уберёт close */ }
+      for (const s of [...subscribers]) {
+        try { s.res.write(": hb\n\n"); } catch { subscribers.delete(s); }
       }
     }, heartbeatMs);
     // Реальный таймер не должен держать процесс живым (иначе тесты/shutdown
@@ -26,13 +38,22 @@ export function createNotifier({
     if (hbTimer && typeof hbTimer.unref === "function") hbTimer.unref();
   }
 
-  function subscribe(res, userId, lastEventId = 0) {
+  // minTs — нижняя граница возраста replay (обычно то же окно догона, что у журнала).
+  // Обязательна: буфер ограничен только размером, поэтому при редком потоке событий
+  // он держит их часами, и реконнект после долгого обрыва вываливал агенту события
+  // сколь угодно старые (инцидент 2026-09-08 — 45 минут). Догон из журнала такой
+  // потолок имел всегда, replay — нет, и это была вторая дверь к тому же симптому.
+  function subscribe(res, userId, lastEventId = 0, minTs = 0) {
     if (subscribers.size >= maxSubscribers) return null;
     const uid = String(userId);
     // Replay пропущенного из буфера (реконнект): id > lastEventId и тот же юзер.
+    // catchup: true — это ПРОПУЩЕННОЕ, а не «случилось сейчас»: клиент сворачивает
+    // пачку в одну сводку и звенит один раз. Пока фрейм уходил байт-в-байт таким же,
+    // как живой, агент видел N отдельных тостов «назначен вам» и читал старые
+    // назначения как новые. id сохраняем — по нему клиент двигает Last-Event-ID.
     for (const e of buffer) {
-      if (e.id > lastEventId && e.userId === uid) {
-        try { res.write(e.frame); } catch { /* закроется по close */ }
+      if (e.id > lastEventId && e.userId === uid && e.ts >= minTs) {
+        try { res.write(frameOf(e.id, { ...e.data, catchup: true })); } catch { /* закроется по close */ }
       }
     }
     const sub = { res, userId: uid };
@@ -50,13 +71,13 @@ export function createNotifier({
   function publish({ ticketId, userId, title = "", kind = "", ts = now() }) {
     const uid = String(userId);
     const id = ++seq;
-    const data = JSON.stringify({ ticketId: String(ticketId), userId: uid, title: String(title), kind: String(kind), ts });
-    const frame = `id: ${id}\ndata: ${data}\n\n`;
-    buffer.push({ id, userId: uid, frame });
+    const data = { ticketId: String(ticketId), userId: uid, title: String(title), kind: String(kind), ts };
+    buffer.push({ id, userId: uid, ts, data });
     if (buffer.length > bufferSize) buffer.shift();
-    for (const s of subscribers) {
+    const frame = frameOf(id, data);
+    for (const s of [...subscribers]) {
       if (s.userId === uid) {
-        try { s.res.write(frame); } catch { /* закроется по close */ }
+        try { s.res.write(frame); } catch { subscribers.delete(s); }
       }
     }
     return id;
@@ -66,5 +87,15 @@ export function createNotifier({
     if (hbTimer !== null) { clearIntervalImpl(hbTimer); hbTimer = null; }
   }
 
-  return { subscribe, publish, close, size: () => subscribers.size, currentId: () => seq };
+  // oldestId — id самого старого события, ещё лежащего в кольцевом буфере (0 = буфер
+  // пуст). По нему вызывающий видит НИЖНЮЮ границу replay: события с id ниже неё
+  // вытеснены и по Last-Event-ID уже не восстановимы, значит разрыв надо закрывать
+  // из журнала (см. /events в app.js). Без этой границы «Last-Event-ID есть, значит
+  // коннект не первый» молча съедал события агента, отключённого дольше жизни буфера.
+  return {
+    subscribe, publish, close,
+    size: () => subscribers.size,
+    currentId: () => seq,
+    oldestId: () => (buffer.length ? buffer[0].id : 0),
+  };
 }

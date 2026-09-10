@@ -15,6 +15,16 @@
      поверх страницы HDE (position:fixed). iframe same-origin с top — доступ разрешён.
      id текущего сотрудника HDE не отдаёт через мост (HDE.vars — только заданные админом
      переменные) — достаётся регуляркой из инлайн-скрипта top-документа (currentUserId).
+
+     Дедуп РАЗДЕЛЁН по носителю (правка 2026-09-08, жалоба «уведомления приходят через раз»):
+     тост — на вкладку, звук и системное уведомление — на браузер. Раньше единый дедуп
+     по localStorage стоял ДО показа, поэтому событие целиком забирала первая
+     сработавшая вкладка — часто фоновая, где тост невидим, а AudioContext без жеста
+     suspended: у агента с двумя вкладками HDE уведомление пропадало примерно через раз.
+     Тост теперь показывается в каждой вкладке (дедуп per-tab живёт в window.top, чтобы
+     пережить пересоздание iframe и не задвоить догон при реконнекте), а звук берёт
+     ОДНА вкладка через claim в localStorage — с форой видимой и с отказом от claim,
+     если сыграть всё равно не выходит (иначе молчащая вкладка «съедала» бы звук).
 -->
 <script>
 (function () {
@@ -43,27 +53,20 @@
       // плагин просто не подключится, без падения скрипта на странице HDE.
     }
   }
+  // Снять бейдж: связь восстановилась. Без этого сообщение «нет связи» висело бы до
+  // перезагрузки страницы и после успешного реконнекта врало бы о состоянии потока.
+  function clearError() {
+    try {
+      var b = window.top.document.getElementById(BADGE_ID);
+      if (b && b.parentNode) b.parentNode.removeChild(b);
+    } catch (e) {}
+  }
 
   function boot() {
     if (booted) return;
     booted = true;
     try { main(); } catch (e) { initError("ошибка плагина: " + ((e && e.message) || e)); }
   }
-
-  // Bootstrap — тот же инвариант, что у panel/plugin.html: подписка на HDE.on("ready")
-  // живьём подтверждена не для всех типов отображения плагина, поэтому параллельно —
-  // fallback-опрос готовности HDE.request с потолком 10 сек.
-  if (typeof HDE !== "undefined" && HDE && typeof HDE.on === "function") {
-    try { HDE.on("ready", boot); } catch (e) {}
-  }
-  var waitedMs = 0;
-  setTimeout(function poll() {
-    if (booted) return;
-    if (typeof HDE !== "undefined" && HDE && typeof HDE.request === "function") { boot(); return; }
-    waitedMs += 200;
-    if (waitedMs >= 10000) { initError("HDE API недоступен — плагин открыт вне HDE?"); return; }
-    setTimeout(poll, 200);
-  }, 300);
 
   // ——— id текущего сотрудника: из инлайн-скрипта top-документа (мост HDE.vars id не отдаёт).
   // Живьём подтверждено (docs/spike-results.md): блок гидратации содержит
@@ -82,9 +85,77 @@
     }
   }
 
+  // ——— Видима ли вкладка. Читаем именно top-документ: iframe плагина 0x0, его
+  // собственная видимость ничего не говорит о том, смотрит ли человек на страницу.
+  function isVisible() {
+    try { return window.top.document.visibilityState !== "hidden"; }
+    catch (e) { return true; } // top недоступен — считаем, что смотрит: лучше лишний звук, чем тишина
+  }
+
+  // ——— Claim «это делаю я» между вкладками одного браузера. Носитель — localStorage
+  // (общий для вкладок профиля). Применяется к тому, что должно случиться РОВНО раз на
+  // браузер: звук и системное уведомление. К тосту НЕ применяется — он нужен в каждой
+  // вкладке, потому что человек смотрит только в одну и заранее неизвестно, в какую.
+  // Записи живут CLAIM_TTL_MS: ключ события (ticketId+ts) больше не повторится, и без
+  // чистки хранилище пухло бы. Гонка двух вкладок ценой двойного бипа приемлема —
+  // защита от неё стоила бы блокировки, а localStorage её не даёт.
+  var CLAIM_TTL_MS = 20000;
+  function claimOnce(storeKey, key) {
+    var now = Date.now();
+    var map;
+    try { map = JSON.parse(localStorage.getItem(storeKey) || "{}"); } catch (e) { map = null; }
+    if (!map || typeof map !== "object" || map.constructor !== Object) map = {};
+    for (var k in map) { if (!(typeof map[k] === "number" && now - map[k] < CLAIM_TTL_MS)) delete map[k]; }
+    if (map[key]) return false; // уже забрала другая вкладка
+    map[key] = now;
+    try { localStorage.setItem(storeKey, JSON.stringify(map)); } catch (e) { return true; }
+    return true;
+  }
+
+  // ——— Дедуп тоста ВНУТРИ вкладки. Носитель — sessionStorage, и это принципиально:
+  // он свой у каждой вкладки (значит тост показывается в каждой, а не достаётся одной)
+  // И переживает перезагрузку страницы вместе с пересозданием iframe плагина. Память
+  // в window.top этому не годилась: F5 её обнуляет, и вся пачка догона показывалась
+  // заново — жалоба «после обновления страницы уведомления снова появляются».
+  // Fallback на память модуля — только если sessionStorage недоступен (приватный режим,
+  // запрет site data): дедуп тогда живёт до перезагрузки, что всё равно лучше ничего.
+  var TAB_SEEN_KEY = "asgn_seen_tab";
+  var SEEN_MAX = 100;
+  var memSeen = null;
+  function seenInTab(key) {
+    var list;
+    try { list = JSON.parse(sessionStorage.getItem(TAB_SEEN_KEY) || "[]"); } catch (e) { list = null; }
+    if (!Array.isArray(list)) {
+      if (list === null && memSeen === null) memSeen = [];
+      if (memSeen) list = memSeen; else list = [];
+    }
+    if (list.indexOf(key) !== -1) return true;
+    list.push(key);
+    if (list.length > SEEN_MAX) list = list.slice(list.length - SEEN_MAX);
+    if (memSeen) memSeen = list;
+    try { sessionStorage.setItem(TAB_SEEN_KEY, JSON.stringify(list)); } catch (e) { memSeen = list; }
+    return false;
+  }
+
+  // ——— Метка «последнее событие, которое человек уже видел». Носитель — localStorage,
+  // то есть на браузер: если тикет показался в одной вкладке, во второй он при
+  // подключении уже не нужен. Уезжает на бекенд параметром since и отсекает догон,
+  // который агент уже читал. Без этого каждый реконнект (а их десятки в час — HDE
+  // рвёт iframe на каждой навигации) заново отдавал всё окно догона.
+  var LAST_SEEN_KEY = "asgn_last_seen_ts";
+  function getLastSeenTs() {
+    try { return parseInt(localStorage.getItem(LAST_SEEN_KEY), 10) || 0; } catch (e) { return 0; }
+  }
+  function bumpLastSeenTs(ts) {
+    var n = parseInt(ts, 10);
+    if (!n) return;
+    try { if (n > getLastSeenTs()) localStorage.setItem(LAST_SEEN_KEY, String(n)); } catch (e) {}
+  }
+
   // ——— Звук: WebAudio (AudioContext + OscillatorNode), без внешних файлов/base64.
   // Короткий двухтональный сигнал 880 -> 1175 Гц, ~0.12 сек на тон.
   var SOUND_ON_KEY = "asgn_sound_on";
+  var SOUND_CLAIM_KEY = "asgn_sound_claim";
   var audioCtx = null;
   function ensureAudioCtx() {
     if (audioCtx) return audioCtx;
@@ -110,17 +181,30 @@
     osc.start(startAt);
     osc.stop(startAt + dur + 0.02);
   }
-  function playBeep() {
-    var ctx = ensureAudioCtx();
-    if (!ctx) return;
+  function beep(ctx) {
     try {
-      if (ctx.state === "suspended") { ctx.resume().catch(function () {}); }
       var t0 = ctx.currentTime;
       beepTone(ctx, t0, 880, 0.12);
       beepTone(ctx, t0 + 0.13, 1175, 0.12);
     } catch (e) {
       // звук — не критичный путь, тост всё равно покажется
     }
+  }
+  // Звук — один на браузер, но играть его должна ТА вкладка, которая может.
+  // Порядок важен: сначала проверяем, что контекст реально запущен, и только потом
+  // забираем claim. Обратный порядок и был причиной тишины: фоновая вкладка с
+  // suspended-контекстом успевала заклеймить событие, и вкладка с разблокированным
+  // звуком уже молчала. Видимой вкладке даём фору delay=0 — там жест пользователя
+  // случался вероятнее всего, и оттуда звук уместнее.
+  function playSoundOnce(key) {
+    var delay = isVisible() ? 0 : 400;
+    setTimeout(function () {
+      var ctx = ensureAudioCtx();
+      if (!ctx) return;
+      if (ctx.state === "suspended") { try { ctx.resume(); } catch (e) {} }
+      if (ctx.state !== "running") return; // сыграть не можем — claim не берём, шанс у другой вкладки
+      if (claimOnce(SOUND_CLAIM_KEY, key)) beep(ctx);
+    }, delay);
   }
 
   // ——— Оверлей в top.document: идемпотентно по фиксированным id (SPA может
@@ -158,7 +242,10 @@
   }
 
   // Кнопка активации звука — видна, пока не активировано (флаг в localStorage).
-  // Клик — жест пользователя, разблокирующий AudioContext (autoplay policy).
+  // Клик — жест пользователя, разблокирующий AudioContext (autoplay policy). Тем же
+  // жестом просим разрешение на системные уведомления: это единственный момент, когда
+  // у нас гарантированно есть user activation, а без разрешения Notification API
+  // молчит. Отказ ничего не ломает — остаются тост и звук.
   function ensureBell() {
     var soundOn = false;
     try { soundOn = localStorage.getItem(SOUND_ON_KEY) === "1"; } catch (e) {}
@@ -178,6 +265,12 @@
       var ctx = ensureAudioCtx();
       if (ctx && ctx.state === "suspended") { try { ctx.resume(); } catch (e) {} }
       try { localStorage.setItem(SOUND_ON_KEY, "1"); } catch (e) {}
+      try {
+        if (typeof Notification !== "undefined" && Notification.permission === "default") {
+          var p = Notification.requestPermission();
+          if (p && typeof p.catch === "function") p.catch(function () {});
+        }
+      } catch (e) {}
       if (bell.parentNode) bell.parentNode.removeChild(bell);
     });
     // Вставляем перед контейнером тостов, если он уже есть, иначе просто в оверлей —
@@ -185,23 +278,6 @@
     var toastsBox = doc.getElementById(TOASTS_ID);
     if (toastsBox) ov.insertBefore(bell, toastsBox);
     else ov.appendChild(bell);
-  }
-
-  // ——— Дедуп: гасит дубли реконнекта EventSource, догона (replay) и нескольких
-  // открытых вкладок HDE. Ключ — ticketId+ts, хранится в localStorage (общий для
-  // всех вкладок одного браузера/профиля), обрезка до последних 50.
-  var SEEN_KEY = "asgn_seen";
-  var SEEN_MAX = 50;
-  function seenRecently(data) {
-    var key = data.ticketId + ":" + data.ts;
-    var seen;
-    try { seen = JSON.parse(localStorage.getItem(SEEN_KEY) || "[]"); } catch (e) { seen = []; }
-    if (!Array.isArray(seen)) seen = [];
-    if (seen.indexOf(key) !== -1) return true;
-    seen.push(key);
-    if (seen.length > SEEN_MAX) seen = seen.slice(seen.length - SEEN_MAX);
-    try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch (e) {}
-    return false;
   }
 
   // ——— Тост: создаётся в top.document, текст — через textContent (никогда innerHTML) —
@@ -212,75 +288,324 @@
     catch (e) { return false; }
   }
 
-  function showToast(data, ticketUrlTpl) {
+  // Сколько тост висит. 11 сек вместо прежних 4,7: агент читает не мгновенно, а тост —
+  // единственный носитель номера тикета (звук ничего не говорит о том, ЧТО назначено).
+  // Наведение и фокус ставят отсчёт на паузу, крестик закрывает вручную.
+  var TOAST_MS = 11000;
+  var TOAST_MIN_AFTER_HOVER_MS = 1500; // после ухода курсора даём дочитать, даже если время почти вышло
+  var TOAST_MAX = 4;                   // больше не помещается по высоте — старейший уступает место
+  var EASE_IN = "cubic-bezier(.2,.8,.2,1)";
+  var IN_MS = 340, OUT_MS = 200;
+  // Дедлайн показа живёт НА УЗЛЕ тоста, а не только в замыкании таймера — см.
+  // sweepStaleToasts: узел переживает свой iframe, и снимать его приходится чужому
+  // экземпляру плагина. "0" = не гаснет по времени (звонок).
+  var EXPIRE_ATTR = "data-asgn-expire";
+  var GONE_ATTR = "data-asgn-gone";     // уже снимается: защита от двойного снятия
+
+  // Снятие тоста: анимация ухода и удаление узла. Отдельной функцией, потому что
+  // снимать приходится и своему таймеру, и уборщику НОВОГО экземпляра плагина —
+  // у того замыкания hide() нет и быть не может (оно умерло вместе с прошлым iframe).
+  function dismissToast(t) {
+    try {
+      if (t.getAttribute && t.getAttribute(GONE_ATTR)) return;
+      if (t.setAttribute) t.setAttribute(GONE_ATTR, "1");
+      if (reducedMotion()) { removeToast(t); return; }
+      t.style.transition = "opacity " + OUT_MS + "ms ease-in, transform " + OUT_MS + "ms ease-in";
+      t.style.opacity = "0";
+      t.style.transform = "translateY(8px) scale(.98)";
+      setTimeout(function () { removeToast(t); }, OUT_MS + 20);
+    } catch (e) { /* узел уже мог уехать вместе с перерисовкой страницы */ }
+  }
+
+  // ——— Уборка осиротевших тостов. Узел тоста создаётся в top.document, а таймер его
+  // снятия — в НАШЕМ iframe, который HDE пересоздаёт при каждой навигации SPA (живьём:
+  // 3730 переподключений одного агента за 3,7 часа). Таймер умирает вместе с realm'ом
+  // iframe, и узел остаётся на странице НАВСЕГДА. Инцидент 2026-09-08: у агента висели
+  // четыре тоста назначений за 45 минут, он прочитал их как «пришли только что, а
+  // тикеты не мои» — три из четырёх заявок к тому времени уже переназначили другим.
+  // Отсюда потолок TOAST_MAX выглядел как «всем приходит ровно по 4 уведомления».
+  // Поэтому дедлайн едет на узле, а каждый новый экземпляр плагина при старте снимает
+  // просроченное и перевзводит таймер у выживших. window.top.setTimeout вместо этого
+  // не годится: колбэк принадлежит нашему realm и после смерти iframe не выполнится.
+  function sweepStaleToasts() {
+    try {
+      var box = window.top.document.getElementById(TOASTS_ID);
+      if (!box) return;
+      var kids = [];
+      for (var i = 0; i < box.children.length; i++) kids.push(box.children[i]);
+      for (var j = 0; j < kids.length; j++) rearmToast(kids[j]);
+    } catch (e) { /* top недоступен — тостов там и не было */ }
+  }
+
+  function rearmToast(t) {
+    // Снятие уже началось, но iframe умер за 200 мс анимации ухода: узел висит с
+    // opacity:0 — невидимый, а место в потолке TOAST_MAX занимает и вытесняет живые
+    // тосты. Повторный dismissToast тут бесполезен (метка GONE_ATTR уже стоит) —
+    // такой узел удаляем сразу, анимировать уход второй раз нечего.
+    if (t.getAttribute && t.getAttribute(GONE_ATTR)) { removeToast(t); return; }
+    var raw = t.getAttribute ? t.getAttribute(EXPIRE_ATTR) : null;
+    if (raw === "0") return; // звонок: висит до действия человека, таймера у него нет
+    // Узел без дедлайна — наследство прежней версии плагина, у которой уборки не было
+    // вовсе. Такие уже висят на страницах агентов к моменту обновления файла в админке
+    // HDE, и снять их больше некому: считаем просроченными.
+    var until = raw === null ? 0 : parseInt(raw, 10) || 0;
+    var left = until - Date.now();
+    if (left <= 0) { dismissToast(t); return; }
+    // Пауза по курсору у чужого тоста не работает — её слушатели умерли вместе с
+    // прошлым iframe. Досидеть остаток и уйти всё равно лучше, чем висеть вечно.
+    setTimeout(function () { dismissToast(t); }, left);
+  }
+
+  // Время события в тосте. Дешёвая страховка от повторения инцидента: даже если старое
+  // событие где-то доедет до показа, агент видит ЧАС и не примет его за новое. Префикс,
+  // а не хвост: длинная тема ушивается ellipsis, и хвост был бы не виден.
+  function hhmm(ts) {
+    var n = parseInt(ts, 10);
+    if (!n) return "";
+    try {
+      var d = new Date(n * 1000);
+      return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+    } catch (e) { return ""; }
+  }
+
+  // renderToast рисует тост по готовому тексту. Отделён от showToast, потому что
+  // содержимое бывает двух видов: одно назначение и сводка по пачке догона. Логика
+  // показа (таймер с паузой, крестик, анимация, потолок числа тостов) у них общая, и
+  // дублировать её во второй функции значило бы починить паузу в одной и забыть в другой.
+  // opts: { head, sub, sticky, onClick }
+  function renderToast(opts) {
     var doc = window.top.document;
     var box = getToastBox();
     var reduce = reducedMotion();
-    var t = doc.createElement("div");
-    t.style.cssText =
-      "pointer-events:auto;cursor:pointer;max-width:320px;padding:12px 14px;border-radius:10px;" +
-      "background:#ffffff;border:1px solid #e4e9ec;box-shadow:0 6px 24px rgba(16,32,39,.14);" +
-      "font:13px/1.4 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#2c3338;" +
-      "border-left:3px solid #00a5b5;" +
-      (reduce ? "" : "opacity:0;transform:translateY(8px);transition:opacity .2s ease-out, transform .2s ease-out;");
+    // Звонок требует реакции человека, поэтому не гаснет сам: у чата цена пропуска —
+    // ожидание в переписке, у звонка — брошенный на линии клиент.
+    var sticky = !!opts.sticky;
 
-    // Звонок требует более быстрой реакции, чем чат — заголовок тоста маркирует
-    // это отдельным значком, не открывая тикет. data.kind === "" (старые записи
-    // журнала до этой правки, либо вебхук без метки) — прежний текст, без регресса.
-    var head = data.kind === "call" ? "📞 Звонок · тикет #" + data.ticketId
-                                    : "Тикет #" + data.ticketId + " назначен вам";
+    var t = doc.createElement("div");
+    // Дедлайн — сразу на узле: если наш iframe умрёт раньше, снять тост сможет
+    // следующий экземпляр плагина (sweepStaleToasts). "0" — звонок, он не гаснет сам.
+    t.setAttribute(EXPIRE_ATTR, sticky ? "0" : String(Date.now() + TOAST_MS));
+    t.style.cssText =
+      "position:relative;pointer-events:auto;cursor:pointer;max-width:320px;padding:12px 30px 12px 14px;" +
+      "border-radius:10px;background:#ffffff;border:1px solid #e4e9ec;box-shadow:0 6px 24px rgba(16,32,39,.14);" +
+      "font:13px/1.4 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#2c3338;" +
+      "border-left:3px solid " + (sticky ? "#e6a23c" : "#00a5b5") + ";" +
+      (reduce ? "" : "opacity:0;transform:translateY(12px) scale(.96);" +
+        "transition:opacity " + IN_MS + "ms " + EASE_IN + ", transform " + IN_MS + "ms " + EASE_IN + ";");
+
     var line1 = doc.createElement("div");
     line1.style.cssText = "font-weight:650;";
-    line1.textContent = head; // только textContent — см. дисциплину файла выше
+    line1.textContent = opts.head; // только textContent — см. дисциплину файла выше
     t.appendChild(line1);
 
-    if (data.title) {
+    if (opts.sub) {
       var line2 = doc.createElement("div");
       line2.style.cssText =
         "margin-top:4px;font-weight:400;color:#6a757b;font-size:12px;" +
         "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-      line2.textContent = String(data.title);
+      line2.textContent = String(opts.sub);
       t.appendChild(line2);
     }
 
+    // Крестик: закрыть, не открывая тикет. Обязателен вместе с долгим показом —
+    // иначе тост, который висит 11 сек (а у звонка до клика), нельзя убрать, не уйдя
+    // со страницы. Это <button> с aria-label, а не значок: до него доходит табом.
+    var close = doc.createElement("button");
+    close.type = "button";
+    close.setAttribute("aria-label", "Закрыть уведомление");
+    close.textContent = "×";
+    close.style.cssText =
+      "position:absolute;top:4px;right:6px;width:22px;height:22px;padding:0;cursor:pointer;" +
+      "border:0;border-radius:6px;background:transparent;color:#9aa5ab;line-height:20px;" +
+      "font:400 17px/20px system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;";
+    close.addEventListener("click", function (ev) {
+      ev.stopPropagation(); // клик по крестику не должен открывать тикет
+      hide();
+    });
+    t.appendChild(close);
+
     t.addEventListener("click", function () {
-      try {
-        var url = ticketUrlTpl.replace("{id}", encodeURIComponent(String(data.ticketId)));
-        window.top.location.href = url;
-      } catch (e) {}
+      if (opts.onClick) opts.onClick();
     });
 
+    // ——— Таймер с паузой. Наведение и фокус останавливают отсчёт, уход — продолжает
+    // с ОСТАТКА (перезапуск полного времени растягивал бы тост произвольно долго
+    // просто от того, что курсор проходил мимо).
+    var left = TOAST_MS, timer = null, startedAt = 0, gone = false;
+    function startTimer() {
+      if (sticky || gone || timer !== null) return;
+      startedAt = Date.now();
+      // Дедлайн на узле держим в согласии с остатком: после паузы по курсору тост
+      // живёт дольше, и уборщик следующего экземпляра не должен снять его раньше срока.
+      t.setAttribute(EXPIRE_ATTR, String(startedAt + left));
+      timer = setTimeout(hide, left);
+    }
+    function pauseTimer() {
+      if (timer === null) return;
+      clearTimeout(timer);
+      timer = null;
+      left = Math.max(TOAST_MIN_AFTER_HOVER_MS, left - (Date.now() - startedAt));
+    }
+    function hide() {
+      if (gone) return;
+      gone = true;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      dismissToast(t);
+    }
+    t.addEventListener("mouseenter", pauseTimer);
+    t.addEventListener("mouseleave", startTimer);
+    t.addEventListener("focusin", pauseTimer);
+    t.addEventListener("focusout", startTimer);
+
     box.appendChild(t);
+    // Потолок числа тостов: при буре назначений колонка иначе уезжает за край экрана,
+    // и самый свежий тикет оказывается невидимым.
+    while (box.children.length > TOAST_MAX) box.removeChild(box.firstChild);
 
     if (!reduce) {
       // двойной rAF — гарантирует, что браузер зафиксировал начальное состояние
-      // (opacity:0/translateY(8px)) ДО смены на конечное, иначе transition не сыграет.
+      // (opacity:0 / translateY(12px) scale(.96)) ДО смены на конечное, иначе
+      // transition не сыграет.
       requestAnimationFrame(function () {
         requestAnimationFrame(function () {
           t.style.opacity = "1";
-          t.style.transform = "translateY(0)";
+          t.style.transform = "none";
         });
       });
     }
-
-    setTimeout(function () {
-      if (reduce) { removeToast(t); return; }
-      t.style.opacity = "0";
-      t.style.transform = "translateY(8px)";
-      setTimeout(function () { removeToast(t); }, 320);
-    }, 4700);
+    startTimer();
   }
 
   function removeToast(t) {
     if (t.parentNode) t.parentNode.removeChild(t);
   }
 
+  function openTicket(ticketId, ticketUrlTpl) {
+    try {
+      window.top.location.href = ticketUrlTpl.replace("{id}", encodeURIComponent(String(ticketId)));
+    } catch (e) {}
+  }
+
+  // Тост одного назначения. Звонок маркируется отдельным значком и не гаснет сам.
+  // data.kind === "" (старые записи журнала, вебхук без метки) — прежний текст.
+  function showToast(data, ticketUrlTpl) {
+    var sticky = data.kind === "call";
+    var when = hhmm(data.ts);
+    var sub = data.title ? String(data.title) : "";
+    if (when) sub = sub ? when + " · " + sub : when;
+    renderToast({
+      head: sticky ? "📞 Звонок · тикет #" + data.ticketId
+                   : "Тикет #" + data.ticketId + " назначен вам",
+      sub: sub,
+      sticky: sticky,
+      onClick: function () { openTicket(data.ticketId, ticketUrlTpl); },
+    });
+  }
+
+  function plural(n, one, few, many) {
+    var a = Math.abs(n) % 100, b = a % 10;
+    if (a > 10 && a < 20) return many;
+    if (b > 1 && b < 5) return few;
+    if (b === 1) return one;
+    return many;
+  }
+
+  // Сводка по пачке пропущенного. Отдельным тостом вместо N подряд: при возвращении
+  // на смену догон приносит всё окно сразу, и десяток тостов с одинаковым текстом
+  // читается как поломка, а не как список дел. Клик открывает самый свежий тикет.
+  function showSummaryToast(items, ticketUrlTpl) {
+    var calls = 0;
+    var nums = [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].kind === "call") calls++;
+      nums.push("#" + items[i].ticketId);
+    }
+    var newest = items[items.length - 1];
+    renderToast({
+      head: "Пока вас не было: " + items.length + " " + plural(items.length, "назначение", "назначения", "назначений"),
+      sub: nums.join(", ") + (calls ? " · звонков: " + calls : ""),
+      sticky: calls > 0, // в пачке есть звонок — не гасим по таймеру
+      onClick: function () { openTicket(newest.ticketId, ticketUrlTpl); },
+    });
+  }
+
+  // ——— Системное уведомление: только когда вкладка скрыта (человек ушёл на другую
+  // задачу или свернул браузер — тоста он не увидит). Одно на браузер, через тот же
+  // claim, что и звук. Данные — только в поля Notification, без разметки.
+  var NOTE_CLAIM_KEY = "asgn_note_claim";
+  function systemNotify(data, key, ticketUrlTpl) {
+    try {
+      if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+      if (isVisible()) return; // смотрит на страницу — тост уже всё сказал
+      if (!claimOnce(NOTE_CLAIM_KEY, key)) return;
+      var head = data.kind === "call" ? "📞 Звонок · тикет #" + data.ticketId
+                                      : "Тикет #" + data.ticketId + " назначен вам";
+      var n = new Notification(head, {
+        body: data.title ? String(data.title) : "",
+        tag: "asgn-" + data.ticketId, // повтор по тому же тикету заменяет, а не копит
+      });
+      n.onclick = function () {
+        try {
+          window.top.focus();
+          window.top.location.href = ticketUrlTpl.replace("{id}", encodeURIComponent(String(data.ticketId)));
+        } catch (e) {}
+        n.close();
+      };
+    } catch (e) {
+      // Notification может бросить в старых браузерах и в небезопасном контексте —
+      // это не критичный путь, тост и звук уже отработали
+    }
+  }
+
+  // ——— Пачка догона копится и показывается одним тостом. События приезжают отдельными
+  // фреймами подряд, поэтому ждём короткую паузу после последнего: за это время
+  // приходит вся пачка, и человек получает одну сводку с одним звуком вместо десяти
+  // тостов и десяти сигналов («после включения плагина всё насыпало пачку», 2026-09-08).
+  var CATCHUP_GATHER_MS = 400;
+  var catchupBuf = [], catchupTimer = null;
+  function queueCatchup(data, ticketUrlTpl) {
+    catchupBuf.push(data);
+    if (catchupTimer !== null) clearTimeout(catchupTimer);
+    catchupTimer = setTimeout(function () {
+      var items = catchupBuf.slice();
+      catchupBuf = [];
+      catchupTimer = null;
+      flushCatchup(items, ticketUrlTpl);
+    }, CATCHUP_GATHER_MS);
+  }
+  function flushCatchup(items, ticketUrlTpl) {
+    var fresh = [];
+    for (var i = 0; i < items.length; i++) {
+      var key = items[i].ticketId + ":" + items[i].ts;
+      // Метку «уже видел» двигаем по ВСЕЙ пачке, включая показанное раньше: иначе
+      // since не растёт и следующий реконнект притащит то же самое.
+      bumpLastSeenTs(items[i].ts);
+      if (!seenInTab(key)) fresh.push(items[i]);
+    }
+    if (!fresh.length) return; // всё уже показано в этой вкладке — молчим
+    playSoundOnce("catchup:" + fresh[fresh.length - 1].ts); // один сигнал на пачку
+    if (fresh.length === 1) { showToast(fresh[0], ticketUrlTpl); return; }
+    showSummaryToast(fresh, ticketUrlTpl);
+    // Системное уведомление для догона не показываем: человек только что вернулся к
+    // странице, сводный тост он видит.
+  }
+
   function notify(data, ticketUrlTpl) {
-    playBeep();
-    showToast(data, ticketUrlTpl);
+    if (data.catchup) { queueCatchup(data, ticketUrlTpl); return; }
+    var key = data.ticketId + ":" + data.ts;
+    if (seenInTab(key)) return;   // эта вкладка уже показывала (реконнект/replay буфера)
+    bumpLastSeenTs(data.ts);
+    playSoundOnce(key);           // звук — один на браузер
+    systemNotify(data, key, ticketUrlTpl);
+    showToast(data, ticketUrlTpl); // тост — в каждой вкладке
   }
 
   function main() {
+    // Первым делом — уборка тостов, осиротевших после смерти прошлого iframe (их
+    // таймеры умерли вместе с ним). Стоит ДО проверок переменных плагина: тосты
+    // на странице уже висят, и снять их надо даже у неверно настроенного экземпляра.
+    sweepStaleToasts();
+
     var vars = HDE.vars || {};
     var API = vars.API_BASE;
     var SECRET = vars.NOTIFY_SECRET;
@@ -295,7 +620,13 @@
 
     ensureBell();
 
+    // since — метка последнего уже виденного события. Бекенд догоняет только то, что
+    // новее, поэтому обычный реконнект и перезагрузка страницы не приносят повторно
+    // всё окно догона. Метка живёт в localStorage, значит одна на браузер: показанное
+    // в одной вкладке не приезжает во вторую при её подключении.
     var url = API + "/events?key=" + encodeURIComponent(SECRET) + "&user=" + encodeURIComponent(userId);
+    var sinceTs = getLastSeenTs();
+    if (sinceTs) url += "&since=" + encodeURIComponent(String(sinceTs));
     var es;
     try {
       es = new EventSource(url);
@@ -307,13 +638,52 @@
       var data;
       try { data = JSON.parse(ev.data); } catch (e) { return; }
       if (!data || !data.ticketId) return;
-      if (seenRecently(data)) return;
       notify(data, TICKET_URL);
     };
+    // Обрыв потока больше не молчит. Раньше onerror был пустым — «уведомления не
+    // приходят» выглядело для агента ровно как «назначений не было», и отличить одно
+    // от другого он не мог. Но кричать на каждый onerror нельзя: EventSource штатно
+    // реконнектит (readyState 0), и при коротком сетевом дребезге бейдж мигал бы зря.
+    // Поэтому: CLOSED (readyState 2) — браузер сдался, сообщаем сразу; CONNECTING —
+    // ждём OFFLINE_AFTER_MS и сообщаем, только если так и не открылись.
+    var OFFLINE_AFTER_MS = 30000;
+    var offlineTimer = null;
+    es.onopen = function () {
+      if (offlineTimer !== null) { clearTimeout(offlineTimer); offlineTimer = null; }
+      clearError();
+    };
     es.onerror = function () {
-      // EventSource реконнектит сам (встроенный ретрай браузера); при реконнекте браузер
-      // сам шлёт Last-Event-ID — догон/replay на бекенде, ничего доделывать не нужно.
+      if (es.readyState === 2) { // CLOSED — сам не переподключится
+        initError("поток закрыт, уведомления не придут — обновите страницу");
+        return;
+      }
+      if (offlineTimer !== null) return; // уже ждём
+      offlineTimer = setTimeout(function () {
+        offlineTimer = null;
+        if (es.readyState !== 1) initError("нет связи с сервером уведомлений, переподключаемся…");
+      }, OFFLINE_AFTER_MS);
     };
   }
+
+  // ——— Bootstrap стоит В КОНЦЕ файла, и это не косметика. Мост HDE вправе вызвать
+  // колбэк ready синхронно, прямо на подписке (если готовность уже наступила). Когда
+  // подписка стояла в начале, main() в этом случае бежал раньше объявлений `var` ниже
+  // по файлу: из-за hoisting они были undefined, и ключи localStorage превращались в
+  // «undefined» — метка since не читалась и агент получал догон заново на каждом
+  // подключении. Здесь к моменту любого вызова boot() инициализировано всё.
+  // Дальше — тот же инвариант, что у panel/plugin.html: подписка на ready живьём
+  // подтверждена не для всех типов отображения плагина, поэтому параллельно идёт
+  // fallback-опрос готовности HDE.request с потолком 10 сек.
+  if (typeof HDE !== "undefined" && HDE && typeof HDE.on === "function") {
+    try { HDE.on("ready", boot); } catch (e) {}
+  }
+  var waitedMs = 0;
+  setTimeout(function poll() {
+    if (booted) return;
+    if (typeof HDE !== "undefined" && HDE && typeof HDE.request === "function") { boot(); return; }
+    waitedMs += 200;
+    if (waitedMs >= 10000) { initError("HDE API недоступен — плагин открыт вне HDE?"); return; }
+    setTimeout(poll, 200);
+  }, 300);
 })();
 </script>

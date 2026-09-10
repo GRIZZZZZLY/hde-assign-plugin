@@ -52,8 +52,10 @@
         <button class="demo-btn secondary" id="btn-notitle">Без темы тикета</button>
         <button class="demo-btn secondary" id="btn-long">Длинная тема</button>
         <button class="demo-btn secondary" id="btn-burst">3 подряд</button>
+        <button class="demo-btn secondary" id="btn-call">📞 Звонок</button>
+        <button class="demo-btn secondary" id="btn-catchup">Пачка пропущенного</button>
       </div>
-      <p class="demo-facts" style="margin:14px 0 0">Тост появится в <b>правом нижнем углу</b>, как в реальной работе.</p>
+      <p class="demo-facts" style="margin:14px 0 0">Тост появится в <b>правом нижнем углу</b>, как в реальной работе. Наведите на него курсор — отсчёт встанет на паузу; крестик закрывает вручную. Тост звонка сам не гаснет.</p>
     </div>
 
     <div class="demo-card">
@@ -61,7 +63,8 @@
       <div class="demo-row">
         <button class="demo-btn secondary" id="btn-reset">Сбросить активацию звука</button>
       </div>
-      <p class="demo-facts" style="margin:14px 0 0">Кнопка «🔔 Включить уведомления» появляется внизу справа при первом заходе (браузер требует клик, чтобы разрешить автозвук). «Сбросить» вернёт её, как у нового сотрудника.</p>
+      <p class="demo-facts" style="margin:14px 0 0">Кнопка «🔔 Включить уведомления» появляется внизу справа при первом заходе (браузер требует клик, чтобы разрешить автозвук). «Сбросить» вернёт её, как у нового сотрудника. Тем же кликом в бою запрашивается разрешение на системные уведомления — они показываются, только когда вкладка HDE скрыта.</p>
+      <p class="demo-facts" style="margin:10px 0 0"><b>Проверка нескольких вкладок:</b> откройте эту страницу в двух вкладках и нажмите «Показать уведомление» — тост появится в обеих, а звук прозвучит один раз. Раньше событие целиком забирала одна вкладка, и в фоновой оно пропадало вместе со звуком.</p>
     </div>
 
     <div class="demo-card">
@@ -69,8 +72,12 @@
       <ul class="demo-facts" style="margin:0;padding-left:18px">
         <li>Позиция: <b>правый нижний угол</b>, <code>position:fixed</code>, отступ 20px.</li>
         <li>Ширина тоста: <b>320px</b> (макс), высота — по содержимому (~64–72px).</li>
-        <li>Появление: slide+fade ~200мс; показ ~4.7с; исчезание ~320мс.</li>
-        <li>Звук: два тона 880→1175 Гц (WebAudio, без файлов).</li>
+        <li>Появление: fade + подъём 12px + scale .96→1, <b>340мс</b> <code>cubic-bezier(.2,.8,.2,1)</code>; исчезание 200мс.</li>
+        <li>Показ: <b>11с</b>, пауза при наведении и при фокусе с клавиатуры; крестик — закрыть сразу.</li>
+        <li>Тост звонка (<code>kind: "call"</code>) не гаснет по таймеру — только по клику или крестику.</li>
+        <li>Одновременно висит не больше <b>4</b> тостов — старейший уступает место новому.</li>
+        <li>Звук: два тона 880→1175 Гц (WebAudio, без файлов), <b>один на браузер</b> при любом числе вкладок.</li>
+        <li>Пропущенное за время отсутствия приходит <b>одной сводкой</b> с одним сигналом, а не тостом на каждый тикет.</li>
         <li>Клик по тосту в бою открывает тикет; тут — просто гасит его (демо).</li>
         <li><code>prefers-reduced-motion</code> уважается — тогда без анимации.</li>
       </ul>
@@ -105,15 +112,38 @@
     osc.connect(gain); gain.connect(ctx.destination);
     osc.start(startAt); osc.stop(startAt + dur + 0.02);
   }
-  function playBeep() {
-    var ctx = ensureAudioCtx();
-    if (!ctx) return;
+  function beep(ctx) {
     try {
-      if (ctx.state === "suspended") { ctx.resume().catch(function () {}); }
       var t0 = ctx.currentTime;
       beepTone(ctx, t0, 880, 0.12);
       beepTone(ctx, t0 + 0.13, 1175, 0.12);
     } catch (e) {}
+  }
+  // Звук — ОДИН на браузер, тост — в каждой вкладке (как в бою). Проверяется открытием
+  // этой страницы в двух вкладках: тост появится в обеих, звук прозвучит один раз.
+  var SOUND_CLAIM_KEY = "asgn_sound_claim";
+  var CLAIM_TTL_MS = 20000;
+  function claimOnce(storeKey, key) {
+    var now = Date.now();
+    var map;
+    try { map = JSON.parse(localStorage.getItem(storeKey) || "{}"); } catch (e) { map = null; }
+    if (!map || typeof map !== "object" || map.constructor !== Object) map = {};
+    for (var k in map) { if (!(typeof map[k] === "number" && now - map[k] < CLAIM_TTL_MS)) delete map[k]; }
+    if (map[key]) return false;
+    map[key] = now;
+    try { localStorage.setItem(storeKey, JSON.stringify(map)); } catch (e) { return true; }
+    return true;
+  }
+  function isVisible() { return doc.visibilityState !== "hidden"; }
+  function playSoundOnce(key) {
+    var delay = isVisible() ? 0 : 400; // фора видимой вкладке
+    setTimeout(function () {
+      var ctx = ensureAudioCtx();
+      if (!ctx) return;
+      if (ctx.state === "suspended") { try { ctx.resume(); } catch (e) {} }
+      if (ctx.state !== "running") return; // сыграть не можем — claim не берём
+      if (claimOnce(SOUND_CLAIM_KEY, key)) beep(ctx);
+    }, delay);
   }
 
   // ——— Оверлей / контейнер тостов (идемпотентно по id, как в бою).
@@ -175,52 +205,139 @@
   }
   function removeToast(t) { if (t.parentNode) t.parentNode.removeChild(t); }
 
+  // Время события в тосте: чтобы старое уведомление нельзя было принять за новое
+  // (инцидент 2026-09-08 — у агента висели тосты назначений 45-минутной давности).
+  function hhmm(ts) {
+    var n = parseInt(ts, 10);
+    if (!n) return "";
+    try {
+      var d = new Date(n * 1000);
+      return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+    } catch (e) { return ""; }
+  }
+
+  var TOAST_MS = 11000;
+  var TOAST_MIN_AFTER_HOVER_MS = 1500;
+  var TOAST_MAX = 4;
+  var EASE_IN = "cubic-bezier(.2,.8,.2,1)";
+  var IN_MS = 340, OUT_MS = 200;
+
   function showToast(data) {
     var box = getToastBox();
     var reduce = reducedMotion();
+    var sticky = data.kind === "call"; // звонок висит до действия человека
     var t = doc.createElement("div");
     t.style.cssText =
-      "pointer-events:auto;cursor:pointer;max-width:320px;padding:12px 14px;border-radius:10px;" +
-      "background:#ffffff;border:1px solid #e4e9ec;box-shadow:0 6px 24px rgba(16,32,39,.14);" +
+      "position:relative;pointer-events:auto;cursor:pointer;max-width:320px;padding:12px 30px 12px 14px;" +
+      "border-radius:10px;background:#ffffff;border:1px solid #e4e9ec;box-shadow:0 6px 24px rgba(16,32,39,.14);" +
       "font:13px/1.4 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#2c3338;" +
-      "border-left:3px solid #00a5b5;" +
-      (reduce ? "" : "opacity:0;transform:translateY(8px);transition:opacity .2s ease-out, transform .2s ease-out;");
+      "border-left:3px solid " + (sticky ? "#e6a23c" : "#00a5b5") + ";" +
+      (reduce ? "" : "opacity:0;transform:translateY(12px) scale(.96);" +
+        "transition:opacity " + IN_MS + "ms " + EASE_IN + ", transform " + IN_MS + "ms " + EASE_IN + ";");
 
     var line1 = doc.createElement("div");
     line1.style.cssText = "font-weight:650;";
-    line1.textContent = "Тикет #" + data.ticketId + " назначен вам";
+    line1.textContent = data.summary ? data.summary
+                      : (sticky ? "📞 Звонок · тикет #" + data.ticketId
+                                : "Тикет #" + data.ticketId + " назначен вам");
     t.appendChild(line1);
 
-    if (data.title) {
+    // У одиночного тоста вторая строка — «время · тема»; у сводки догона там список
+    // номеров, и время туда не идёт (заголовок сводки и так говорит, что это прошлое).
+    var sub = data.title ? String(data.title) : "";
+    if (!data.summary) {
+      var when = hhmm(data.ts || Math.floor(Date.now() / 1000));
+      if (when) sub = sub ? when + " · " + sub : when;
+    }
+    if (sub) {
       var line2 = doc.createElement("div");
       line2.style.cssText =
         "margin-top:4px;font-weight:400;color:#6a757b;font-size:12px;" +
         "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-      line2.textContent = String(data.title);
+      line2.textContent = sub;
       t.appendChild(line2);
     }
 
-    t.addEventListener("click", function () { removeToast(t); }); // в бою — переход к тикету
+    var close = doc.createElement("button");
+    close.type = "button";
+    close.setAttribute("aria-label", "Закрыть уведомление");
+    close.textContent = "×";
+    close.style.cssText =
+      "position:absolute;top:4px;right:6px;width:22px;height:22px;padding:0;cursor:pointer;" +
+      "border:0;border-radius:6px;background:transparent;color:#9aa5ab;line-height:20px;" +
+      "font:400 17px/20px system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;";
+    close.addEventListener("click", function (ev) { ev.stopPropagation(); hide(); });
+    t.appendChild(close);
+
+    t.addEventListener("click", function () { hide(); }); // в бою — переход к тикету
+
+    var left = TOAST_MS, timer = null, startedAt = 0, gone = false;
+    function startTimer() {
+      if (sticky || gone || timer !== null) return;
+      startedAt = Date.now();
+      timer = setTimeout(hide, left);
+    }
+    function pauseTimer() {
+      if (timer === null) return;
+      clearTimeout(timer); timer = null;
+      left = Math.max(TOAST_MIN_AFTER_HOVER_MS, left - (Date.now() - startedAt));
+    }
+    function hide() {
+      if (gone) return;
+      gone = true;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      if (reduce) { removeToast(t); return; }
+      t.style.transition = "opacity " + OUT_MS + "ms ease-in, transform " + OUT_MS + "ms ease-in";
+      t.style.opacity = "0";
+      t.style.transform = "translateY(8px) scale(.98)";
+      setTimeout(function () { removeToast(t); }, OUT_MS + 20);
+    }
+    t.addEventListener("mouseenter", pauseTimer);
+    t.addEventListener("mouseleave", startTimer);
+    t.addEventListener("focusin", pauseTimer);
+    t.addEventListener("focusout", startTimer);
 
     box.appendChild(t);
+    while (box.children.length > TOAST_MAX) box.removeChild(box.firstChild);
 
     if (!reduce) {
       requestAnimationFrame(function () {
         requestAnimationFrame(function () {
           t.style.opacity = "1";
-          t.style.transform = "translateY(0)";
+          t.style.transform = "none";
         });
       });
     }
-    setTimeout(function () {
-      if (reduce) { removeToast(t); return; }
-      t.style.opacity = "0";
-      t.style.transform = "translateY(8px)";
-      setTimeout(function () { removeToast(t); }, 320);
-    }, 4700);
+    startTimer();
   }
 
-  function notify(data) { playBeep(); showToast(data); }
+  function plural(n, one, few, many) {
+    var a = Math.abs(n) % 100, b = a % 10;
+    if (a > 10 && a < 20) return many;
+    if (b > 1 && b < 5) return few;
+    if (b === 1) return one;
+    return many;
+  }
+  // Сводка по пропущенному: при возвращении на смену бекенд отдаёт пачку за раз, и
+  // десяток одинаковых тостов читается как поломка. Один тост, один сигнал.
+  function showSummaryToast(items) {
+    var calls = 0, nums = [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].kind === "call") calls++;
+      nums.push("#" + items[i].ticketId);
+    }
+    showToast({
+      ticketId: "",
+      kind: calls ? "call" : "",
+      summary: "Пока вас не было: " + items.length + " " + plural(items.length, "назначение", "назначения", "назначений"),
+      title: nums.join(", ") + (calls ? " · звонков: " + calls : ""),
+    });
+  }
+  function notify(data) {
+    var key = data.ticketId + ":" + (data.ts || Date.now());
+    playSoundOnce(key);
+    showToast(data);
+  }
 
   // === Демо-управление ===
   ensureBell();
@@ -238,6 +355,16 @@
     ids.forEach(function (id, i) {
       setTimeout(function () { notify({ ticketId: id, title: "Тестовое назначение " + (i + 1) }); }, i * 700);
     });
+  });
+  doc.getElementById("btn-call").addEventListener("click", function () {
+    notify({ ticketId: "51402", title: "Пропущенный звонок — просят перезвонить", kind: "call" });
+  });
+  doc.getElementById("btn-catchup").addEventListener("click", function () {
+    playSoundOnce("catchup:" + Date.now());
+    showSummaryToast([
+      { ticketId: "48213", kind: "" }, { ticketId: "48990", kind: "" },
+      { ticketId: "70001", kind: "call" }, { ticketId: "70002", kind: "" },
+    ]);
   });
   doc.getElementById("btn-reset").addEventListener("click", function () {
     try { localStorage.removeItem(SOUND_ON_KEY); } catch (e) {}
