@@ -39,7 +39,12 @@ export function createEngine({
   notifier = { publish() {} },
   dedupSec = 600, maxAttempts = 5, retries = 3,
   retentionSec = 604800, cleanupThrottleSec = 86400,
-  baseIntervalMs = 120000, maxIntervalMs = 900000,
+  // Потолок backoff — 3 минуты, не 15. Проход при «никого нет» стоит 1 вызов HDE
+  // (состав; getTicket до кандидатов не доходит), то есть частые проверки дёшевы.
+  // А 15 минут — это 15 минут, которые заявка лежит невидимой ровно в тот момент,
+  // когда сотрудник вернулся в сеть; на проде это регулярно кончалось тем, что
+  // человек забирал заявку руками, а плагин потом писал skipped_has_owner.
+  baseIntervalMs = 120000, maxIntervalMs = 180000,
   setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout,
   // Протухание очереди. Элемент, которому некого назначить (заявку закрыли, не проставив
   // исполнителя), раньше лежал вечно и стоил одного getTicket на каждом проходе.
@@ -327,20 +332,32 @@ export function createEngine({
     const counts = (algorithm === "least_loaded" || limit > 0)
       ? (ctx.counts || (await hde.countInWork()))
       : null;
+    // Лимит «в работе» — МЯГКИЙ, как кулдаун звонков и fair_cooldown_sec: пока есть
+    // хоть кто-то под порогом, перегруженные из кандидатов убраны; если под порогом
+    // нет никого — порог игнорируется, и заявка всё равно уходит человеку.
+    //
+    // Раньше это была стена: все выше порога → тикет в очередь, проход очереди
+    // прерывался, интервал разбора удваивался. То есть ровно в пик, когда заявок
+    // больше всего, раздача останавливалась целиком, а заявки лежали невидимыми до
+    // 24 ч TTL. Цена жёсткого порога — потерянная заявка, цена мягкого — ещё одна
+    // заявка у самого свободного из занятых; второе дешевле (тот же принцип, что
+    // «ошибиться в сторону назначить» у неизвестного статуса).
+    //
+    // При обходе порога выбираем НАИМЕНЕЕ загруженного, а не по алгоритму: смысл
+    // порога — не валить на перегруженного, и когда перегружены все, ближе всего к
+    // этому смыслу «кому меньше всех». counts уже получены (порог > 0 их требует),
+    // так что обход не стоит ни одного лишнего вызова HDE.
     let candidates = pool;
+    let overLimit = false;
     if (limit > 0) {
-      candidates = pool.filter((s) => (counts[s.id] || 0) < limit);
-      if (!candidates.length) {
-        if (!ctx.fromQueue) queueAndLog(ticketId, `все сотрудники на лимите (${limit} «в работе»)`, ctx);
-        // Лимит считается по пулу ПОСЛЕ пер-тикетных фильтров (канал, кулдаун звонков).
-        // Если они никого не убрали, пул у всех элементов прохода одинаков и стена лимита
-        // общая — прерываем проход, как было до канальных меток. Если убрали — стена может
-        // быть только у этого тикета, и остаток очереди надо попробовать.
-        return { status: "no_candidates", scope: pool.length < inShift.length ? "ticket" : "pass" };
-      }
+      const under = pool.filter((s) => (counts[s.id] || 0) < limit);
+      if (under.length) candidates = under;
+      else overLimit = true;
     }
     const lastMap = lastAssignedMap(db);
-    const picked = pickCandidate(algorithm, candidates, counts, lastMap, ctx.dayCounts);
+    const picked = overLimit
+      ? pickLeastLoaded(candidates, counts, lastMap)
+      : pickCandidate(algorithm, candidates, counts, lastMap, ctx.dayCounts);
     await assignWithRetry(ticketId, picked.id);
     // Отражаем назначение в кэше нагрузки hde (если включён TTL): следующий тикет
     // в окне кэша увидит +1 у этого оператора и уйдёт другому. No-op без кэша.
@@ -350,8 +367,12 @@ export function createEngine({
     // ts мог бы разойтись с журналом на самой границе окна.
     const assignedTs = now();
     touchOperator(db, picked.id, picked.name, assignedTs);
-    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned", channel, kind: ctx.kind || "" }, assignedTs);
-    say(`assigned #${ticketId} → ${picked.id} (${picked.name || "?"}) алгоритм=${algorithm}${channel ? " канал=" + channel : ""}${ctx.kind ? " тип=" + ctx.kind : ""}${ctx.fromQueue ? " из очереди" : ""}`);
+    // Обход порога попадает в журнал причиной у УСПЕШНОГО назначения (обычно reason
+    // пуст): «раздача продолжилась, хотя все перегружены» — событие, ради которого
+    // админ и ставил порог, и без записи оно было бы неотличимо от обычной выдачи.
+    const overReason = overLimit ? `все выше лимита (${limit} «в работе») — отдано наименее загруженному` : "";
+    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned", reason: overReason, channel, kind: ctx.kind || "" }, assignedTs);
+    say(`assigned #${ticketId} → ${picked.id} (${picked.name || "?"}) алгоритм=${algorithm}${overLimit ? " (все выше лимита)" : ""}${channel ? " канал=" + channel : ""}${ctx.kind ? " тип=" + ctx.kind : ""}${ctx.fromQueue ? " из очереди" : ""}`);
     // Уведомление адресату (SSE). Целиком в try/catch: сбой доставки уведомления
     // не должен ронять конвейер назначения (принцип maybePrune). 0 вызовов HDE —
     // title взят из уже полученного ticket.
@@ -455,11 +476,23 @@ export function createEngine({
               break;
             }
           } catch (e) {
-            queueInc(db, item.ticket_id);
             logError(db, "queue", `#${item.ticket_id}: ${e.message}`, now());
-            if (item.attempts + 1 > maxAttempts) {
-              queueRemove(db, item.ticket_id);
-              logResult(db, { ticketId: item.ticket_id, result: "failed", reason: `ошибка HDE: ${e.message} (попыток: ${item.attempts + 1})`, channel: item.channel || "", kind: item.kind || "" }, now());
+            // attempts считает только ТВЁРДЫЕ ошибки — те, где повтор даст тот же ответ
+            // (4xx: «тикета нет», «пользователь не staff», кривой id). Бюджет, cooldown,
+            // сеть, таймаут и 5xx откроются сами, и наращивать на них попытки значит
+            // превращать недоступность HDE в потерю заявки силами нашей же самозащиты:
+            // за пять проходов backoff'а (~45 мин молчащего HDE) элемент уходил в failed,
+            // хотя ни одной попытки назначения по существу не было. Потолок для таких
+            // заявок — queueTtlSec (24 ч), он снимет их как expired, а не как «ошибку».
+            const transient = e.code === "budget" || e.code === "cooldown"
+              || e.code === "network" || e.code === "timeout"
+              || (e.code === "http" && e.status >= 500);
+            if (!transient) {
+              queueInc(db, item.ticket_id);
+              if (item.attempts + 1 > maxAttempts) {
+                queueRemove(db, item.ticket_id);
+                logResult(db, { ticketId: item.ticket_id, result: "failed", reason: `ошибка HDE: ${e.message} (попыток: ${item.attempts + 1})`, channel: item.channel || "", kind: item.kind || "" }, now());
+              }
             }
             if (e.code === "budget" || e.code === "cooldown") break; // бюджета нет — дальше в проходе делать нечего
           }

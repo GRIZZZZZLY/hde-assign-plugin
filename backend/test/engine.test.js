@@ -18,7 +18,9 @@ function mockHde({ ticketOwner = null, staff = [], counts = {}, assignError = nu
     async countInWork() { calls.countInWork++; return counts; },
     bumpInWork(uid) { calls.bumpInWork.push(String(uid)); },
     async assignTicket(tid, uid) {
-      if (assignError) { const e = new Error(assignError.msg); e.code = assignError.code; throw e; }
+      // status задаётся не всегда: у настоящего hde.js он есть только у code='http',
+      // и от него зависит, считать ошибку временной (5xx) или твёрдой (4xx).
+      if (assignError) { const e = new Error(assignError.msg); e.code = assignError.code; if (assignError.status) e.status = assignError.status; throw e; }
       calls.assignTicket.push([String(tid), String(uid)]);
     },
     snapshot() { return { counters: {}, minuteWindow: 0, dayCount: 0, cooldownUntil: 0, lastOkTs: 0, lastError: null, budget: { perMin: 30, perDay: 1000 } }; },
@@ -178,6 +180,41 @@ test("очередь: attempts > 5 → failed, из очереди убран", 
   assert.ok(r.reason.includes("HTTP 500"));
 });
 
+// Временный сбой — не вина заявки: бюджет, cooldown, сеть, таймаут и 5xx откроются сами.
+// Пока attempts росли на них, недоступность HDE на час превращала заявку в failed силами
+// нашей же самозащиты; потолок для таких заявок — queueTtlSec (24 ч), а не maxAttempts.
+for (const err of [
+  { code: "budget", msg: "превышен лимит 300/мин" },
+  { code: "cooldown", msg: "429: пауза исходящих" },
+  { code: "network", msg: "сеть: ECONNRESET" },
+  { code: "timeout", msg: "таймаут 15000 мс" },
+  { code: "http", status: 503, msg: "HTTP 503" },
+]) {
+  test(`очередь: временный сбой (${err.code}${err.status || ""}) не наращивает attempts и не даёт failed`, async () => {
+    const db = openDb(":memory:");
+    queuePush(db, "10", 900);
+    const hde = mockHde({ staff: ONLINE, assignError: err });
+    const e = makeEngine(db, hde, { retries: 1, maxAttempts: 1 });
+    for (let i = 0; i < 3; i++) await e.runQueueNow();
+    const items = queueList(db);
+    assert.equal(items.length, 1, "элемент остался в очереди");
+    assert.equal(items[0].attempts, 0, "attempts не растёт на временных сбоях");
+    assert.equal(recentResults(db, 20).filter((r) => r.result === "failed").length, 0);
+  });
+}
+
+test("очередь: 4xx — твёрдая ошибка, считается попыткой и выводит из очереди", async () => {
+  const db = openDb(":memory:");
+  queuePush(db, "10", 900);
+  const hde = mockHde({ staff: ONLINE, assignError: { code: "http", status: 404, msg: "HTTP 404" } });
+  const e = makeEngine(db, hde, { retries: 1, maxAttempts: 1 });
+  await e.runQueueNow();
+  assert.equal(queueList(db)[0].attempts, 1, "первая попытка учтена");
+  await e.runQueueNow();
+  assert.equal(queueList(db).length, 0, "после maxAttempts элемент снят");
+  assert.equal(recentResults(db, 1)[0].result, "failed");
+});
+
 test("backoff: интервал удваивается до потолка, сбрасывается при назначении", async () => {
   const db = openDb(":memory:");
   queuePush(db, "10", 900);
@@ -263,18 +300,31 @@ test("лимит: перегруженный отфильтрован, round_rob
   assert.equal(hde.calls.countInWork, 1);
 });
 
-test("лимит: все на лимите → queued с причиной лимита", async () => {
+test("лимит мягкий: все выше лимита → заявка уходит наименее загруженному, не в очередь", async () => {
   const db = openDb(":memory:");
   setSetting(db, "max_in_work", "2");
   const hde = mockHde({ staff: ONLINE, counts: { 1: 2, 2: 5 } });
   const e = makeEngine(db, hde);
   e.submit("42");
   await e.idle();
-  assert.equal(hde.calls.assignTicket.length, 0);
+  assert.deepEqual(hde.calls.assignTicket, [["42", "1"]]); // у 1 меньше открытых, хотя оба выше порога
   const r = recentResults(db, 1)[0];
-  assert.equal(r.result, "queued");
-  assert.ok(r.reason.includes("лимите"));
-  assert.equal(queueList(db).length, 1);
+  assert.equal(r.result, "assigned");
+  assert.ok(r.reason.includes("выше лимита")); // в журнале видно, что порог обошли
+  assert.equal(queueList(db).length, 0);
+});
+
+test("лимит мягкий: обход порога игнорирует алгоритм и берёт наименее загруженного", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_daily");
+  setSetting(db, "fair_max_in_work", "2");
+  // Вариант 3 без обхода отдал бы тикет любому (дневные счётчики равны нулю) —
+  // при переполнении важнее не «чья очередь», а у кого меньше открытых заявок.
+  const hde = mockHde({ staff: ONLINE, counts: { 1: 9, 2: 4 } });
+  const e = makeEngine(db, hde);
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]);
 });
 
 test("лимит 0: round_robin НЕ зовёт countInWork (число вызовов HDE не растёт)", async () => {
@@ -453,7 +503,7 @@ test("fair_daily: превысившие порог fair_max_in_work отфил�
   assert.equal(hde.calls.countInWork, 1);
 });
 
-test("fair_daily: все выше порога → queued", async () => {
+test("fair_daily: все выше порога → всё равно назначаем (порог мягкий)", async () => {
   const db = openDb(":memory:");
   setSetting(db, "algorithm", "fair_daily");
   setSetting(db, "fair_max_in_work", "2");
@@ -461,9 +511,9 @@ test("fair_daily: все выше порога → queued", async () => {
   const e = makeEngine(db, hde);
   e.submit("42");
   await e.idle();
-  assert.equal(hde.calls.assignTicket.length, 0);
-  assert.equal(recentResults(db, 1)[0].result, "queued");
-  assert.equal(queueList(db).length, 1);
+  assert.deepEqual(hde.calls.assignTicket, [["42", "1"]]);
+  assert.equal(recentResults(db, 1)[0].result, "assigned");
+  assert.equal(queueList(db).length, 0);
 });
 
 test("fair_daily: скользящее окно — старые назначения вне окна не считаются", async () => {
@@ -799,7 +849,7 @@ test("общая для прохода причина (никого online) пр
   assert.equal(queueList(db).length, 2);
 });
 
-test("«все на лимите» без канальной политики прерывает проход (getTicket не на каждый элемент)", async () => {
+test("«все выше лимита» не останавливает проход очереди — разбирается вся", async () => {
   const db = openDb(":memory:");
   setSetting(db, "max_in_work", "1");
   const hde = mockHde({ staff: ONLINE, counts: { 1: 5, 2: 5 } });
@@ -808,8 +858,18 @@ test("«все на лимите» без канальной политики п
   queuePush(db, "2", 900, {});
   queuePush(db, "3", 900, {});
   await e.runQueueNow();
-  assert.equal(hde.calls.getTicket, 1); // сломался на первом же — остальные не опрашиваем
-  assert.equal(queueList(db).length, 3);
+  assert.equal(queueList(db).length, 0);
+  // counts растёт по ходу прохода, поэтому перегруз размазывается, а не валится одному
+  assert.deepEqual(hde.calls.assignTicket.map((c) => c[1]), ["1", "2", "1"]);
+});
+
+test("потолок backoff по умолчанию — 3 минуты, а не 15", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: [] }); // никого online → каждый проход «пустой»
+  const e = makeEngine(db, hde); // без явных интервалов: проверяем ДЕФОЛТ
+  queuePush(db, "1", 900, {});
+  for (let i = 0; i < 8; i++) await e.runQueueNow();
+  assert.equal(e.queueIntervalMs(), 180000);
 });
 
 test("recover сохраняет метки после рестарта", async () => {
