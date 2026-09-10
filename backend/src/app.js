@@ -82,7 +82,19 @@ function normalizeLabels(db, body, ts) {
     if (rawKind === "chat" || rawKind === "call") kind = rawKind;
     else logErrorThrottled(db, "webhook", `неизвестная метка kind: ${rawKind.slice(0, 40)}`, ts);
   }
-  return { channel, kind };
+  // via = повод доставки, а не свойство заявки: 'fallback' ставит страховочное правило
+  // диспетчера («заявку N минут никто не взял»), которое существует ровно для случая,
+  // когда обычный повод не наступил — например, внешнее ИИ-звено не проставило «Не ОК».
+  // Значение одно, всё прочее → "" по тому же принципу, что у kind: кривая метка не
+  // должна стоить заявки. Ошибочно принятый за страховку вебхук лишь исказил бы
+  // статистику, поэтому распознаём строго.
+  const rawVia = String(body.via ?? "").trim();
+  let via = "";
+  if (rawVia) {
+    if (rawVia === "fallback") via = rawVia;
+    else logErrorThrottled(db, "webhook", `неизвестная метка via: ${rawVia.slice(0, 40)}`, ts);
+  }
+  return { channel, kind, via };
 }
 
 // Маппинг «имя из шапки листа → HDE userId»: объект строк. Принимает и JSON-строку —
@@ -179,14 +191,37 @@ export function createApp({ db, engine, hde, sheets, secret, notifySecret, notif
     // текущего максимального id notifier'а → replay из буфера ничего не даст
     // (буфер пуст, seq снова с 0) — догоняем из журнала, как при первом коннекте.
     const bufferStale = lastEventId > notifier.currentId();
-    if (!lastEventId || bufferStale) {
-      for (const r of assignedForUserSince(db, userId, now() - NOTIFY_CATCHUP_SEC)) {
+    // Разрыв шире буфера: клиент был отключён дольше, чем живёт кольцевой буфер, и
+    // события (lastEventId, oldestId) из него уже вытеснены — replay их не отдаст.
+    // Дыру закрываем журналом, как при первом коннекте. Дубли с тем, что буфер ВСЁ ЖЕ
+    // отдаст (id >= oldestId), гасит клиентский дедуп по ticketId+ts: журнал и буфер
+    // несут одни и те же значения этих полей.
+    const oldestBuffered = typeof notifier.oldestId === "function" ? notifier.oldestId() : 0;
+    const gapBeyondBuffer = oldestBuffered > lastEventId + 1;
+    // since — метка последнего события, которое человек уже видел (клиент держит её в
+    // localStorage, то есть на браузер, а не на вкладку). Без неё догон повторялся на
+    // КАЖДОМ новом потоке: HDE пересоздаёт iframe плагина при навигации SPA, поток
+    // рвётся, EventSource переподключается — и агенту заново сыпались все назначения за
+    // окно («после обновления страницы уведомления снова появляются», 2026-09-08).
+    // Граница включительно (since + 1): иначе последнее увиденное событие приезжало бы
+    // повторно на каждом реконнекте. Окно остаётся жёстким потолком независимо от since,
+    // чтобы кривая или подделанная метка не вытащила историю за пределами окна.
+    const windowStart = now() - NOTIFY_CATCHUP_SEC;
+    const sinceParam = Number(req.query.since || 0) || 0;
+    const catchupFrom = sinceParam > 0 ? Math.max(windowStart, sinceParam + 1) : windowStart;
+    if (!lastEventId || bufferStale || gapBeyondBuffer) {
+      for (const r of assignedForUserSince(db, userId, catchupFrom)) {
         // kind — из журнала (уже был на момент назначения), title тут не восстанавливаем
         // (второй getTicket ради дозвона нарушил бы инвариант «0 вызовов HDE»).
-        res.write(`data: ${JSON.stringify({ ticketId: r.ticket_id, userId, title: "", kind: r.kind || "", ts: r.ts })}\n\n`);
+        // catchup: true — признак «это не случилось сейчас, это ты пропустил»: клиент
+        // сворачивает пачку в один тост и звенит один раз, а не N раз подряд.
+        res.write(`data: ${JSON.stringify({ ticketId: r.ticket_id, userId, title: "", kind: r.kind || "", ts: r.ts, catchup: true })}\n\n`);
       }
     }
-    const unsubscribe = notifier.subscribe(res, userId, lastEventId);
+    // catchupFrom уезжает и в replay буфера: у него потолка возраста не было вовсе,
+    // и после долгого обрыва он отдавал события старше окна догона — те приходили
+    // клиенту как свежие. Теперь обе дороги к агенту ограничены одной границей.
+    const unsubscribe = notifier.subscribe(res, userId, lastEventId, catchupFrom);
     if (!unsubscribe) { res.end(); return; } // cap подписчиков исчерпан
     req.on("close", unsubscribe);
   });
@@ -258,6 +293,14 @@ export function createApp({ db, engine, hde, sheets, secret, notifySecret, notif
         oldestQueuedTs: queue.length ? queue[0].enqueued_ts : null,
         queueIntervalMs: engine.queueIntervalMs(),
         droppedButtonHooks: engine.droppedButtonHooks(),
+        // Живые SSE-подписчики (агенты с открытым плагином-уведомителем). Локальный
+        // размер Set, 0 вызовов HDE. Инцидент 2026-09-08: уведомления не доставлялись
+        // НИ ОДНОМУ агенту (0 подключений), и в панели это выглядело здоровой системой —
+        // раздача шла, ошибок не было. Число подписчиков — единственный признак,
+        // отличающий «плагин у агентов не запущен» от «событий пока не было».
+        // notifier не обязателен (в части тестов приложение собирается без него) —
+        // отсутствие даёт 0, а не падение всего /panel/state.
+        sseSubscribers: typeof notifier?.size === "function" ? notifier.size() : 0,
         sheetSync: (() => {
           // Локальное чтение метки последнего прогона: 0 запросов куда-либо.
           try { return JSON.parse(getSetting(db, "sheet_last_sync", "null")); } catch { return null; }

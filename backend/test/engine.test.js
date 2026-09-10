@@ -921,6 +921,47 @@ test("recover сохраняет метки после рестарта", async 
   assert.deepEqual(hde.calls.assignTicket, [["10", "2"]]);
 });
 
+// Страховочное правило диспетчера срабатывает именно тогда, когда обычный повод НЕ
+// наступил (внешнее ИИ-звено не проставило «Не ОК»). Значит отбрасывать его по
+// trigger_mode нельзя: переключатель повода тихо выключил бы страховку.
+test("страховка (via=fallback) проходит при любом поводе раздачи", async () => {
+  const db = openDb(":memory:");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  assert.equal(getSetting(db, "trigger_mode", "not_ok_all"), "not_ok_all");
+  assert.equal(e.submit("50", { kind: "chat" }), null, "обычный кнопочный повод отброшен");
+  assert.ok(e.submit("51", { kind: "chat", via: "fallback" }), "страховка не отброшена");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket.map((c) => c[0]), ["51"]);
+  assert.equal(e.droppedButtonHooks(), 1, "в счётчик отброшенных попал только обычный вебхук");
+});
+
+test("via доезжает до журнала назначения и переживает очередь с рестартом", async () => {
+  const db = openDb(":memory:");
+  const e1 = makeEngine(db, mockHde({ staff: [] })); // никого online → в очередь
+  e1.submit("60", { channel: "other", via: "fallback" });
+  await e1.idle();
+  assert.equal(queueList(db)[0].via, "fallback");
+  assert.equal(recentResults(db, 1)[0].via, "fallback", "метка есть и на записи queued");
+
+  // «Рестарт»: новый движок на той же БД разбирает очередь
+  const hde = mockHde({ staff: ONLINE });
+  const e2 = makeEngine(db, hde);
+  await e2.runQueueNow();
+  const assigned = recentResults(db, 5).find((r) => r.result === "assigned");
+  assert.equal(assigned.via, "fallback");
+  assert.equal(assigned.channel, "other");
+});
+
+test("recover: via не теряется при рестарте до обработки", async () => {
+  const db = openDb(":memory:");
+  addTask(db, "10", 900, { channel: "other", via: "fallback" });
+  const e = makeEngine(db, mockHde({ staff: ONLINE }));
+  e.recover();
+  await e.idle();
+  assert.equal(recentResults(db, 1)[0].via, "fallback");
+});
+
 test("журнал назначения содержит метки", async () => {
   const db = openDb(":memory:");
   setSetting(db, "trigger_mode", "tg_button"); // тест про метки в журнале, а не про режим триггера

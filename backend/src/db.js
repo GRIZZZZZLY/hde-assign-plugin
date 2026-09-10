@@ -1,13 +1,15 @@
 import { DatabaseSync } from "node:sqlite";
 
-// Метки вебхука (канал, тип обращения) хранятся рядом с тикетом: решение может
-// приниматься позже — после очереди или рестарта. Колонки добавляются миграцией,
-// а не в CREATE TABLE: на проде базы уже существуют. Дефолт '' = «метки нет» =
-// прежнее поведение, поэтому старые строки не требуют особых случаев в коде.
+// Метки вебхука (канал, тип обращения, повод доставки) хранятся рядом с тикетом:
+// решение может приниматься позже — после очереди или рестарта. Колонки добавляются
+// миграцией, а не в CREATE TABLE: на проде базы уже существуют. Дефолт '' = «метки
+// нет» = прежнее поведение, поэтому старые строки не требуют особых случаев в коде.
+// via: '' — обычный повод, 'fallback' — страховочное правило диспетчера, которое
+// срабатывает по времени, когда обычный повод не наступил (внешнее ИИ-звено молчит).
 export function migrateLabels(db) {
   for (const table of ["tasks", "queue", "assignments"]) {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
-    for (const col of ["channel", "kind"]) {
+    for (const col of ["channel", "kind", "via"]) {
       if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
     }
   }
@@ -122,8 +124,8 @@ export function seedListSetting(db, key, csv) {
 }
 
 export function addTask(db, ticketId, ts, meta = {}) {
-  return db.prepare("INSERT INTO tasks(ticket_id, received_ts, channel, kind) VALUES(?, ?, ?, ?)")
-    .run(ticketId, ts, meta.channel || "", meta.kind || "").lastInsertRowid;
+  return db.prepare("INSERT INTO tasks(ticket_id, received_ts, channel, kind, via) VALUES(?, ?, ?, ?, ?)")
+    .run(ticketId, ts, meta.channel || "", meta.kind || "", meta.via || "").lastInsertRowid;
 }
 export function pendingTasks(db) {
   return db.prepare("SELECT * FROM tasks WHERE state = 'pending' ORDER BY id").all();
@@ -144,9 +146,9 @@ export function lastAssignedMap(db) {
   return m;
 }
 
-export function logResult(db, { ticketId, userId = "", userName = "", algorithm = "", result, reason = "", channel = "", kind = "" }, ts) {
-  db.prepare("INSERT INTO assignments(ticket_id, user_id, user_name, algorithm, result, reason, ts, channel, kind) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)")
-    .run(String(ticketId), String(userId), userName, algorithm, result, reason, ts, channel, kind);
+export function logResult(db, { ticketId, userId = "", userName = "", algorithm = "", result, reason = "", channel = "", kind = "", via = "" }, ts) {
+  db.prepare("INSERT INTO assignments(ticket_id, user_id, user_name, algorithm, result, reason, ts, channel, kind, via) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(String(ticketId), String(userId), userName, algorithm, result, reason, ts, channel, kind, via);
 }
 export function recentResults(db, limit = 500) {
   return db.prepare("SELECT * FROM assignments ORDER BY id DESC LIMIT ?").all(limit);
@@ -256,8 +258,8 @@ export function operatorsList(db) {
 }
 
 export function queuePush(db, ticketId, ts, meta = {}) {
-  db.prepare("INSERT OR IGNORE INTO queue(ticket_id, enqueued_ts, channel, kind) VALUES(?, ?, ?, ?)")
-    .run(String(ticketId), ts, meta.channel || "", meta.kind || "");
+  db.prepare("INSERT OR IGNORE INTO queue(ticket_id, enqueued_ts, channel, kind, via) VALUES(?, ?, ?, ?, ?)")
+    .run(String(ticketId), ts, meta.channel || "", meta.kind || "", meta.via || "");
 }
 export function queueList(db) {
   return db.prepare("SELECT * FROM queue ORDER BY id").all();

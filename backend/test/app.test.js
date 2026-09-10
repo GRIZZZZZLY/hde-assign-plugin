@@ -10,13 +10,13 @@ import { createApp } from "../src/app.js";
 const SECRET = "s3cret";
 const NOTIFY_SECRET = "n0tify";
 
-function stubNotifier({ currentId = () => 0 } = {}) {
+function stubNotifier({ currentId = () => 0, oldestId = () => 0, size = () => 0 } = {}) {
   const subs = [];
   return {
     subs,
     subscribe: (res, userId) => { subs.push({ res, userId }); return () => {}; },
     publish: () => {},
-    currentId,
+    currentId, oldestId, size,
   };
 }
 
@@ -159,6 +159,23 @@ test("panel/settings: списки exclude/pilot сохраняются и от�
   assert.deepEqual(res.body.settings.pilot_users, []);
   const st = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
   assert.deepEqual(st.body.settings.exclude_users, [{ id: "10", name: "Бот" }]);
+});
+
+// Редактор «Не в раздаче» во вкладке «График смен» шлёт список JSON-строкой: прокси
+// HDE.request form-encoding'ом ломает вложенные структуры (так же шлются shifts и
+// sheet_name_map). Разбор строки есть в normalizeUserList, но именно для exclude_users
+// он до этого не проверялся — а на этом контракте держится вся правка списка из панели.
+test("panel/settings: exclude_users принимается JSON-строкой (форма из панели)", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ exclude_users: JSON.stringify([{ id: "10", name: "Бот" }, { id: 77, name: "Уволенный" }]) })
+    .expect(200);
+  assert.deepEqual(res.body.settings.exclude_users, [{ id: "10", name: "Бот" }, { id: "77", name: "Уволенный" }]);
+  // Снятие всех галок — пустой список, а не отказ: иначе последнего исключённого не вернуть.
+  const empty = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ exclude_users: JSON.stringify([]) }).expect(200);
+  assert.deepEqual(empty.body.settings.exclude_users, []);
 });
 
 test("panel/settings: мусор в списках → 400, ничего не записано", async () => {
@@ -526,6 +543,76 @@ test("events: Last-Event-ID не превышает currentId (буфер жив
   assert.ok(!body.includes('"ticketId":"42"'), "буфер жив (id клиента <= currentId) — DB-догон не должен срабатывать");
 });
 
+// Разрыв, который кольцевой буфер уже не покрывает: агент был отключён дольше, чем
+// живёт буфер (при буре назначений это минуты). Без DB-догона его события пропадали
+// молча — Last-Event-ID есть, значит первый коннект «не первый», и журнал не читался.
+test("events: разрыв шире кольцевого буфера → DB-догон", async () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "42", userId: "7", result: "assigned" }, 900); // в окне (now=1000, catchup 600)
+  const notifier = stubNotifier({ currentId: () => 100, oldestId: () => 51 }); // 43..50 вытеснены
+  const body = await readSseBody(makeAppN(db, { notifier }), `/events?key=${NOTIFY_SECRET}&user=7`, 42);
+  assert.ok(body.includes('"ticketId":"42"'), "события 43..50 из буфера не восстановить — нужен догон из журнала");
+});
+
+test("events: буфер покрывает разрыв — DB-догон НЕ делается", async () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "42", userId: "7", result: "assigned" }, 900); // в окне
+  const notifier = stubNotifier({ currentId: () => 100, oldestId: () => 43 }); // 43 = lastEventId+1, дыры нет
+  const body = await readSseBody(makeAppN(db, { notifier }), `/events?key=${NOTIFY_SECRET}&user=7`, 42);
+  assert.ok(!body.includes('"ticketId":"42"'), "replay из буфера пропуск закрывает — журнал читать не нужно");
+});
+
+// Догон повторялся на КАЖДОМ новом потоке: HDE пересоздаёт iframe плагина при
+// навигации, и агент получал заново все назначения за 600 сек — «после обновления
+// страницы уведомления снова появляются» (жалоба 2026-09-08). Клиент теперь передаёт
+// since — метку последнего события, которое человек уже видел.
+test("events: since — догоняем только то, что новее переданной метки", async () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "500", userId: "7", result: "assigned" }, 800); // уже видел
+  logResult(db, { ticketId: "600", userId: "7", result: "assigned" }, 950); // пропустил
+  const body = await readSseBody(makeAppN(db), `/events?key=${NOTIFY_SECRET}&user=7&since=900`);
+  assert.ok(!body.includes('"ticketId":"500"'), "виденное не показываем второй раз");
+  assert.ok(body.includes('"ticketId":"600"'), "пропущенное за время обрыва — показываем");
+});
+
+test("events: событие ровно с меткой since считается уже виденным", async () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "700", userId: "7", result: "assigned" }, 950);
+  const body = await readSseBody(makeAppN(db), `/events?key=${NOTIFY_SECRET}&user=7&since=950`);
+  assert.ok(!body.includes('"ticketId":"700"'), "since — граница включительно, иначе последнее событие дублируется на каждом реконнекте");
+});
+
+test("events: since глубже окна догона не вытаскивает старую историю", async () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "800", userId: "7", result: "assigned" }, 300); // вне окна (now=1000, окно 600)
+  logResult(db, { ticketId: "900", userId: "7", result: "assigned" }, 500); // в окне
+  const body = await readSseBody(makeAppN(db), `/events?key=${NOTIFY_SECRET}&user=7&since=1`);
+  assert.ok(!body.includes('"ticketId":"800"'), "окно догона остаётся потолком: агент не получает вчерашние заявки");
+  assert.ok(body.includes('"ticketId":"900"'));
+});
+
+test("events: догнанные события помечены catchup, живые — нет", async () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "111", userId: "7", result: "assigned" }, 950);
+  const body = await readSseBody(makeAppN(db), `/events?key=${NOTIFY_SECRET}&user=7`);
+  assert.ok(body.includes('"catchup":true'), "клиенту нужен признак, чтобы свернуть пачку в один тост и не звенеть на каждую");
+});
+
+// Число живых SSE-подписчиков: «уведомления не приходят» не имело ни одного признака
+// в панели — 0 подключений при работающей раздаче выглядел как здоровая система.
+test("panel/state: problems.sseSubscribers — число живых SSE-подписчиков", async () => {
+  const db = openDb(":memory:");
+  const notifier = stubNotifier({ size: () => 3 });
+  const res = await request(makeAppN(db, { notifier })).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(res.body.problems.sseSubscribers, 3);
+});
+
+test("panel/state: без notifier problems.sseSubscribers = 0, а не падение", async () => {
+  const db = openDb(":memory:");
+  const res = await request(makeApp(db)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(res.body.problems.sseSubscribers, 0);
+});
+
 test("panel/state: содержит distribution из engine", async () => {
   const db = openDb(":memory:");
   const res = await request(makeApp(db)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
@@ -537,7 +624,20 @@ test("вебхук передаёт метки в engine.submit", async () => {
   const calls = [];
   await request(makeApp(db, engineCapturing(calls))).post(`/webhook?key=${SECRET}`)
     .send({ ticket_id: "10", channel: "tg", kind: "call" }).expect(200);
-  assert.deepEqual(calls, [["10", { channel: "tg", kind: "call" }]]);
+  assert.deepEqual(calls, [["10", { channel: "tg", kind: "call", via: "" }]]);
+});
+
+// via — метка страховочного правила диспетчера («заявку 10 минут никто не взял»).
+// Единственное валидное значение "fallback"; всё прочее → "" по тому же принципу,
+// что у kind: кривая метка не должна стоить заявки.
+test("вебхук передаёт метку страховки via=fallback", async () => {
+  const db = openDb(":memory:");
+  const calls = [];
+  const app = makeApp(db, engineCapturing(calls));
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "10", channel: "other", via: "fallback" }).expect(200);
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "11", via: "FALLBACK!" }).expect(200);
+  assert.deepEqual(calls.map((c) => c[1].via), ["fallback", ""]);
+  assert.equal(recentErrors(db, 10).filter((e) => /метка via/.test(e.message)).length, 1);
 });
 
 // Незнакомый kind должен давать "", а не "chat": непустой kind движок трактует как
@@ -548,7 +648,7 @@ test("вебхук нормализует кривые метки, а не от�
   const calls = [];
   await request(makeApp(db, engineCapturing(calls))).post(`/webhook?key=${SECRET}`)
     .send({ ticket_id: "10", channel: "ЖУТЬ!!", kind: "voice" }).expect(200);
-  assert.deepEqual(calls, [["10", { channel: "", kind: "" }]]);
+  assert.deepEqual(calls, [["10", { channel: "", kind: "", via: "" }]]);
   assert.equal(recentErrors(db, 10).length, 2); // обе кривые метки попали в «Проблемы»
 });
 
@@ -597,7 +697,7 @@ test("вебхук без меток работает как раньше", asyn
   const calls = [];
   await request(makeApp(db, engineCapturing(calls))).post(`/webhook?key=${SECRET}`)
     .send({ ticket_id: "10" }).expect(200);
-  assert.deepEqual(calls, [["10", { channel: "", kind: "" }]]);
+  assert.deepEqual(calls, [["10", { channel: "", kind: "", via: "" }]]);
   assert.equal(recentErrors(db, 10).length, 0);
 });
 

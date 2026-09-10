@@ -300,6 +300,24 @@ test("addTask и queuePush сохраняют метки, pendingTasks и queueL
   assert.deepEqual([q[0].channel, q[0].kind], ["tg", "call"]);
 });
 
+// via едет тем же путём, что channel/kind: решение о нём может состояться после
+// прохода очереди или после рестарта, когда тела исходного вебхука уже нет.
+test("метка via хранится в tasks, queue и assignments, дефолт — пусто", () => {
+  const db = openDb(":memory:");
+  for (const t of ["tasks", "queue", "assignments"]) {
+    const cols = db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+    assert.ok(cols.includes("via"), `${t}.via отсутствует`);
+  }
+  addTask(db, "10", 100, { channel: "other", via: "fallback" });
+  addTask(db, "11", 100);
+  queuePush(db, "10", 100, { channel: "other", via: "fallback" });
+  logResult(db, { ticketId: "10", result: "assigned", via: "fallback" }, 100);
+  logResult(db, { ticketId: "11", result: "assigned" }, 100);
+  assert.deepEqual(pendingTasks(db).map((t) => t.via), ["fallback", ""]);
+  assert.equal(queueList(db)[0].via, "fallback");
+  assert.deepEqual(recentResults(db, 2).map((r) => r.via), ["", "fallback"]);
+});
+
 test("logResult пишет метки в журнал", () => {
   const db = openDb(":memory:");
   logResult(db, { ticketId: "10", userId: "5", result: "assigned", channel: "tg", kind: "call" }, 100);

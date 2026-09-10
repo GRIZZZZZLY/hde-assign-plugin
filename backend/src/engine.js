@@ -204,7 +204,7 @@ export function createEngine({
   // копий тихо теряло бы channel/kind у тикета в очереди. Одна метка времени на оба
   // вызова: строка журнала и элемент очереди не должны разъезжаться на границе секунды.
   function queueAndLog(ticketId, reason, ctx = {}) {
-    const meta = { channel: ctx.channel || "", kind: ctx.kind || "" };
+    const meta = { channel: ctx.channel || "", kind: ctx.kind || "", via: ctx.via || "" };
     const ts = now();
     queuePush(db, ticketId, ts, meta);
     logResult(db, { ticketId, result: "queued", reason, ...meta }, ts);
@@ -213,18 +213,22 @@ export function createEngine({
   }
 
   function submit(ticketId, meta = {}) {
-    const channel = meta.channel || "", kind = meta.kind || "";
+    const channel = meta.channel || "", kind = meta.kind || "", via = meta.via || "";
     // Наличие kind = кнопочный триггер. В режиме not_ok_all он не наш повод:
     // отбрасываем молча и до записи в БД (как enabled=0 и «вне окна табеля»).
-    if (kind && getSetting(db, "trigger_mode", "not_ok_all") !== "tg_button") {
+    // Исключение — страховка (via='fallback'): её правило в диспетчере срабатывает
+    // ПО ВРЕМЕНИ и именно в тех случаях, когда обычный повод не наступил (внешнее
+    // ИИ-звено не проставило «Не ОК»). Отбрасывать её по trigger_mode значило бы
+    // выключить страховку переключателем повода — тихо и ровно тогда, когда она нужна.
+    if (kind && via !== "fallback" && getSetting(db, "trigger_mode", "not_ok_all") !== "tg_button") {
       // Счётчик растёт только при включённой раздаче: он сигналит «бот уже на
       // кнопках, а плагин нет». При enabled=0 раздачи нет по решению админа —
       // негасимая красная строка в «Проблемах» приучала бы их игнорировать.
       if (getSetting(db, "enabled", "1") === "1") droppedButtonHooks++;
       return null;
     }
-    const taskId = addTask(db, ticketId, now(), { channel, kind });
-    chain = chain.then(() => processTask(taskId, ticketId, { channel, kind })).catch(() => {});
+    const taskId = addTask(db, ticketId, now(), { channel, kind, via });
+    chain = chain.then(() => processTask(taskId, ticketId, { channel, kind, via })).catch(() => {});
     return taskId;
   }
 
@@ -232,7 +236,7 @@ export function createEngine({
     try {
       maybePrune();
       if (inQueue(db, ticketId) || handledRecently(db, ticketId, now() - dedupSec)) {
-        logResult(db, { ticketId, result: "skipped_duplicate", reason: "уже в очереди или обработан недавно", channel: meta.channel || "", kind: meta.kind || "" }, now());
+        logResult(db, { ticketId, result: "skipped_duplicate", reason: "уже в очереди или обработан недавно", channel: meta.channel || "", kind: meta.kind || "", via: meta.via || "" }, now());
       } else if (getSetting(db, "enabled", "1") !== "1") {
         // Распределение выключено, а правило в HDE продолжает слать вебхуки —
         // пропускаем молча, иначе журнал засоряется записями «скип: выключено».
@@ -245,7 +249,7 @@ export function createEngine({
         // защищает весь остальной код. Потолок ожидания — queueTtlSec (24 ч).
         queueAndLog(ticketId, "вне окна табеля", meta);
       } else {
-        const r = await tryAssign(ticketId, { fromQueue: false, channel: meta.channel || "", kind: meta.kind || "" });
+        const r = await tryAssign(ticketId, { fromQueue: false, channel: meta.channel || "", kind: meta.kind || "", via: meta.via || "" });
         // Дренаж по событию: данные для назначения уже получены под этот вебхук, а в
         // очереди лежат тикеты, ждущие будильника (до 15 мин backoff). Разбираем их
         // тем же chain'ом — при включённом кэше состава (HDE_STAFF_CACHE_SEC) это ноль
@@ -279,7 +283,7 @@ export function createEngine({
   async function tryAssign(ticketId, ctx) {
     const ticket = await hde.getTicket(ticketId);
     if (ticket.ownerId) {
-      logResult(db, { ticketId, result: "skipped_has_owner", reason: `исполнитель уже назначен (id ${ticket.ownerId})`, channel: ctx.channel || "", kind: ctx.kind || "" }, now());
+      logResult(db, { ticketId, result: "skipped_has_owner", reason: `исполнитель уже назначен (id ${ticket.ownerId})`, channel: ctx.channel || "", kind: ctx.kind || "", via: ctx.via || "" }, now());
       say(`skipped_has_owner #${ticketId}: исполнитель ${ticket.ownerId}`);
       queueRemove(db, ticketId);
       return { status: "skipped_has_owner" };
@@ -289,7 +293,7 @@ export function createEngine({
     // Неизвестный статус (нет поля / нет списка) закрытым НЕ считается — ошибиться
     // в сторону «назначить» безопаснее, чем молча потерять заявку.
     if (hde.isClosedStatus?.(ticket.statusId)) {
-      logResult(db, { ticketId, result: "skipped_closed", reason: `заявка закрыта (статус ${ticket.statusId})`, channel: ctx.channel || "", kind: ctx.kind || "" }, now());
+      logResult(db, { ticketId, result: "skipped_closed", reason: `заявка закрыта (статус ${ticket.statusId})`, channel: ctx.channel || "", kind: ctx.kind || "", via: ctx.via || "" }, now());
       say(`skipped_closed #${ticketId}: статус ${ticket.statusId}`);
       queueRemove(db, ticketId);
       return { status: "skipped_closed" };
@@ -376,7 +380,7 @@ export function createEngine({
     // пуст): «раздача продолжилась, хотя все перегружены» — событие, ради которого
     // админ и ставил порог, и без записи оно было бы неотличимо от обычной выдачи.
     const overReason = overLimit ? `все выше лимита (${limit} «в работе») — отдано наименее загруженному` : "";
-    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned", reason: overReason, channel, kind: ctx.kind || "" }, assignedTs);
+    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned", reason: overReason, channel, kind: ctx.kind || "", via: ctx.via || "" }, assignedTs);
     say(`assigned #${ticketId} → ${picked.id} (${picked.name || "?"}) алгоритм=${algorithm}${overLimit ? " (все выше лимита)" : ""}${channel ? " канал=" + channel : ""}${ctx.kind ? " тип=" + ctx.kind : ""}${ctx.fromQueue ? " из очереди" : ""}`);
     // Уведомление адресату (SSE). Целиком в try/catch: сбой доставки уведомления
     // не должен ронять конвейер назначения (принцип maybePrune). 0 вызовов HDE —
@@ -456,12 +460,12 @@ export function createEngine({
             if (queueTtlSec > 0 && now() - item.enqueued_ts > queueTtlSec) {
               queueRemove(db, item.ticket_id);
               const age = Math.floor((now() - item.enqueued_ts) / 3600);
-              logResult(db, { ticketId: item.ticket_id, result: "expired", reason: `в очереди ${age} ч — дольше TTL, снят`, channel: item.channel || "", kind: item.kind || "" }, now());
+              logResult(db, { ticketId: item.ticket_id, result: "expired", reason: `в очереди ${age} ч — дольше TTL, снят`, channel: item.channel || "", kind: item.kind || "", via: item.via || "" }, now());
               say(`expired #${item.ticket_id}: в очереди ${age} ч`);
               continue;
             }
             if (fair) fair.advance(windowStartTs(now(), windowSec));
-            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts, shifts, channels, lastCalls, dayCounts: fair ? fair.counts : null, channel: item.channel || "", kind: item.kind || "" });
+            const r = await tryAssign(item.ticket_id, { fromQueue: true, staff, counts, shifts, channels, lastCalls, dayCounts: fair ? fair.counts : null, channel: item.channel || "", kind: item.kind || "", via: item.via || "" });
             if (r.status === "assigned") {
               assignedAny = true;
               if (counts) counts[r.picked.id] = (counts[r.picked.id] || 0) + 1; // батч остаётся честным
@@ -496,7 +500,7 @@ export function createEngine({
               queueInc(db, item.ticket_id);
               if (item.attempts + 1 > maxAttempts) {
                 queueRemove(db, item.ticket_id);
-                logResult(db, { ticketId: item.ticket_id, result: "failed", reason: `ошибка HDE: ${e.message} (попыток: ${item.attempts + 1})`, channel: item.channel || "", kind: item.kind || "" }, now());
+                logResult(db, { ticketId: item.ticket_id, result: "failed", reason: `ошибка HDE: ${e.message} (попыток: ${item.attempts + 1})`, channel: item.channel || "", kind: item.kind || "", via: item.via || "" }, now());
               }
             }
             if (e.code === "budget" || e.code === "cooldown") break; // бюджета нет — дальше в проходе делать нечего
@@ -513,7 +517,7 @@ export function createEngine({
   function recover() {
     maybePrune();
     for (const t of pendingTasks(db)) {
-      chain = chain.then(() => processTask(t.id, t.ticket_id, { channel: t.channel, kind: t.kind })).catch(() => {});
+      chain = chain.then(() => processTask(t.id, t.ticket_id, { channel: t.channel, kind: t.kind, via: t.via })).catch(() => {});
     }
     scheduleQueue();
   }
