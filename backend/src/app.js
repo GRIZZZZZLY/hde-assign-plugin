@@ -127,6 +127,13 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
   }));
 
   app.use((req, res, next) => {
+    // POST /webhook исключён намеренно: категорию для него пишет сам обработчик, уже
+    // разобрав поле event. Здесь тело ещё не разобрано (express.json ниже), поэтому
+    // стоп-вебхук pre-SLA — а он приходит на КАЖДЫЙ ответ сотрудника, десятки раз в
+    // день — попал бы в категорию webhook и держал бы её ненулевой круглосуточно.
+    // А на нуле этой категории держится индикатор «Не ОК никто не проставляет»
+    // (problems.webhooksLastHour) — единственный признак отказа внешнего ИИ-звена.
+    if (req.path === "/webhook") return next();
     if (req.method !== "OPTIONS" && req.path !== "/stats") stats.record(classifyRequest(req.method, req.path));
     next();
   });
@@ -161,16 +168,21 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
   // Внешний URL остаётся /assign/webhook — nginx срезает префикс /assign/, внутренний путь /webhook.
   app.post("/webhook", (req, res) => {
     const b = req.body || {};
-    if ((req.query.key || b.key) !== secret) return res.status(401).json({ error: "unauthorized" });
-    const ticketId = String(b.ticket_id || b.ticketId || b.id || req.query.ticket_id || "").trim();
-    if (!ticketId) return res.status(400).json({ error: "ticket_id required" });
-    if (!/^\d{1,20}$/.test(ticketId)) return res.status(400).json({ error: "invalid ticket_id" }); // id тикета HDE — число; шальные строки не пускаем в БД/URL
-
     // Поле event разделяет два разных повода, приходящих на один URL: пусто — эскалация
     // (раздача, прежнее поведение до байта), pre_sla / staff_reply — предупреждение о
     // сгорании SLA на ответ и его отмена. Незнакомое значение НЕ уходит в раздачу:
     // опечатка в правиле диспетчера не должна ни назначать исполнителя, ни теряться молча.
     const event = String(b.event || req.query.event || "").trim();
+    // Статистика — здесь, а не в общем middleware: там тело ещё не разобрано, а
+    // категории обязаны разойтись (см. комментарий у middleware). Пишем до проверки
+    // секрета, как раньше делал middleware: счётчик считает входящие запросы, а не
+    // принятые. Категория webhook = только вебхуки раздачи.
+    stats.record(event ? "webhook_sla" : "webhook");
+    if ((req.query.key || b.key) !== secret) return res.status(401).json({ error: "unauthorized" });
+    const ticketId = String(b.ticket_id || b.ticketId || b.id || req.query.ticket_id || "").trim();
+    if (!ticketId) return res.status(400).json({ error: "ticket_id required" });
+    if (!/^\d{1,20}$/.test(ticketId)) return res.status(400).json({ error: "invalid ticket_id" }); // id тикета HDE — число; шальные строки не пускаем в БД/URL
+
     if (event) {
       if (event !== "pre_sla" && event !== "staff_reply") {
         logErrorThrottled(db, "webhook", `неизвестный event в вебхуке: ${event.slice(0, 40)}`, now());

@@ -149,6 +149,30 @@ test("webhook: event в form-urlencoded (прокси HDE) тоже маршру
   assert.deepEqual(sla.stop, ["77"]);
 });
 
+// На нуле категории webhook держится индикатор «Не ОК никто не проставляет»
+// (problems.webhooksLastHour). Стоп-вебхук pre-SLA приходит на КАЖДЫЙ ответ сотрудника
+// в отделе — десятки раз в день; попадая в ту же категорию, он держал бы счётчик
+// ненулевым круглосуточно, и единственный индикатор отказа внешнего ИИ-звена умер бы
+// молча. Поэтому категория раздачи — только вебхуки без поля event.
+test("stats: вебхуки pre-SLA считаются отдельной категорией и не оживляют индикатор раздачи", async () => {
+  const db = openDb(":memory:");
+  const app = makeAppSla(db, stubSla());
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "42", event: "staff_reply" }).expect(200);
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "43", event: "pre_sla", owner_id: "98" }).expect(200);
+
+  let st = await request(app).get(`/stats?key=${SECRET}&format=json`).expect(200);
+  assert.equal(st.body.stats.hour.webhook || 0, 0, "pre-SLA не считается вебхуком раздачи");
+  assert.equal(st.body.stats.hour.webhook_sla, 2, "но и не теряется — своя категория");
+  let ps = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(ps.body.problems.webhooksLastHour, 0, "индикатор жив: раздача действительно молчит");
+
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "44" }).expect(200);
+  st = await request(app).get(`/stats?key=${SECRET}&format=json`).expect(200);
+  assert.equal(st.body.stats.hour.webhook, 1, "обычный вебхук раздачи считается по-прежнему");
+  ps = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.equal(ps.body.problems.webhooksLastHour, 1);
+});
+
 test("health: без авторизации, ok:true", async () => {
   const db = openDb(":memory:");
   const res = await request(makeApp(db)).get("/health").expect(200);

@@ -33,6 +33,10 @@ export function createStats(now = () => Math.floor(Date.now() / 1000)) {
   };
 }
 
+// Категория по методу и пути. Путь /webhook сюда не попадает: категорию вебхука пишет
+// сам обработчик в app.js, потому что она зависит от поля event в теле («webhook» —
+// раздача, «webhook_sla» — pre-SLA), а тело на уровне middleware ещё не разобрано.
+// Отображение /webhook → webhook оставлено верным на случай прямого вызова функции.
 export function classifyRequest(method, path) {
   if (path.startsWith("/webhook")) return "webhook";
   if (path.startsWith("/panel")) return "panel";
@@ -46,7 +50,10 @@ function escHtml(s) {
 }
 
 export function renderStatsHtml(snap, hdeSnap) {
-  const cats = [...new Set([...Object.keys(snap.totals), "webhook", "panel", "health"])].sort();
+  // webhook_sla в списке «всегда показываем» вместе с остальными: строка с нулём — это
+  // ответ на вопрос «правила pre-SLA вообще включили?», а появляющаяся только после
+  // первого события строка такого ответа не даёт.
+  const cats = [...new Set([...Object.keys(snap.totals), "webhook", "webhook_sla", "panel", "health"])].sort();
   const row = (c) => `<tr><td>${c}</td><td>${snap.hour[c] || 0}</td><td>${snap.day[c] || 0}</td><td>${snap.totals[c] || 0}</td></tr>`;
   const h = hdeSnap || {};
   const hc = h.counters || {};
