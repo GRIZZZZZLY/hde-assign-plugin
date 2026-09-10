@@ -762,7 +762,7 @@
   var SHOW_CALLS = false;
   var STATUS = {};
   var SSE_SUBS = null;
-  var FALLBACK_DAY = 0;
+  var FALLBACK_DAY = 0, ASSIGNED_DAY = 0;
   var STATUS_RU = { online: "в сети", "on-hold": "в ожидании", offline: "не в сети" };
   var STATUS_CLS = { online: "asg-st-online", "on-hold": "asg-st-hold", offline: "asg-st-off" };
   var SUM_MORE_OPEN = false;
@@ -826,7 +826,7 @@
     if (softCount) parts.push("по online " + softCount);
     if (onCount + softCount) parts.push("назначено сегодня " + total);
     if (SSE_SUBS !== null) parts.push("уведомления " + SSE_SUBS);
-    if (FALLBACK_DAY) parts.push("страховкой " + FALLBACK_DAY);
+    if (FALLBACK_DAY) parts.push("по времени " + FALLBACK_DAY + (ASSIGNED_DAY ? " из " + ASSIGNED_DAY : ""));
     $("asg-sum-hint").textContent = parts.length ? "· " + parts.join(" · ") : "";
     if (CHAN_FOCUS) {
       var back = document.getElementById("asg-chan-" + CHAN_FOCUS);
@@ -1033,11 +1033,9 @@
     if (p.scheduleNextMonthMissing) {
       parts.push("<b>Нет графика на следующий месяц:</b> 1-го числа табель окажется пустым — раздача перейдёт в режим 24/7 и заявки пойдут всем, кто в сети");
     }
-    var ald = p.assignedLastDay || { total: 0, fallback: 0 };
-    if (ald.fallback && ald.total && ald.fallback / ald.total >= 0.2) {
-      parts.push("<b>Раздача идёт страховкой:</b> " + esc(ald.fallback) + " из " + esc(ald.total)
-        + " заявок за сутки пришли по правилу «никто не взял 10 минут»"
-        + " — похоже, отметку «ИИ = Не ОК» перестали проставлять");
+    if (p.webhooksLastHour === 0 && st.settings.enabled && st.withinSchedule && (p.assignedLastDay || {}).total === 0) {
+      parts.push("<b>Вебхуков нет:</b> за час не пришло ни одного сигнала и за сутки нет ни одной раздачи,"
+        + " хотя окно раздачи открыто — проверьте правила диспетчера в HDE и работу бота");
     }
     if (p.sseSubscribers === 0 && st.settings.enabled && st.withinSchedule) {
       parts.push("<b>Уведомления никому не доставляются:</b> подписчиков 0, хотя окно раздачи открыто"
@@ -1100,6 +1098,7 @@
     SSE_SUBS = st.problems && typeof st.problems.sseSubscribers === "number"
       ? st.problems.sseSubscribers : null;
     FALLBACK_DAY = (st.problems && st.problems.assignedLastDay && st.problems.assignedLastDay.fallback) || 0;
+    ASSIGNED_DAY = (st.problems && st.problems.assignedLastDay && st.problems.assignedLastDay.total) || 0;
 
     var p = st.problems;
     var div = '<span class="asg-sep" aria-hidden="true"></span>';
