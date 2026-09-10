@@ -668,12 +668,23 @@
       "box-shadow:0 4px 16px rgba(16,32,39,.12);" +
       "font:650 12px/1.2 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;";
     chip.textContent = texts.head;
-    chip.addEventListener("click", function () {
+    // Разворот — тот же рендер, что у живого события: звук не повторяем (claim по
+    // ticketId+deadlineTs уже взят), поэтому renderSlaToast вызывается напрямую. Общее
+    // действие клика и клавиатуры — одна функция, чтобы не дублировать тело.
+    function expand() {
       var dl = parseInt(chip.getAttribute(SLA_DEADLINE_ATTR), 10) || deadlineMs;
       removeToast(chip);
-      // Разворот — тот же рендер, что у живого события: звук не повторяем (claim по
-      // ticketId+deadlineTs уже взят), поэтому renderSlaToast вызывается напрямую.
       renderSlaToast({ ticketId: ticketId, deadlineTs: Math.floor(dl / 1000), ts: Math.floor(Date.now() / 1000), title: "" }, ticketUrlTpl);
+    }
+    chip.addEventListener("click", expand);
+    // div с role="button" не получает активацию по Enter/пробелу от браузера бесплатно
+    // (в отличие от настоящего <button>, каким сделан крестик тоста) — без этого
+    // обработчика чип объявлен кнопкой для скринридера, а с клавиатуры не открывается.
+    chip.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" || ev.key === " " || ev.key === "Spacebar") {
+        ev.preventDefault(); // пробел иначе прокрутил бы страницу
+        expand();
+      }
     });
     getChipsBox().appendChild(chip);
     startSlaTick(chip, ticketId, deadlineMs, function (tx) {

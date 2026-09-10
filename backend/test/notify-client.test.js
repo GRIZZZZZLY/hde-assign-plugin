@@ -759,3 +759,20 @@ test("свёрнутость — состояние вкладки: во вто�
   assert.ok(chip(a, "606"), "в первой свёрнут");
   assert.ok(c.doc.getElementById("asgn-sla-606"), "во второй по-прежнему развёрнут");
 });
+
+// Ревью Task 8: div с role="button" не получает активацию по Enter/пробелу от браузера
+// бесплатно (в отличие от настоящего <button>, каким сделан крестик тоста) — без
+// обработчика keydown чип объявлен кнопкой для скринридера, а разворачивается только мышью.
+test("чип: Enter с клавиатуры разворачивает его так же, как клик", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "607", inSec: 180 }));
+  b.clock.advance(600);
+  closeToast(a, "607");
+  b.clock.advance(300);
+  chip(a, "607").fire("keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
+  b.clock.advance(600);
+  assert.ok(a.doc.getElementById("asgn-sla-607"), "тост вернулся");
+  assert.equal(chip(a, "607"), null, "чипа больше нет");
+});
