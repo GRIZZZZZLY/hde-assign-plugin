@@ -627,6 +627,19 @@ test("вебхук передаёт метки в engine.submit", async () => {
   assert.deepEqual(calls, [["10", { channel: "tg", kind: "call", via: "" }]]);
 });
 
+// Отказ внешнего ИИ-звена (n8n) невидим напрямую: ни метрик, ни health, учётка HDE
+// общая с плагином. Судить можно только по нашему потоку — сколько вебхуков пришло
+// за час и какая доля раздач доехала страховкой.
+test("/panel/state отдаёт поток вебхуков и долю страховки", async () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "1", result: "assigned" }, 900);
+  logResult(db, { ticketId: "2", result: "assigned", via: "fallback" }, 950);
+  logResult(db, { ticketId: "3", result: "assigned", via: "fallback" }, 1000 - 90000); // сутки назад
+  const r = await request(makeApp(db)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(r.body.problems.assignedLastDay, { total: 2, fallback: 1 });
+  assert.equal(typeof r.body.problems.webhooksLastHour, "number");
+});
+
 // via — метка страховочного правила диспетчера («заявку 10 минут никто не взял»).
 // Единственное валидное значение "fallback"; всё прочее → "" по тому же принципу,
 // что у kind: кривая метка не должна стоить заявки.

@@ -2,7 +2,7 @@ import express from "express";
 import cors from "cors";
 import {
   getSetting, setSetting, getListSetting, queueList, recentResults, recentErrors,
-  getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logErrorThrottled,
+  getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logErrorThrottled, viaCountsSince,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
 import { SHEET_ID_RE, parseCsv, parseTimesheet, mapToShifts, tabForMonth } from "./sheets.js";
@@ -308,6 +308,15 @@ export function createApp({ db, engine, hde, sheets, secret, notifySecret, notif
         // Пустой текущий месяц в табеле: раздача не встаёт, но табель молча
         // выключается (все «мягкие», окно 24/7) — тихий регресс, нужен алярм.
         scheduleEmptyMonth: getShiftsMonth(db, mskMonthNow()).length === 0,
+        // Поток входящих вебхуков за час (stats считает их и так) и доля раздач через
+        // страховку за сутки. Вместе они показывают отказ внешнего ИИ-звена, у которого
+        // нет ни метрик, ни health: ноль вебхуков при открытом окне = «Не ОК» никто не
+        // проставляет; растущая доля fallback = заявки доходят только по времени.
+        // stats не обязателен (часть тестов собирает приложение без него).
+        webhooksLastHour: (() => {
+          try { return stats?.snapshot ? (stats.snapshot().hour.webhook || 0) : 0; } catch { return 0; }
+        })(),
+        assignedLastDay: viaCountsSince(db, now() - 86400),
       },
       queue,
       journal,

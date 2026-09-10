@@ -169,6 +169,19 @@ export function assignedCountsSince(db, sinceTs) {
   return m;
 }
 
+// Сколько назначений сделано за окно и сколько из них доехало страховочным правилом
+// диспетчера (via='fallback'). Единственный доступный индикатор здоровья внешнего
+// ИИ-звена, которое ставит «Не ОК»: своих метрик и health у него нет, а учётка HDE
+// общая с плагином, так что по аудиту заявки его тоже не отделить. Ноль страховки =
+// обычный повод работает; растущая доля = «Не ОК» перестали проставлять, и заявки
+// доходят только по времени. Локальный SELECT, 0 вызовов HDE.
+export function viaCountsSince(db, sinceTs) {
+  const r = db.prepare(
+    "SELECT COUNT(*) total, SUM(CASE WHEN via = 'fallback' THEN 1 ELSE 0 END) fallback FROM assignments WHERE result = 'assigned' AND ts >= ?"
+  ).get(sinceTs);
+  return { total: Number(r.total) || 0, fallback: Number(r.fallback) || 0 };
+}
+
 // Число ЗВОНКОВ за окно по сотрудникам — для колонки «звонков» в панели.
 export function callCountsSince(db, sinceTs) {
   const m = {};

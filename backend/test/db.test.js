@@ -8,7 +8,7 @@ import {
   touchOperator, lastAssignedMap, logResult, recentResults, handledRecently, assignedCountsSince, assignedSince, assignedForUserSince,
   queuePush, queueList, queueRemove, queueInc, inQueue, queueHasAny, logError, logErrorThrottled, recentErrors,
   getListSetting, seedListSetting, pruneOld, getShiftsForDates, usersWithShiftsInMonth, getShiftsMonth, replaceShiftsMonth, operatorIds,
-  operatorsList, migrateLabels, lastCallMap,
+  operatorsList, migrateLabels, lastCallMap, viaCountsSince,
 } from "../src/db.js";
 
 test("settings: дефолт и запись", () => {
@@ -298,6 +298,20 @@ test("addTask и queuePush сохраняют метки, pendingTasks и queueL
     [["10", "tg", "call"], ["11", "", ""]]);
   const q = queueList(db);
   assert.deepEqual([q[0].channel, q[0].kind], ["tg", "call"]);
+});
+
+// Единственный доступный индикатор здоровья внешнего ИИ-звена (n8n): у него нет ни
+// метрик, ни health-эндпоинта, а учётка HDE общая с плагином. Значит судить можно
+// только по нашему потоку: сколько раздач всего и сколько из них дошло страховкой.
+test("viaCountsSince: всего назначений за окно и сколько из них страховкой", () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "1", result: "assigned" }, 100);
+  logResult(db, { ticketId: "2", result: "assigned", via: "fallback" }, 200);
+  logResult(db, { ticketId: "3", result: "queued", via: "fallback" }, 200);   // не assigned
+  logResult(db, { ticketId: "4", result: "assigned", via: "fallback" }, 50);  // вне окна
+  assert.deepEqual(viaCountsSince(db, 100), { total: 2, fallback: 1 });
+  assert.deepEqual(viaCountsSince(db, 0), { total: 3, fallback: 2 });
+  assert.deepEqual(viaCountsSince(db, 9999), { total: 0, fallback: 0 });
 });
 
 // via едет тем же путём, что channel/kind: решение о нём может состояться после
