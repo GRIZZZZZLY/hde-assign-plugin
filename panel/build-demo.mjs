@@ -29,7 +29,11 @@ export function extractScript(notifySrc) {
 
 export function buildDemo(tplSrc, notifySrc) {
   if (!tplSrc.includes(MARKER)) throw new Error(`в шаблоне нет маркера ${MARKER}`);
-  return tplSrc.replace(MARKER, `<script>\n${extractScript(notifySrc)}\n</script>`);
+  // Замена ФУНКЦИЕЙ, а не строкой, и это не стилистика: в строке замены $& подставляет
+  // само совпадение, $' — хвост, $` — начало, $$ — доллар. Один доллар в боевом коде
+  // плагина — и в демку молча уехал бы искажённый скрипт. Функция отдаёт текст дословно.
+  const script = `<script>\n${extractScript(notifySrc)}\n</script>`;
+  return tplSrc.replace(MARKER, () => script);
 }
 
 function checkScripts(html) {
