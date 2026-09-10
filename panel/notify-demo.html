@@ -57,7 +57,7 @@
         <button class="demo-btn secondary" id="btn-sla-collapse">Свернуть все</button>
         <button class="demo-btn secondary" id="btn-sla-stop">Ответ сотрудника (стоп)</button>
       </div>
-      <p class="demo-facts" style="margin:14px 0 0">Жёлтый, на последней минуте красный, на нуле «истёк» и через минуту снимается. Крестик <b>сворачивает отсчёт в чип</b> над тостами, клик по чипу разворачивает обратно. Снять отсчёт могут только ответ сотрудника и истечение.</p>
+      <p class="demo-facts" style="margin:14px 0 0">Жёлтый, на последней минуте красный, на нуле «истёк» — и висит дальше: <b>по времени отсчёт не гаснет никогда</b>, ни тост, ни чип. Крестик <b>сворачивает отсчёт в чип</b> над тостами, клик по чипу разворачивает обратно. Снять отсчёт может только ответ сотрудника.</p>
     </div>
 
     <div class="demo-card">
@@ -437,13 +437,18 @@
   var IN_MS = 340, OUT_MS = 200;
   // Дедлайн показа живёт НА УЗЛЕ тоста, а не только в замыкании таймера — см.
   // sweepStaleToasts: узел переживает свой iframe, и снимать его приходится чужому
-  // экземпляру плагина. "0" = не гаснет по времени (звонок).
+  // экземпляру плагина. "0" = не гаснет по времени (звонок и отсчёт pre-SLA).
   var EXPIRE_ATTR = "data-asgn-expire";
   var GONE_ATTR = "data-asgn-gone";     // уже снимается: защита от двойного снятия
 
   // ——— Pre-SLA: отсчёт до сгорания SLA на ответ. Узел один на тикет и живёт по своим
-  // правилам: он не гаснет по таймеру показа, а меняется каждую секунду и снимается либо
-  // ответом сотрудника (событие pre_sla_clear), либо через минуту после нуля.
+  // правилам: он не гаснет по таймеру показа, а меняется каждую секунду и ПО ВРЕМЕНИ НЕ
+  // СНИМАЕТСЯ НИКОГДА — ни тост, ни чип. Требование заказчика: «висит постоянно, пока его
+  // не закроют или пока в тикете не напишут ответ». Снять узел могут ровно два действия:
+  // ответ сотрудника (событие pre_sla_clear) и крестик, который тост не убирает, а
+  // сворачивает в чип. Прежняя минута жизни после нуля выглядела как «уведомление само
+  // рассосалось»: горящий SLA — единственное, что нельзя гасить по таймеру, потому что
+  // после нуля он не перестаёт гореть.
   var SLA_DEADLINE_ATTR = "data-asgn-sla-deadline"; // дедлайн SLA, мс — на УЗЛЕ, переживает смерть iframe
   // Тема и время СОБЫТИЯ — тоже на узле, и по той же причине: чип обязан пережить
   // пересоздание iframe, а память экземпляра плагина этого не умеет. Без них разворот
@@ -453,7 +458,6 @@
   var SLA_TITLE_ATTR = "data-asgn-sla-title";
   var SLA_TS_ATTR = "data-asgn-sla-ts";              // секунды, как в событии
   var SLA_NODE_PREFIX = "asgn-sla-";                 // id тоста; чип — с суффиксом -chip (см. ниже)
-  var SLA_LINGER_MS = 60000;                         // сколько «истёк» висит после нуля
   var SLA_RED_MS = 60000;                            // с этого остатка тост красный
   var SLA_ACCENT = "#e6a23c", SLA_ACCENT_RED = "#e74c3c";
 
@@ -484,13 +488,14 @@
 
   // Секундный тик. Таймер живёт в НАШЕМ realm и умрёт вместе с iframe — поэтому дедлайн
   // лежит на узле, и следующий экземпляр плагина перезапускает тик в rearmToast.
+  // После нуля тик продолжает крутиться и узел НЕ снимает: текст замирает на «истёк»,
+  // цвет — на красном. Это первое из трёх мест, где отсчёт раньше гасился по времени.
   function startSlaTick(node, ticketId, deadlineMs, apply) {
     apply(slaTexts(ticketId, deadlineMs, node.id.indexOf("-chip") > 0));
     var timer = setTimeout(function tick() {
       if (!node.parentNode) return;                      // узел сняли — тик больше не нужен
       var cur = parseInt(node.getAttribute(SLA_DEADLINE_ATTR), 10) || deadlineMs;
       apply(slaTexts(ticketId, cur, node.id.indexOf("-chip") > 0));
-      if (Date.now() - cur >= SLA_LINGER_MS) { dismissToast(node); return; }
       timer = setTimeout(tick, 1000);
     }, 1000);
   }
@@ -509,8 +514,8 @@
   // минуты: крестик не сворачивал, чип не разворачивался ни мышью, ни с клавиатуры.
   // Обе функции читают данные С УЗЛА, поэтому чужой узел им ничем не хуже своего.
 
-  // Крестик отсчёта не снимает счётчик, а сворачивает его в чип: снять могут только
-  // ответ сотрудника и истечение (решение 2026-09-10).
+  // Крестик отсчёта не снимает счётчик, а сворачивает его в чип: снять его может только
+  // ответ сотрудника (решение 2026-09-10; по времени отсчёт не гаснет — 2026-09-11).
   function collapseSlaToast(t, ticketId) {
     var dl = parseInt(t.getAttribute(SLA_DEADLINE_ATTR), 10) || 0;
     var title = t.getAttribute(SLA_TITLE_ATTR) || "";
@@ -612,8 +617,13 @@
     // его перезапустить, иначе цифра замрёт на значении момента смерти прошлого iframe.
     var slaRaw = t.getAttribute ? t.getAttribute(SLA_DEADLINE_ATTR) : null;
     if (slaRaw) {
+      // Возраст узла уборщика не касается — это второе из трёх мест, где отсчёт гасился
+      // по времени. Узел обязан пережить пересоздание iframe сколько угодно раз: HDE
+      // делает это на каждой навигации по админке, и «висит постоянно» иначе означало бы
+      // «до первого клика агента по меню». Ниже, у обычных тостов, отсутствие
+      // EXPIRE_ATTR читается как «просрочен» — сюда это правило не достаёт, ветка
+      // отсчёта заканчивается своим return.
       var dl = parseInt(slaRaw, 10) || 0;
-      if (Date.now() - dl >= SLA_LINGER_MS) { dismissToast(t); return; }
       var tid = t.id.replace(SLA_NODE_PREFIX, "").replace("-chip", "");
       var isChip = t.id.indexOf("-chip") > 0;
       // Обработчики — не менее важная часть оживления, чем тик. Слушатели прошлого
@@ -668,7 +678,8 @@
 
     var t = doc.createElement("div");
     // Дедлайн — сразу на узле: если наш iframe умрёт раньше, снять тост сможет
-    // следующий экземпляр плагина (sweepStaleToasts). "0" — звонок, он не гаснет сам.
+    // следующий экземпляр плагина (sweepStaleToasts). "0" — звонок и отсчёт pre-SLA:
+    // по времени они не гаснут вовсе.
     t.setAttribute(EXPIRE_ATTR, opts.expireAt !== undefined ? String(opts.expireAt) : (sticky ? "0" : String(Date.now() + TOAST_MS)));
     t.style.cssText =
       "position:relative;pointer-events:auto;cursor:pointer;max-width:320px;padding:12px 30px 12px 14px;" +
@@ -848,7 +859,7 @@
       sticky: true,                                   // не гаснет по таймеру показа — у него свой цикл
       nodeId: SLA_NODE_PREFIX + data.ticketId,
       accent: texts.accent,
-      expireAt: String(deadlineMs + SLA_LINGER_MS),    // уборщик чужого экземпляра снимет вовремя
+      expireAt: "0",                                   // «не гаснет по таймеру» — та же метка, что у звонка
       slaDeadline: deadlineMs,
       slaTitle: data.title || "",                      // чтобы разворот чипа вернул ту же вторую строку
       slaTs: data.ts || 0,
@@ -864,7 +875,7 @@
   }
 
   // Свёрнутый отсчёт. Крестик тоста не снимает счётчик — он его сворачивает: снять
-  // отсчёт могут только ответ сотрудника и истечение. Клик разворачивает обратно.
+  // отсчёт может только ответ сотрудника (pre_sla_clear). Клик разворачивает обратно.
   function renderSlaChip(ticketId, deadlineMs, title, ts) {
     var doc = window.top.document;
     if (doc.getElementById(SLA_NODE_PREFIX + ticketId + "-chip")) return;
@@ -877,7 +888,11 @@
     // переживает пересоздание iframe, а переменные прошлого экземпляра плагина нет.
     if (title) chip.setAttribute(SLA_TITLE_ATTR, String(title));
     if (ts) chip.setAttribute(SLA_TS_ATTR, String(ts));
-    chip.setAttribute(EXPIRE_ATTR, String(deadlineMs + SLA_LINGER_MS));
+    // "0" — та же метка «не гаснет по таймеру», что у тоста звонка: третье из трёх мест,
+    // где отсчёт снимался по времени. Атрибут нужен и здесь, хотя ветка отсчёта в
+    // rearmToast заканчивается раньше: узел без EXPIRE_ATTR считается просроченным, и
+    // любая будущая перестановка проверок стоила бы чипа.
+    chip.setAttribute(EXPIRE_ATTR, "0");
     chip.setAttribute("role", "button");
     chip.setAttribute("tabindex", "0");
     chip.setAttribute("aria-label", "Развернуть уведомление о SLA по тикету " + ticketId);

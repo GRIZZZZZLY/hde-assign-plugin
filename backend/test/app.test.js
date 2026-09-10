@@ -39,11 +39,11 @@ function stubHde(over = {}) {
 function makeApp(db, engine = stubEngine(), hde = stubHde()) {
   return createApp({ db, engine, hde, secret: SECRET, hdeOrigin: "https://acc.example", now: () => 1000 });
 }
-function makeAppN(db, { engine = stubEngine(), hde = stubHde(), notifier = stubNotifier() } = {}) {
+function makeAppN(db, { engine = stubEngine(), hde = stubHde(), notifier = stubNotifier(), now = () => 1000 } = {}) {
   return createApp({
     db, engine, hde, notifier,
     secret: SECRET, notifySecret: NOTIFY_SECRET,
-    hdeOrigin: "https://acc.example", now: () => 1000,
+    hdeOrigin: "https://acc.example", now,
   });
 }
 
@@ -695,13 +695,30 @@ test("events: при подключении отдаются живые аляр
   assert.ok(body.includes('"catchup":true'));
 });
 
-test("events: просроченные и погашенные алярмы в догон не идут", async () => {
+// Отсчёт висит до ответа или до крестика, а значит переживает и перезагрузку страницы:
+// истёкший, но непогашенный алярм при подключении отдаётся заново. Погашенный — нет,
+// по нему уже ответили.
+test("events: просроченный алярм в догон идёт, погашенный — нет", async () => {
   const db = openDb(":memory:");
-  slaAlertInsert(db, { ticketId: "1", userId: "7", title: "", firedTs: 700, deadlineTs: 880 }); // истёк
+  slaAlertInsert(db, { ticketId: "1", userId: "7", title: "", firedTs: 700, deadlineTs: 880 }); // дедлайн прошёл
   slaAlertInsert(db, { ticketId: "2", userId: "7", title: "", firedTs: 950, deadlineTs: 1130 });
   slaAlertClear(db, "2", 990);                                                                  // погашен
   const body = await readSseBody(makeAppN(db), `/events?key=${NOTIFY_SECRET}&user=7`);
-  assert.ok(!body.includes("pre_sla"), "показывать нечего");
+  assert.ok(body.includes('"ticketId":"1"'), "непогашенный отсчёт восстанавливается и после нуля");
+  assert.ok(!body.includes('"ticketId":"2"'), "погашенный не возвращается");
+});
+
+// Предел ВОССТАНОВЛЕНИЯ (SLA_CATCHUP_SEC = сутки). На живой странице отсчёт висит
+// бесконечно, но воскрешать его перезагрузкой вечно нельзя: заявку могли закрыть, не
+// ответив клиенту, — стоп-вебхука по ней уже не будет, и алярм всплывал бы годами.
+test("events: алярм старше суток не воскрешается, свежий — воскрешается", async () => {
+  const db = openDb(":memory:");
+  const nowTs = 200000;
+  slaAlertInsert(db, { ticketId: "1", userId: "7", title: "", firedTs: nowTs - 86400 - 60, deadlineTs: nowTs - 86400 + 120 });
+  slaAlertInsert(db, { ticketId: "2", userId: "7", title: "", firedTs: nowTs - 3600, deadlineTs: nowTs - 3420 });
+  const body = await readSseBody(makeAppN(db, { now: () => nowTs }), `/events?key=${NOTIFY_SECRET}&user=7`);
+  assert.ok(!body.includes('"ticketId":"1"'), "старше суток — уже не наше дело");
+  assert.ok(body.includes('"ticketId":"2"'), "часовой давности, но непогашенный — висит");
 });
 
 // Живой отсчёт нужен агенту независимо от того, видел ли он его раньше: перезагрузил

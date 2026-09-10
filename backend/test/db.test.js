@@ -402,16 +402,21 @@ test("sla_alerts: clear возвращает адресатов и гасит т
   assert.deepEqual(slaAlertClear(db, "999", 1150), [], "неизвестный тикет — тишина");
 });
 
-test("sla_alerts: догон отдаёт только живые с дедлайном в будущем", () => {
+// Граница теперь по возрасту алярма (fired_ts), а не по дедлайну: отсчёт висит, пока в
+// тикете не ответят, и после нуля он так же актуален — истёкший тоже восстанавливается.
+// Отсекаются погашенные, чужие и те, что старше границы (её задаёт вызывающий,
+// SLA_CATCHUP_SEC в app.js).
+test("sla_alerts: догон отдаёт непогашенные не старше границы, включая истёкшие", () => {
   const db = openDb(":memory:");
   slaAlertInsert(db, { ticketId: "1", userId: "98", title: "A", firedTs: 1000, deadlineTs: 1180 });
-  slaAlertInsert(db, { ticketId: "2", userId: "98", title: "B", firedTs: 900, deadlineTs: 1080 }); // просрочен
+  slaAlertInsert(db, { ticketId: "2", userId: "98", title: "B", firedTs: 950, deadlineTs: 1130 });  // истёкший
   slaAlertInsert(db, { ticketId: "3", userId: "98", title: "C", firedTs: 1000, deadlineTs: 1200 });
   slaAlertInsert(db, { ticketId: "4", userId: "77", title: "D", firedTs: 1000, deadlineTs: 1200 }); // чужой
+  slaAlertInsert(db, { ticketId: "5", userId: "98", title: "E", firedTs: 800, deadlineTs: 980 });   // старше границы
   slaAlertClear(db, "3", 1050);                                                                    // погашен
-  const rows = slaAlertsActiveForUser(db, "98", 1100);
-  assert.deepEqual(rows.map((r) => r.ticket_id), ["1"]);
-  assert.equal(rows[0].title, "A");
+  const rows = slaAlertsActiveForUser(db, "98", 900);
+  assert.deepEqual(rows.map((r) => r.ticket_id), ["2", "1"], "порядок — по дедлайну");
+  assert.equal(rows[1].title, "A");
 });
 
 test("sla_alerts: счётчики за сутки", () => {

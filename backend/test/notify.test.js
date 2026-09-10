@@ -238,9 +238,11 @@ test("pre_sla несёт deadlineTs, pre_sla_clear — только адрес �
   assert.deepEqual(evs[1], { ticketId: "42", userId: "7", ts: 1000 });
 });
 
-// Просроченный отсчёт показывать нечего: реконнект после обрыва не должен вываливать
-// счётчик, который истёк ещё до подключения.
-test("replay пропускает pre_sla с прошедшим дедлайном и отдаёт живой", () => {
+// Отсчёт актуален и после нуля: он висит, пока его не закроют или пока в тикете не
+// ответят. Значит и replay отдаёт истёкший — отбора по дедлайну здесь больше нет.
+// Возрастной потолок буфера (minTs) при этом остаётся, он про другое: см. тест
+// «replay ограничен окном догона».
+test("replay отдаёт pre_sla и с прошедшим дедлайном, и живой", () => {
   let t = 1000;
   const n = createNotifier({ now: () => t });
   n.publish({ type: "pre_sla", ticketId: "1", userId: "7", deadlineTs: 1100 });
@@ -248,6 +250,18 @@ test("replay пропускает pre_sla с прошедшим дедлайно
   t = 1200;
   const a = mockRes();
   n.subscribe(a, "7", 0, 0);
+  assert.deepEqual(payloads(a).map((e) => e.ticketId), ["1", "2"]);
+});
+
+// Возрастной потолок буфера снятие отбора по дедлайну не отменяет: событие старше окна
+// догона не отдаётся, даже если это отсчёт.
+test("replay: возрастной потолок буфера действует и на pre_sla", () => {
+  let t = 1000;
+  const n = createNotifier({ now: () => t });
+  n.publish({ type: "pre_sla", ticketId: "1", userId: "7", deadlineTs: 1180, ts: 900 });
+  n.publish({ type: "pre_sla", ticketId: "2", userId: "7", deadlineTs: 1400, ts: 1000 });
+  const a = mockRes();
+  n.subscribe(a, "7", 0, 950);
   assert.deepEqual(payloads(a).map((e) => e.ticketId), ["2"]);
 });
 

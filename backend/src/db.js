@@ -278,12 +278,17 @@ export function slaAlertClear(db, ticketId, ts) {
   return rows;
 }
 
-// Догон при подключении агента: живые алярмы с дедлайном в будущем. Отдаётся при КАЖДОМ
-// подключении, независимо от since — перезагрузил страницу, отсчёт должен появиться снова.
-export function slaAlertsActiveForUser(db, userId, nowTs) {
+// Догон при подключении агента: НЕПОГАШЕННЫЕ алярмы, выстрелившие не раньше minFiredTs.
+// Отдаётся при КАЖДОМ подключении, независимо от since — перезагрузил страницу, отсчёт
+// должен появиться снова. Отбора по дедлайну тут нет и быть не должно: тост отсчёта висит,
+// пока в тикете не ответят, и после нуля он не менее актуален — он и есть сигнал «SLA уже
+// горит». Верхний предел ВОССТАНОВЛЕНИЯ задаёт вызывающий (SLA_CATCHUP_SEC в app.js): без
+// него алярм по заявке, которую закрыли, не ответив клиенту, воскресал бы при каждой
+// перезагрузке вечно — стоп-вебхука по такой заявке уже не будет.
+export function slaAlertsActiveForUser(db, userId, minFiredTs) {
   return db.prepare(
-    "SELECT ticket_id, title, fired_ts, deadline_ts FROM sla_alerts WHERE user_id = ? AND cleared_ts IS NULL AND deadline_ts > ? ORDER BY deadline_ts"
-  ).all(String(userId), nowTs);
+    "SELECT ticket_id, title, fired_ts, deadline_ts FROM sla_alerts WHERE user_id = ? AND cleared_ts IS NULL AND fired_ts >= ? ORDER BY deadline_ts"
+  ).all(String(userId), minFiredTs);
 }
 
 export function slaCountsSince(db, sinceTs) {

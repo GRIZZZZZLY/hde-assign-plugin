@@ -598,7 +598,9 @@ test("pre-SLA: на последней минуте тост краснеет, �
   assert.match(a.toastHead(), /истёк/);
 });
 
-test("pre-SLA: истёкший тост снимается через минуту после нуля", () => {
+// Требование заказчика: отсчёт висит, пока его не закроют или пока в тикете не ответят.
+// По времени он не гаснет НИКОГДА — ни через минуту после нуля, ни через час.
+test("pre-SLA: истёкший тост висит и через час — по времени он не снимается", () => {
   const b = makeBrowser();
   const a = b.open();
   b.clock.advance(400);
@@ -606,7 +608,58 @@ test("pre-SLA: истёкший тост снимается через мину�
   b.clock.advance(600);
   b.clock.advance(20000);
   assert.equal(a.toasts().length, 1, "на нуле ещё виден");
-  b.clock.advance(60000 + 300);
+  b.clock.advance(3600000);
+  assert.equal(a.toasts().length, 1, "и через час тоже");
+  assert.match(a.toastHead(), /истёк/);
+});
+
+// Вторая половина «висит постоянно»: снять узел по таймеру больше некому НИ в одном из
+// трёх мест, где это раньше делалось. Секундный тик проверен тестом выше, здесь —
+// уборщик следующего экземпляра плагина. Без метки «не гаснет по таймеру» на узле
+// отсчёт доживал бы ровно до первой навигации агента по админке HDE.
+test("pre-SLA: истёкший отсчёт переживает пересоздание iframe — уборщик его не снимает", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "507", inSec: 20 }));
+  b.clock.advance(600);
+  b.clock.advance(120000);            // две минуты после нуля
+  assert.match(a.toastHead(), /истёк/);
+  a.destroy();                        // HDE пересоздал iframe при навигации SPA
+  const next = b.recreate(a);
+  b.clock.advance(1400);              // sweepStaleToasts нового экземпляра отработал
+  assert.ok(next.doc.getElementById("asgn-sla-507"), "узел на месте");
+  assert.match(next.toastHead(), /истёк/);
+});
+
+test("чип: истёкший свёрнутый отсчёт тоже переживает пересоздание iframe", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "509", inSec: 20 }));
+  b.clock.advance(600);
+  closeToast(a, "509");
+  b.clock.advance(120000);
+  a.destroy();
+  const next = b.recreate(a);
+  b.clock.advance(1400);
+  assert.ok(chip(next, "509"), "чип на месте");
+  assert.match(chip(next, "509").textContent, /истёк/);
+});
+
+// Снять отсчёт могут только два события, и оба обязаны работать после нуля: до этой
+// правки истёкший узел успевал исчезнуть сам, и «ответ гасит счётчик» проверялось
+// только на живом отсчёте.
+test("pre-SLA: стоп-сигнал снимает отсчёт и после нуля", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "508", inSec: 20 }));
+  b.clock.advance(600);
+  b.clock.advance(300000);            // пять минут после нуля
+  assert.equal(a.toasts().length, 1, "висит");
+  a.es().emit("pre_sla_clear", { ticketId: "508", userId: "98", ts: 1 });
+  b.clock.advance(300);
   assert.equal(a.toasts().length, 0);
 });
 
@@ -768,7 +821,9 @@ test("чип: переживает смерть iframe и продолжает �
   assert.match(chip(next, "604").textContent, /через 2:2\d/);
 });
 
-test("чип: на нуле показывает «истёк» и снимается через минуту", () => {
+// Свёрнутый отсчёт живёт по тем же правилам, что развёрнутый: по времени не гаснет.
+// Снять его может только стоп-сигнал (крестика у чипа нет, он и есть «свёрнутое»).
+test("чип: на нуле показывает «истёк» и остаётся висеть", () => {
   const b = makeBrowser();
   const a = b.open();
   b.clock.advance(400);
@@ -777,8 +832,9 @@ test("чип: на нуле показывает «истёк» и снимае�
   closeToast(a, "605");
   b.clock.advance(20000);
   assert.match(chip(a, "605").textContent, /истёк/);
-  b.clock.advance(60000 + 300);
-  assert.equal(chip(a, "605"), null);
+  b.clock.advance(3600000);
+  assert.ok(chip(a, "605"), "через час всё ещё на месте");
+  assert.match(chip(a, "605").textContent, /истёк/);
 });
 
 test("свёрнутость — состояние вкладки: во второй тост остаётся развёрнутым", () => {

@@ -215,6 +215,13 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
   // PLUGIN_SECRET сюда не годится). Внешний путь /assign/events (nginx срезает
   // /assign/). Ноль вызовов HDE: живые события из notifier, догон — из SQLite.
   const NOTIFY_CATCHUP_SEC = 600;
+  // Предел ВОССТАНОВЛЕНИЯ отсчёта pre-SLA при подключении. На живой странице тост висит
+  // постоянно (по времени его не снимает ничто), но воскрешать его перезагрузкой вечно
+  // нельзя: заявку могли закрыть, не ответив клиенту, — стоп-вебхук по ней уже не придёт,
+  // алярм останется непогашенным навсегда и всплывал бы у агента годами. Сутки — столько
+  // же, сколько живёт заявка в очереди раздачи (queueTtlSec), и с большим запасом внутри
+  // 7-дневной ретенции журнала, которая чистит sla_alerts.
+  const SLA_CATCHUP_SEC = 86400;
   app.get("/events", (req, res) => {
     if ((req.query.key || "") !== notifySecret) return res.status(401).json({ error: "unauthorized" });
     const userId = String(req.query.user || "").trim();
@@ -260,11 +267,14 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
         res.write(`data: ${JSON.stringify({ ticketId: r.ticket_id, userId, title: "", kind: r.kind || "", ts: r.ts, catchup: true })}\n\n`);
       }
     }
-    // Живые pre-SLA алярмы отдаются при КАЖДОМ подключении — независимо от Last-Event-ID
-    // и since. Отсчёт актуален сам по себе: агент перезагрузил страницу, HDE пересоздал
-    // iframe — счётчик обязан появиться снова, даже если человек его уже видел. Дубли с
-    // replay буфера гасит клиент (узел тоста один на тикет). Локальный SELECT, 0 вызовов HDE.
-    for (const a of slaAlertsActiveForUser(db, userId, now())) {
+    // Непогашенные pre-SLA алярмы отдаются при КАЖДОМ подключении — независимо от
+    // Last-Event-ID и since. Отсчёт актуален сам по себе: агент перезагрузил страницу, HDE
+    // пересоздал iframe — счётчик обязан появиться снова, даже если человек его уже видел,
+    // и даже если он свернул тост в чип (свёрнутость — состояние вкладки, оно нигде не
+    // хранится). Истёкший дедлайн восстановлению не мешает: SLA после нуля горит сильнее,
+    // чем до. Дубли с replay буфера гасит клиент (узел тоста один на тикет). Локальный
+    // SELECT, 0 вызовов HDE.
+    for (const a of slaAlertsActiveForUser(db, userId, now() - SLA_CATCHUP_SEC)) {
       res.write(`event: pre_sla\ndata: ${JSON.stringify({
         ticketId: a.ticket_id, userId, title: a.title || "", deadlineTs: a.deadline_ts, ts: a.fired_ts, catchup: true,
       })}\n\n`);
