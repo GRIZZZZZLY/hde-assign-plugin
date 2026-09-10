@@ -214,6 +214,7 @@
   var OVERLAY_ID = "asgn-overlay";
   var BELL_ID = "asgn-bell-btn";
   var TOASTS_ID = "asgn-toasts";
+  var SLA_CHIPS_ID = "asgn-sla-chips";
 
   function getOverlay() {
     var doc = window.top.document;
@@ -239,6 +240,24 @@
       box.id = TOASTS_ID;
       box.style.cssText = "display:flex;flex-direction:column;align-items:flex-end;gap:10px;width:320px;";
       ov.appendChild(box);
+    }
+    return box;
+  }
+
+  // Ряд свёрнутых отсчётов — над колонкой тостов, там же, где живёт кнопка активации
+  // звука. Отдельный контейнер, потому что чипы не участвуют в потолке TOAST_MAX и
+  // не должны вытесняться назначениями.
+  function getChipsBox() {
+    var ov = getOverlay();
+    var doc = window.top.document;
+    var box = doc.getElementById(SLA_CHIPS_ID);
+    if (!box) {
+      box = doc.createElement("div");
+      box.id = SLA_CHIPS_ID;
+      box.style.cssText = "display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;max-width:320px;";
+      var toastsBox = doc.getElementById(TOASTS_ID);
+      if (toastsBox) ov.insertBefore(box, toastsBox);
+      else ov.appendChild(box);
     }
     return box;
   }
@@ -383,12 +402,17 @@
   // не годится: колбэк принадлежит нашему realm и после смерти iframe не выполнится.
   function sweepStaleToasts() {
     try {
-      var box = window.top.document.getElementById(TOASTS_ID);
-      if (!box) return;
+      var doc = window.top.document;
       var kids = [];
-      for (var i = 0; i < box.children.length; i++) kids.push(box.children[i]);
+      // Оба контейнера: колонка тостов и ряд свёрнутых отсчётов. Чип переживает свой
+      // iframe ровно так же, как тост, и его секундный тик умирает вместе с realm'ом.
+      var boxes = [doc.getElementById(TOASTS_ID), doc.getElementById(SLA_CHIPS_ID)];
+      for (var b = 0; b < boxes.length; b++) {
+        if (!boxes[b]) continue;
+        for (var i = 0; i < boxes[b].children.length; i++) kids.push(boxes[b].children[i]);
+      }
       for (var j = 0; j < kids.length; j++) rearmToast(kids[j]);
-    } catch (e) { /* top недоступен — тостов там и не было */ }
+    } catch (e) { /* top недоступен — узлов там и не было */ }
   }
 
   function rearmToast(t) {
@@ -488,6 +512,16 @@
       "font:400 17px/20px system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;";
     close.addEventListener("click", function (ev) {
       ev.stopPropagation(); // клик по крестику не должен открывать тикет
+      // У отсчёта SLA крестик не снимает счётчик, а сворачивает его в чип: снять отсчёт
+      // могут только ответ сотрудника и истечение (решение 2026-09-10).
+      var slaRaw = t.getAttribute(SLA_DEADLINE_ATTR);
+      if (slaRaw) {
+        var dl = parseInt(slaRaw, 10) || 0;
+        var tid = t.id.replace(SLA_NODE_PREFIX, "");
+        hide();
+        renderSlaChip(tid, dl, opts.ticketUrlTpl);
+        return;
+      }
       hide();
     });
     t.appendChild(close);
@@ -613,6 +647,40 @@
       node.style.borderLeftColor = tx.accent;
     });
     return true;
+  }
+
+  // Свёрнутый отсчёт. Крестик тоста не снимает счётчик — он его сворачивает: снять
+  // отсчёт могут только ответ сотрудника и истечение. Клик разворачивает обратно.
+  function renderSlaChip(ticketId, deadlineMs, ticketUrlTpl) {
+    var doc = window.top.document;
+    if (doc.getElementById(SLA_NODE_PREFIX + ticketId + "-chip")) return;
+    var texts = slaTexts(ticketId, deadlineMs, true);
+    var chip = doc.createElement("div");
+    chip.id = SLA_NODE_PREFIX + ticketId + "-chip";
+    chip.setAttribute(SLA_DEADLINE_ATTR, String(deadlineMs));
+    chip.setAttribute(EXPIRE_ATTR, String(deadlineMs + SLA_LINGER_MS));
+    chip.setAttribute("role", "button");
+    chip.setAttribute("tabindex", "0");
+    chip.setAttribute("aria-label", "Развернуть уведомление о SLA по тикету " + ticketId);
+    chip.style.cssText =
+      "pointer-events:auto;cursor:pointer;padding:5px 10px;border-radius:999px;background:#fff;" +
+      "border:1px solid " + texts.accent + ";color:" + texts.accent + ";white-space:nowrap;" +
+      "box-shadow:0 4px 16px rgba(16,32,39,.12);" +
+      "font:650 12px/1.2 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;";
+    chip.textContent = texts.head;
+    chip.addEventListener("click", function () {
+      var dl = parseInt(chip.getAttribute(SLA_DEADLINE_ATTR), 10) || deadlineMs;
+      removeToast(chip);
+      // Разворот — тот же рендер, что у живого события: звук не повторяем (claim по
+      // ticketId+deadlineTs уже взят), поэтому renderSlaToast вызывается напрямую.
+      renderSlaToast({ ticketId: ticketId, deadlineTs: Math.floor(dl / 1000), ts: Math.floor(Date.now() / 1000), title: "" }, ticketUrlTpl);
+    });
+    getChipsBox().appendChild(chip);
+    startSlaTick(chip, ticketId, deadlineMs, function (tx) {
+      chip.textContent = tx.head;
+      chip.style.borderColor = tx.accent;
+      chip.style.color = tx.accent;
+    });
   }
 
   function plural(n, one, few, many) {

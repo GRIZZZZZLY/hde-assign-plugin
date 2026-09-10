@@ -210,6 +210,14 @@ function slaEvent(clock, { ticketId = "777", inSec = 180, title = "Тема", ca
   return payload;
 }
 
+function chip(tab, ticketId) { return tab.doc.getElementById("asgn-sla-" + ticketId + "-chip"); }
+function closeToast(tab, ticketId) {
+  const t = tab.doc.getElementById("asgn-sla-" + ticketId);
+  // createElement в harness кладёт tagName как есть — "button", не "BUTTON".
+  const btn = t.children.filter((c) => c.tagName === "button")[0];
+  btn.fire("click");
+}
+
 test("уведомитель подписывается на /events с id агента из страницы HDE", () => {
   const b = makeBrowser();
   const tab = b.open();
@@ -649,4 +657,105 @@ test("pre-SLA: узел не вытесняется потолком обычн�
   }
   b.clock.advance(600);
   assert.ok(a.doc.getElementById("asgn-sla-507"), "цена вытеснения — пропущенное сгорание");
+});
+
+test("чип: крестик сворачивает тост, отсчёт продолжается", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "600", inSec: 180 }));
+  b.clock.advance(600);
+  closeToast(a, "600");
+  b.clock.advance(300);
+  assert.equal(a.doc.getElementById("asgn-sla-600"), null, "тоста больше нет");
+  assert.ok(chip(a, "600"), "но отсчёт остался чипом");
+  b.clock.advance(60000);
+  assert.match(chip(a, "600").textContent, /#600 через 1:5\d/);
+});
+
+test("чип: догон при живом чипе не разворачивает его обратно в тост", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "601", inSec: 180 }));
+  b.clock.advance(600);
+  closeToast(a, "601");
+  b.clock.advance(300);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "601", inSec: 170, catchup: true }));
+  b.clock.advance(600);
+  assert.equal(a.doc.getElementById("asgn-sla-601"), null, "иначе тост возвращался бы на каждой навигации");
+  assert.ok(chip(a, "601"));
+});
+
+test("чип: клик разворачивает обратно в тост, звук не повторяется", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "602", inSec: 180 }));
+  b.clock.advance(600);
+  const before = a.oscillators.length;
+  closeToast(a, "602");
+  b.clock.advance(300);
+  chip(a, "602").fire("click");
+  b.clock.advance(600);
+  assert.ok(a.doc.getElementById("asgn-sla-602"), "тост вернулся");
+  assert.equal(chip(a, "602"), null, "чипа больше нет");
+  assert.equal(a.oscillators.length, before, "звук — один на цикл");
+});
+
+test("чип: стоп-сигнал снимает и его", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "603", inSec: 180 }));
+  b.clock.advance(600);
+  closeToast(a, "603");
+  b.clock.advance(300);
+  a.es().emit("pre_sla_clear", { ticketId: "603", userId: "98", ts: 1 });
+  b.clock.advance(300);
+  assert.equal(chip(a, "603"), null);
+});
+
+test("чип: переживает смерть iframe и продолжает отсчёт", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "604", inSec: 180 }));
+  b.clock.advance(600);
+  closeToast(a, "604");
+  b.clock.advance(300);
+  a.destroy();
+  b.clock.advance(30000);
+  const next = b.recreate(a);
+  b.clock.advance(1400);
+  assert.ok(chip(next, "604"), "чип жив");
+  assert.match(chip(next, "604").textContent, /через 2:2\d/);
+});
+
+test("чип: на нуле показывает «истёк» и снимается через минуту", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "605", inSec: 20 }));
+  b.clock.advance(600);
+  closeToast(a, "605");
+  b.clock.advance(20000);
+  assert.match(chip(a, "605").textContent, /истёк/);
+  b.clock.advance(60000 + 300);
+  assert.equal(chip(a, "605"), null);
+});
+
+test("свёрнутость — состояние вкладки: во второй тост остаётся развёрнутым", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  const c = b.open();
+  b.clock.advance(400);
+  const ev = slaEvent(b.clock, { ticketId: "606", inSec: 180 });
+  a.es().emit("pre_sla", ev);
+  c.es().emit("pre_sla", ev);
+  b.clock.advance(600);
+  closeToast(a, "606");
+  b.clock.advance(300);
+  assert.ok(chip(a, "606"), "в первой свёрнут");
+  assert.ok(c.doc.getElementById("asgn-sla-606"), "во второй по-прежнему развёрнут");
 });
