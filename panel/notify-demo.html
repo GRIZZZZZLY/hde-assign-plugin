@@ -51,7 +51,7 @@
       <h2>Pre-SLA: отсчёт до сгорания</h2>
       <div class="demo-row">
         <button class="demo-btn" id="btn-sla">Отсчёт 3:00</button>
-        <button class="demo-btn secondary" id="btn-sla-fast">Отсчёт 20 сек (весь цикл)</button>
+        <button class="demo-btn secondary" id="btn-sla-fast">Отсчёт 20 сек (до «истёк»)</button>
         <button class="demo-btn secondary" id="btn-sla-second">Второй тикет параллельно</button>
         <button class="demo-btn secondary" id="btn-sla-catchup">Догон живого отсчёта</button>
         <button class="demo-btn secondary" id="btn-sla-collapse">Свернуть все</button>
@@ -977,8 +977,10 @@
       if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
       if (isVisible()) return;
       if (!claimOnce(SLA_NOTE_CLAIM_KEY, key)) return;
-      var left = Number(data.deadlineTs) * 1000 - Date.now();
-      var n = new Notification("⏳ SLA по тикету #" + data.ticketId + " через " + mmss(left), {
+      // Заголовок — из slaTexts, того же источника, что и первая строка тоста. Своя
+      // сборка «через » + mmss() врала на истёкшем отсчёте: mmss зажимает отрицательный
+      // остаток в ноль, и всплывашка говорила «через 0:00» вместо «истёк».
+      var n = new Notification(slaTexts(data.ticketId, Number(data.deadlineTs) * 1000, false).head, {
         body: data.title ? String(data.title) : "",
         tag: "asgn-sla-" + data.ticketId,
       });
@@ -1084,7 +1086,16 @@
       try { data = JSON.parse(ev.data); } catch (e) { return; }
       if (!data || !data.ticketId || !data.deadlineTs) return;
       var created = renderSlaToast(data);
-      if (created) {
+      // Догнанный отсчёт с уже прошедшим дедлайном тост рисует, но НЕ звенит и не шлёт
+      // системное уведомление. Пока сервер отдавал только живые алярмы, догон был не
+      // старше трёх минут и вопроса не стояло; теперь восстанавливается всё непогашенное
+      // за сутки, и алярм, выстреливший в 02:00, в 09:00 звучал бы и читался как
+      // свежий — тот же класс дефекта, что осиротевшие тосты в инциденте 2026-09-08.
+      // Тост при этом нужен: SLA горит, и он единственный носитель номера тикета
+      // (текст «истёк» и время события во второй строке говорят, что это не «сейчас»).
+      // Догнанный, но ещё ЖИВОЙ отсчёт звенит как раньше — человек его правда не видел.
+      var staleCatchup = !!data.catchup && Number(data.deadlineTs) * 1000 <= Date.now();
+      if (created && !staleCatchup) {
         var soundKey = data.ticketId + ":" + data.deadlineTs;
         playSlaSoundOnce(soundKey);
         systemNotifySla(data, soundKey, TICKET_URL);

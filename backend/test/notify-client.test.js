@@ -696,6 +696,59 @@ test("pre-SLA: догон показывается счётчиком сразу
   assert.match(a.toastHead(), /SLA по тикету #505/);
 });
 
+// Восстановление после перезагрузки теперь достаёт непогашенные алярмы за сутки, и среди
+// них бывают давно истёкшие: алярм выстрелил в 02:00, браузер был закрыт, в 09:00 агент
+// открыл HDE. Тост нарисовать надо — SLA горит, и это единственный носитель номера
+// тикета, — но звук и всплывашка ОС читаются как «случилось прямо сейчас». Это тот же
+// класс дефекта, что осиротевшие тосты в инциденте 2026-09-08.
+test("pre-SLA: догнанный истёкший отсчёт рисует тост, но не звенит и не шлёт уведомление", () => {
+  const b = makeBrowser();
+  const a = b.open({ visible: false, notificationPermission: "granted" });
+  b.clock.advance(400);
+  const nowSec = Math.floor(b.clock.now / 1000);
+  a.es().emit("pre_sla", {
+    ticketId: "620", userId: "98", title: "Тема",
+    ts: nowSec - 25200, deadlineTs: nowSec - 25020, catchup: true,   // семь часов назад
+  });
+  b.clock.advance(600);
+  assert.equal(a.toasts().length, 1, "тост нужен: SLA по этому тикету всё ещё горит");
+  assert.match(a.toastHead(), /истёк/);
+  assert.equal(a.oscillators.length, 0, "звука нет — событие семичасовой давности");
+  assert.equal(a.notifications.length, 0, "и системного уведомления тоже");
+});
+
+// Обратная сторона: догнанный, но ещё живой отсчёт человек действительно не видел —
+// он звенит и уведомляет, как до правки. Заодно проверяется заголовок всплывашки: он
+// берётся из того же slaTexts, что и первая строка тоста, и «через 0:00» показать не может.
+test("pre-SLA: догнанный живой отсчёт звенит и уведомляет", () => {
+  const b = makeBrowser();
+  const a = b.open({ visible: false, notificationPermission: "granted" });
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "621", inSec: 120, catchup: true }));
+  b.clock.advance(600);
+  assert.ok(a.oscillators.length > 0, "сигнал pre-SLA прозвучал");
+  assert.equal(a.notifications.length, 1);
+  assert.match(a.notifications[0].title, /SLA по тикету #621 через \d+:\d\d/);
+  assert.doesNotMatch(a.notifications[0].title, /через 0:00|истёк/);
+});
+
+// Живое (не догнанное) событие с уже прошедшим дедлайном — рассинхрон часов или неверный
+// порог правила диспетчера. Звенеть тут надо, а вот заголовок всплывашки собирался своей
+// строкой «через » + mmss(): mmss зажимает отрицательный остаток в ноль, и агент читал
+// «через 0:00» — то есть «время ещё есть» вместо «уже сгорело». Теперь заголовок берётся
+// из slaTexts, того же источника, что и первая строка тоста.
+test("pre-SLA: уведомление об истёкшем отсчёте говорит «истёк», а не «через 0:00»", () => {
+  const b = makeBrowser();
+  const a = b.open({ visible: false, notificationPermission: "granted" });
+  b.clock.advance(400);
+  const nowSec = Math.floor(b.clock.now / 1000);
+  a.es().emit("pre_sla", { ticketId: "622", userId: "98", title: "Тема", ts: nowSec, deadlineTs: nowSec - 30 });
+  b.clock.advance(600);
+  assert.equal(a.notifications.length, 1, "событие живое — уведомить надо");
+  assert.match(a.notifications[0].title, /SLA по тикету #622 истёк/);
+  assert.doesNotMatch(a.notifications[0].title, /через/);
+});
+
 test("pre-SLA: отсчёт переживает смерть iframe — новый экземпляр его продолжает", () => {
   const b = makeBrowser();
   const a = b.open();

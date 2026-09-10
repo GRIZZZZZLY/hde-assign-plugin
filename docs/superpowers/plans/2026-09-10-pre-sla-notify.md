@@ -1,5 +1,11 @@
 # Pre-SLA уведомления исполнителю — план реализации
 
+> **Внимание: поведение отсчёта изменено 2026-09-11.** Тост и чип pre-SLA больше не
+> снимаются по времени (константы `SLA_LINGER_MS` нет), а восстановление после
+> перезагрузки ограничено сутками (`SLA_CATCHUP_SEC`). План оставлен как исторический
+> документ; актуальное описание — в [README.md](../../../README.md) и
+> [CLAUDE.md](../../../CLAUDE.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Исполнитель тикета получает в браузере тост с обратным отсчётом за 3 минуты до сгорания SLA на ответ, и отсчёт гаснет, как только любой сотрудник ответил клиенту.
