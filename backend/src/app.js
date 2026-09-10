@@ -2,7 +2,7 @@ import express from "express";
 import cors from "cors";
 import {
   getSetting, setSetting, getListSetting, queueList, recentResults, recentErrors,
-  getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logErrorThrottled, viaCountsSince,
+  getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logError, logErrorThrottled, viaCountsSince,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
 import { SHEET_ID_RE, parseCsv, parseTimesheet, mapToShifts, tabForMonth } from "./sheets.js";
@@ -116,7 +116,7 @@ function normalizeNameMap(v) {
   return out;
 }
 
-export function createApp({ db, engine, hde, sheets, secret, notifySecret, notifier, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
+export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, notifier, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
   const app = express();
 
   app.use(cors({
@@ -164,6 +164,35 @@ export function createApp({ db, engine, hde, sheets, secret, notifySecret, notif
     const ticketId = String(b.ticket_id || b.ticketId || b.id || req.query.ticket_id || "").trim();
     if (!ticketId) return res.status(400).json({ error: "ticket_id required" });
     if (!/^\d{1,20}$/.test(ticketId)) return res.status(400).json({ error: "invalid ticket_id" }); // id тикета HDE — число; шальные строки не пускаем в БД/URL
+
+    // Поле event разделяет два разных повода, приходящих на один URL: пусто — эскалация
+    // (раздача, прежнее поведение до байта), pre_sla / staff_reply — предупреждение о
+    // сгорании SLA на ответ и его отмена. Незнакомое значение НЕ уходит в раздачу:
+    // опечатка в правиле диспетчера не должна ни назначать исполнителя, ни теряться молча.
+    const event = String(b.event || req.query.event || "").trim();
+    if (event) {
+      if (event !== "pre_sla" && event !== "staff_reply") {
+        logErrorThrottled(db, "webhook", `неизвестный event в вебхуке: ${event.slice(0, 40)}`, now());
+        return res.status(400).json({ error: "unknown event" });
+      }
+      if (!sla) return res.status(503).json({ error: "sla disabled" });
+      if (event === "staff_reply") {
+        // Локальный UPDATE, ноль вызовов HDE: стоп-вебхук приходит на каждый ответ
+        // сотрудника в отделе, и он обязан быть дешёвым.
+        sla.onStaffReply(ticketId);
+        return res.json({ now: now(), ok: true });
+      }
+      // Асинхронно: 200 уходит сразу, HDE не ждёт нашего похода за владельцем. Ошибки
+      // ловит сам модуль (onPreSla никогда не отклоняется), catch — страховка на случай
+      // синхронного throw до входа в промис.
+      try {
+        Promise.resolve(sla.onPreSla(ticketId, b)).catch((e) => logError(db, "sla", `#${ticketId}: ${e.message}`, now()));
+      } catch (e) {
+        logError(db, "sla", `#${ticketId}: ${e.message}`, now());
+      }
+      return res.json({ now: now(), ok: true });
+    }
+
     engine.submit(ticketId, normalizeLabels(db, b, now()));
     res.json({ now: now(), ok: true });
   });

@@ -85,6 +85,70 @@ test("webhook: невалидный формат ticket_id (не число) →
   assert.equal(engine.submitted.length, 0);
 });
 
+function stubSla() {
+  const pre = [], stop = [];
+  return {
+    pre, stop,
+    onPreSla: async (t, body) => { pre.push([t, body]); return "published"; },
+    onStaffReply: (t) => { stop.push(t); return "cleared"; },
+  };
+}
+function makeAppSla(db, sla, engine = stubEngine()) {
+  return createApp({ db, engine, hde: stubHde(), sla, secret: SECRET, hdeOrigin: "https://acc.example", now: () => 1000 });
+}
+
+test("webhook: без event — прежний путь в раздачу, sla не тронут", async () => {
+  const db = openDb(":memory:");
+  const sla = stubSla(), engine = stubEngine();
+  await request(makeAppSla(db, sla, engine)).post(`/webhook?key=${SECRET}`).send({ ticket_id: "42" }).expect(200);
+  assert.deepEqual(engine.submitted, ["42"]);
+  assert.equal(sla.pre.length + sla.stop.length, 0);
+});
+
+test("webhook: event=pre_sla уходит в sla, а не в раздачу", async () => {
+  const db = openDb(":memory:");
+  const sla = stubSla(), engine = stubEngine();
+  await request(makeAppSla(db, sla, engine))
+    .post(`/webhook?key=${SECRET}`).send({ ticket_id: "42", event: "pre_sla", owner_id: "98" }).expect(200);
+  assert.deepEqual(engine.submitted, [], "pre-SLA не назначает исполнителя");
+  assert.equal(sla.pre.length, 1);
+  assert.equal(sla.pre[0][0], "42");
+  assert.equal(sla.pre[0][1].owner_id, "98");
+});
+
+test("webhook: event=staff_reply гасит отсчёт", async () => {
+  const db = openDb(":memory:");
+  const sla = stubSla(), engine = stubEngine();
+  await request(makeAppSla(db, sla, engine))
+    .post(`/webhook?key=${SECRET}`).send({ ticket_id: "42", event: "staff_reply" }).expect(200);
+  assert.deepEqual(sla.stop, ["42"]);
+  assert.deepEqual(engine.submitted, []);
+});
+
+// Опечатка в правиле диспетчера не должна ни назначать исполнителя, ни молча теряться.
+test("webhook: незнакомый event → 400, запись в errors, ни раздачи, ни sla", async () => {
+  const db = openDb(":memory:");
+  const sla = stubSla(), engine = stubEngine();
+  await request(makeAppSla(db, sla, engine))
+    .post(`/webhook?key=${SECRET}`).send({ ticket_id: "42", event: "pre-sla" }).expect(400);
+  assert.deepEqual(engine.submitted, []);
+  assert.equal(sla.pre.length, 0);
+  assert.ok(recentErrors(db, 10).some((e) => e.kind === "webhook" && /event/.test(e.message)));
+});
+
+test("webhook: event без собранного модуля sla → 503, не тихий успех", async () => {
+  const db = openDb(":memory:");
+  await request(makeApp(db)).post(`/webhook?key=${SECRET}`).send({ ticket_id: "42", event: "pre_sla" }).expect(503);
+});
+
+test("webhook: event в form-urlencoded (прокси HDE) тоже маршрутизируется", async () => {
+  const db = openDb(":memory:");
+  const sla = stubSla();
+  await request(makeAppSla(db, sla)).post("/webhook").type("form")
+    .send(`key=${SECRET}&ticket_id=77&event=staff_reply`).expect(200);
+  assert.deepEqual(sla.stop, ["77"]);
+});
+
 test("health: без авторизации, ok:true", async () => {
   const db = openDb(":memory:");
   const res = await request(makeApp(db)).get("/health").expect(200);
