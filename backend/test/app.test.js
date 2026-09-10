@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import request from "supertest";
 import {
   openDb, getSetting, setSetting, queuePush, logResult, pendingTasks, recentErrors,
-  getShiftsMonth, replaceShiftsMonth,
+  getShiftsMonth, replaceShiftsMonth, slaAlertInsert, slaAlertClear,
 } from "../src/db.js";
 import { createApp } from "../src/app.js";
 
@@ -660,6 +660,44 @@ test("events: догнанные события помечены catchup, жив
   logResult(db, { ticketId: "111", userId: "7", result: "assigned" }, 950);
   const body = await readSseBody(makeAppN(db), `/events?key=${NOTIFY_SECRET}&user=7`);
   assert.ok(body.includes('"catchup":true'), "клиенту нужен признак, чтобы свернуть пачку в один тост и не звенеть на каждую");
+});
+
+test("events: при подключении отдаются живые алярмы pre-SLA", async () => {
+  const db = openDb(":memory:");
+  slaAlertInsert(db, { ticketId: "42", userId: "7", title: "Тема", firedTs: 950, deadlineTs: 1130 });
+  const body = await readSseBody(makeAppN(db), `/events?key=${NOTIFY_SECRET}&user=7`);
+  assert.ok(body.includes("event: pre_sla"), "именованное событие");
+  assert.ok(body.includes('"deadlineTs":1130'));
+  assert.ok(body.includes('"catchup":true'));
+});
+
+test("events: просроченные и погашенные алярмы в догон не идут", async () => {
+  const db = openDb(":memory:");
+  slaAlertInsert(db, { ticketId: "1", userId: "7", title: "", firedTs: 700, deadlineTs: 880 }); // истёк
+  slaAlertInsert(db, { ticketId: "2", userId: "7", title: "", firedTs: 950, deadlineTs: 1130 });
+  slaAlertClear(db, "2", 990);                                                                  // погашен
+  const body = await readSseBody(makeAppN(db), `/events?key=${NOTIFY_SECRET}&user=7`);
+  assert.ok(!body.includes("pre_sla"), "показывать нечего");
+});
+
+// Живой отсчёт нужен агенту независимо от того, видел ли он его раньше: перезагрузил
+// страницу — счётчик должен появиться снова. Поэтому since алярмы не отсекает.
+test("events: since не отсекает живой алярм, в отличие от назначений", async () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "5", userId: "7", result: "assigned" }, 950);
+  slaAlertInsert(db, { ticketId: "42", userId: "7", title: "", firedTs: 950, deadlineTs: 1130 });
+  const body = await readSseBody(makeAppN(db), `/events?key=${NOTIFY_SECRET}&user=7&since=990`);
+  assert.ok(!body.includes('"ticketId":"5"'), "назначение агент уже видел");
+  assert.ok(body.includes('"ticketId":"42"'), "а отсчёт всё ещё идёт");
+});
+
+test("panel/state: preSlaLastDay считает выстрелы и снятия за сутки", async () => {
+  const db = openDb(":memory:");
+  slaAlertInsert(db, { ticketId: "1", userId: "7", title: "", firedTs: 950, deadlineTs: 1130 });
+  slaAlertInsert(db, { ticketId: "2", userId: "7", title: "", firedTs: 960, deadlineTs: 1140 });
+  slaAlertClear(db, "1", 970);
+  const r = await request(makeApp(db)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(r.body.problems.preSlaLastDay, { fired: 2, cleared: 1 });
 });
 
 // Число живых SSE-подписчиков: «уведомления не приходят» не имело ни одного признака

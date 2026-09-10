@@ -3,6 +3,7 @@ import cors from "cors";
 import {
   getSetting, setSetting, getListSetting, queueList, recentResults, recentErrors,
   getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logError, logErrorThrottled, viaCountsSince,
+  slaAlertsActiveForUser, slaCountsSince,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
 import { SHEET_ID_RE, parseCsv, parseTimesheet, mapToShifts, tabForMonth } from "./sheets.js";
@@ -247,6 +248,15 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
         res.write(`data: ${JSON.stringify({ ticketId: r.ticket_id, userId, title: "", kind: r.kind || "", ts: r.ts, catchup: true })}\n\n`);
       }
     }
+    // Живые pre-SLA алярмы отдаются при КАЖДОМ подключении — независимо от Last-Event-ID
+    // и since. Отсчёт актуален сам по себе: агент перезагрузил страницу, HDE пересоздал
+    // iframe — счётчик обязан появиться снова, даже если человек его уже видел. Дубли с
+    // replay буфера гасит клиент (узел тоста один на тикет). Локальный SELECT, 0 вызовов HDE.
+    for (const a of slaAlertsActiveForUser(db, userId, now())) {
+      res.write(`event: pre_sla\ndata: ${JSON.stringify({
+        ticketId: a.ticket_id, userId, title: a.title || "", deadlineTs: a.deadline_ts, ts: a.fired_ts, catchup: true,
+      })}\n\n`);
+    }
     // catchupFrom уезжает и в replay буфера: у него потолка возраста не было вовсе,
     // и после долгого обрыва он отдавал события старше окна догона — те приходили
     // клиенту как свежие. Теперь обе дороги к агенту ограничены одной границей.
@@ -359,6 +369,10 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
           try { return stats?.snapshot ? (stats.snapshot().hour.webhook || 0) : 0; } catch { return 0; }
         })(),
         assignedLastDay: viaCountsSince(db, now() - 86400),
+        // Pre-SLA за сутки: сколько раз предупредили и сколько из них сняты ответом
+        // сотрудника. Локальный SELECT, 0 вызовов HDE. Отображение в панели появится
+        // после первых живых цифр — сначала надо увидеть порядок величин.
+        preSlaLastDay: slaCountsSince(db, now() - 86400),
       },
       queue,
       journal,
