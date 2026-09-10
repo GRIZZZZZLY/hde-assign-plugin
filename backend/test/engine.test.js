@@ -597,7 +597,7 @@ test("табель: хвост вчерашней ночной — кандид�
   assert.deepEqual(hde.calls.assignTicket, [["42", "1"]]);
 });
 
-test("окно: все по графику и никто не в смене → вебхук молча мимо, HDE не тронут", async () => {
+test("окно: все по графику и никто не в смене → заявка в очередь, HDE не тронут", async () => {
   const db = openDb(":memory:");
   replaceShiftsMonth(db, "1970-01", [
     { userId: "1", date: "1970-01-01", type: "shift", start: "09:00", end: "18:00" },
@@ -608,8 +608,46 @@ test("окно: все по графику и никто не в смене → 
   assert.equal(e.inWindow(), false);
   e.submit("42");
   await e.idle();
-  assert.equal(hde.calls.getTicket, 0);           // ни одного вызова HDE
-  assert.equal(recentResults(db, 10).length, 0);  // и ни одной записи в журнале
+  assert.equal(hde.calls.getTicket, 0);          // ни одного вызова HDE
+  assert.equal(hde.calls.listSupportStaff, 0);
+  // Заявка НЕ теряется: ждёт начала смены в очереди, причина названа словами.
+  assert.equal(queueList(db).length, 1);
+  const r = recentResults(db, 1)[0];
+  assert.equal(r.result, "queued");
+  assert.match(r.reason, /вне окна табеля/);
+});
+
+test("окно: заявка, принятая вне окна, раздаётся с началом смены", async () => {
+  const db = openDb(":memory:");
+  // Смена 09:00–18:00 МСК первого января; «сейчас» у makeEngine = 03:16 МСК (ts 1000).
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "1", date: "1970-01-01", type: "shift", start: "09:00", end: "18:00" },
+  ]);
+  const hde = mockHde({ staff: [{ id: "1", name: "Анна", online: true }] });
+  let t = 1000;
+  const e = makeEngine(db, hde, { now: () => t });
+  e.submit("42");
+  await e.idle();
+  assert.equal(queueList(db).length, 1, "принята в очередь вне окна");
+  t = 10 * 3600 - 3 * 3600;            // 10:00 МСК того же дня — смена идёт
+  assert.equal(e.inWindow(), true);
+  await e.runQueueNow();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "1"]]);
+  assert.equal(queueList(db).length, 0);
+});
+
+test("окно: метки заявки, принятой вне окна, не теряются", async () => {
+  const db = openDb(":memory:");
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "1", date: "1970-01-01", type: "shift", start: "09:00", end: "18:00" },
+  ]);
+  setSetting(db, "trigger_mode", "tg_button"); // иначе непустой kind отбрасывается поводом
+  const e = makeEngine(db, mockHde({ staff: ONLINE }));
+  e.submit("42", { channel: "tg", kind: "call" });
+  await e.idle();
+  const q = queueList(db)[0];
+  assert.equal(q.channel, "tg");
+  assert.equal(q.kind, "call");
 });
 
 test("окно: известный оператор без графика держит окно открытым; online вне смены → в очередь", async () => {
