@@ -691,6 +691,23 @@ test("events: since не отсекает живой алярм, в отличи
   assert.ok(body.includes('"ticketId":"42"'), "а отсчёт всё ещё идёт");
 });
 
+// Главное требование задачи: живой pre-SLA алярм отдаётся независимо от Last-Event-ID,
+// а не только когда сработал догон назначений. Буфер жив (currentId > lastEventId) —
+// DB-догон назначений НЕ выполняется (см. "events: Last-Event-ID не превышает currentId
+// (буфер жив) — DB-догон НЕ делается"), но алярм всё равно должен приехать: без этого
+// теста перенос цикла pre_sla внутрь if(!lastEventId || bufferStale || gapBeyondBuffer)
+// прошёл бы незамеченным.
+test("events: буфер жив (Last-Event-ID есть) — DB-догон назначений не делается, а живой pre-SLA алярм приезжает всё равно", async () => {
+  const db = openDb(":memory:");
+  logResult(db, { ticketId: "42", userId: "7", result: "assigned" }, 900); // в окне, но буфер жив
+  slaAlertInsert(db, { ticketId: "99", userId: "7", title: "", firedTs: 950, deadlineTs: 1130 });
+  const notifier = stubNotifier({ currentId: () => 100 }); // буфер актуален, id клиента (42) не превышает его
+  const body = await readSseBody(makeAppN(db, { notifier }), `/events?key=${NOTIFY_SECRET}&user=7`, 42);
+  assert.ok(!body.includes('"ticketId":"42"'), "буфер жив — DB-догон назначений не должен срабатывать");
+  assert.ok(body.includes("event: pre_sla"), "живой алярм отдаётся вне зависимости от Last-Event-ID");
+  assert.ok(body.includes('"deadlineTs":1130'));
+});
+
 test("panel/state: preSlaLastDay считает выстрелы и снятия за сутки", async () => {
   const db = openDb(":memory:");
   slaAlertInsert(db, { ticketId: "1", userId: "7", title: "", firedTs: 950, deadlineTs: 1130 });
