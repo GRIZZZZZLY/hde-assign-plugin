@@ -52,6 +52,10 @@ export function createEngine({
   // Троттл дренажа очереди по событию: буря вебхуков не должна гонять полный проход
   // очереди на каждую заявку (каждый элемент прохода стоит getTicket).
   queueDrainThrottleSec = 60,
+  // Свежесть «известного оператора» для окна раздачи (30 суток). Кто не получал
+  // назначений дольше — из раздачи выбыл (уволен, переведён), и держать окно
+  // открытым круглосуточно от его имени нельзя: это скрывает пустой табель.
+  operatorFreshSec = 2592000,
   // Одна строка в stdout на решение (journald). Разбор инцидента «раздача встала, а
   // ошибок нет» до этого шёл только по SQLite. По умолчанию — тишина (тесты).
   logLine = () => {},
@@ -100,7 +104,15 @@ export function createEngine({
       const ctx = shiftContext();
       if (!ctx.monthUsers.size) return true;
       for (const id of ctx.monthUsers) if (ctx.onShift(id)) return true;
-      return operatorIds(db).some((id) => !ctx.monthUsers.has(id));
+      // «Известный оператор без графика» держит окно открытым только пока он ЖИВОЙ
+      // участник раздачи: получал назначение за operatorFreshSec и не исключён.
+      // Иначе уволенный сотрудник, навсегда оставшийся в operators, держит окно 24/7
+      // и маскирует главный признак поломки табеля — «в месяце нет ни одной ячейки».
+      // Живой пример: 2026-09 окно держали уволенная Дина (последнее назначение за
+      // полтора месяца до осмотра) и сотрудник из списка «не в раздаче».
+      const excluded = new Set(getListSetting(db, "exclude_users").map((u) => String(u.id)));
+      return operatorIds(db, now() - operatorFreshSec)
+        .some((id) => !ctx.monthUsers.has(id) && !excluded.has(String(id)));
     } catch (e) {
       logError(db, "schedule", e.message, now());
       return true; // сбой табеля не должен останавливать распределение
@@ -118,9 +130,14 @@ export function createEngine({
       for (const o of operatorsList(db)) names[o.user_id] = o.name;
       const counts = assignedCountsSince(db, windowStartTs(now(), fairWindowSec()));
       const calls = callCountsSince(db, windowStartTs(now(), fairWindowSec()));
+      // Те же призраки, что и в inWindow: сотрудник без графика показывается в сводке
+      // только пока он живой участник раздачи. Иначе уволенный годами висит строкой
+      // «нет графика» и приучает не доверять этому признаку.
+      const fresh = new Set(operatorIds(db, now() - operatorFreshSec).map(String));
       const out = [];
       for (const id of new Set([...ctx.monthUsers, ...Object.keys(names)])) {
         if (excluded.has(id)) continue;
+        if (!ctx.monthUsers.has(id) && !fresh.has(id)) continue;
         out.push({
           id,
           name: names[id] || "",

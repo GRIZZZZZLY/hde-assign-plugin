@@ -243,10 +243,12 @@ export function replaceShiftsMonth(db, month, rows) {
   }
 }
 
-// Известные операторы (все, кто когда-либо получал назначение) — приближение пула
-// для проверки «есть сотрудники без графика» в окне распределения.
-export function operatorIds(db) {
-  return db.prepare("SELECT user_id FROM operators").all().map((r) => r.user_id);
+// Известные операторы — приближение пула для проверки «есть сотрудники без графика»
+// в окне распределения. sinceTs > 0 оставляет только тех, кто получал назначение не
+// раньше этой метки: уволенный сотрудник выпадает из «известных» сам, без обращения
+// к справочнику HDE (звать его из этого места нельзя — инвариант «0 вызовов HDE»).
+export function operatorIds(db, sinceTs = 0) {
+  return db.prepare("SELECT user_id FROM operators WHERE last_assigned_ts >= ?").all(sinceTs).map((r) => r.user_id);
 }
 
 // Операторы с именами — для сводки раздачи (имя появляется после первого назначения

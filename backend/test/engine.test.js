@@ -666,6 +666,33 @@ test("окно: известный оператор без графика дер
   assert.equal(recentResults(db, 1)[0].reason, "никого в смене по табелю");
 });
 
+// «Известный оператор без графика» держит окно открытым только пока он живой участник
+// раздачи. Уволенный сотрудник остаётся в operators навсегда (2026-09: Дина 48268,
+// последнее назначение за полтора месяца до осмотра) и держал окно 24/7 — то есть
+// маскировал главный признак поломки табеля «в месяце нет ни одной ячейки».
+test("окно: давно не получавший назначений оператор без графика окно не держит", async () => {
+  const db = openDb(":memory:");
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "1", date: "1970-01-01", type: "shift", start: "09:00", end: "18:00" },
+  ]);
+  touchOperator(db, "48268", "Уволенная", 1);          // назначение было очень давно
+  const e = makeEngine(db, mockHde({ staff: ONLINE }), { operatorFreshSec: 500 });
+  assert.equal(e.inWindow(), false, "призрак окно не держит");
+  touchOperator(db, "47706", "Активный", 900);         // получал назначение недавно
+  assert.equal(e.inWindow(), true, "активный оператор без графика окно держит");
+});
+
+test("окно: исключённый из раздачи оператор окно не держит", async () => {
+  const db = openDb(":memory:");
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "1", date: "1970-01-01", type: "shift", start: "09:00", end: "18:00" },
+  ]);
+  touchOperator(db, "98", "Исключённый", 999);
+  setSetting(db, "exclude_users", JSON.stringify([{ id: "98", name: "Исключённый" }]));
+  const e = makeEngine(db, mockHde({ staff: ONLINE }));
+  assert.equal(e.inWindow(), false);
+});
+
 test("окно: пустой табель месяца → 24/7 (поведение как раньше)", async () => {
   const db = openDb(":memory:");
   const e = makeEngine(db, mockHde({ staff: ONLINE }));
@@ -774,6 +801,17 @@ test("distributionSummary: состав, счётчик за день, сост�
     { id: "2", name: "", assignedToday: 0, callsToday: 0, shift: "off_shift" },
     { id: "3", name: "Мягкий", assignedToday: 0, callsToday: 0, shift: "no_schedule" },
   ]);
+});
+
+test("distributionSummary: уволенный из operators в сводку не попадает", async () => {
+  const db = openDb(":memory:");
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "1", date: "1970-01-01", type: "shift", start: "03:00", end: "12:00" },
+  ]);
+  touchOperator(db, "1", "Анна", 900);
+  touchOperator(db, "48268", "Уволенная", 1); // назначений давно не было
+  const e = makeEngine(db, mockHde({ staff: [] }), { operatorFreshSec: 500 });
+  assert.deepEqual(e.distributionSummary().map((r) => r.id), ["1"]);
 });
 
 test("distributionSummary отдаёт число звонков за окно", async () => {
