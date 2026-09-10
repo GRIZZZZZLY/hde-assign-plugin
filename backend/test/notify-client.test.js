@@ -211,6 +211,17 @@ function slaEvent(clock, { ticketId = "777", inSec = 180, title = "Тема", ca
   return payload;
 }
 
+// Смерть realm'а iframe: в браузере вместе с ним умирают не только таймеры, но и
+// слушатели, навешанные прошлым экземпляром плагина, — их замыкания принадлежали
+// мёртвому контексту. Harness этого не моделирует (функции продолжают жить в его
+// памяти), поэтому гасим их руками. Без этого тест «уборщик вернул обработчики»
+// зеленел бы на чужих, ещё живых слушателях и не поймал бы ничего.
+function killListeners(node) {
+  if (!node) return;
+  node.handlers = {};
+  (node.children || []).forEach(killListeners);
+}
+
 function chip(tab, ticketId) { return tab.doc.getElementById("asgn-sla-" + ticketId + "-chip"); }
 function closeToast(tab, ticketId) {
   const t = tab.doc.getElementById("asgn-sla-" + ticketId);
@@ -660,6 +671,30 @@ test("pre-SLA: узел не вытесняется потолком обычн�
   assert.ok(a.doc.getElementById("asgn-sla-507"), "цена вытеснения — пропущенное сгорание");
 });
 
+// Обратная сторона того же потолка: пока жертва искалась как «первый узел без отсчёта»,
+// при четырёх живых отсчётах единственным таким узлом оказывался только что добавленный
+// тост назначения — он и удалялся. Агент слышал звук, тоста не видел, а отметка «уже
+// показывали» была проставлена: уведомление терялось молча.
+test("потолок тостов: новое назначение не съедает само себя при четырёх живых отсчётах", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  for (let i = 0; i < 4; i++) {
+    a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "80" + i, inSec: 180 }));
+    b.clock.advance(100);
+  }
+  b.clock.advance(600);
+  assert.equal(a.toasts().length, 4, "колонка забита отсчётами");
+
+  a.es().onmessage(event({ ticketId: "900", ts: 4000 }));
+  b.clock.advance(600);
+  const heads = a.toasts().map((t) => t.children[0].textContent);
+  assert.ok(heads.some((h) => /#900/.test(h)), "тост назначения на экране, а не удалён при рождении");
+  assert.equal(a.toasts().length, 4, "потолок соблюдён");
+  assert.equal(a.doc.getElementById("asgn-sla-800"), null, "место уступил старейший отсчёт");
+  assert.ok(a.doc.getElementById("asgn-sla-803"), "свежие отсчёты на месте");
+});
+
 test("чип: крестик сворачивает тост, отсчёт продолжается", () => {
   const b = makeBrowser();
   const a = b.open();
@@ -759,6 +794,82 @@ test("свёрнутость — состояние вкладки: во вто�
   b.clock.advance(300);
   assert.ok(chip(a, "606"), "в первой свёрнут");
   assert.ok(c.doc.getElementById("asgn-sla-606"), "во второй по-прежнему развёрнут");
+});
+
+// HDE пересоздаёт iframe плагина на каждой навигации SPA (живьём — тысячи раз за смену).
+// Узел отсчёта в top.document это переживает, а слушатели прошлого экземпляра — нет.
+// Для обычного тоста цена была 11 секунд его жизни; для отсчёта — все три-четыре минуты:
+// крестик не сворачивал, чип не разворачивался ни мышью, ни с клавиатуры.
+test("уборщик возвращает обработчики тосту отсчёта: крестик снова сворачивает в чип", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "610", inSec: 180, title: "Кассовый разрыв" }));
+  b.clock.advance(600);
+  const subBefore = a.toastSub();
+  a.destroy();
+  killListeners(a.doc.getElementById("asgn-sla-610")); // realm умер вместе со слушателями
+  const next = b.recreate(a);
+  b.clock.advance(1400);
+
+  closeToast(next, "610");
+  b.clock.advance(300);
+  assert.equal(next.doc.getElementById("asgn-sla-610"), null, "крестик ожил — тост свернулся");
+  assert.ok(chip(next, "610"), "и стал чипом");
+  chip(next, "610").fire("click");
+  b.clock.advance(600);
+  assert.equal(next.toastSub(), subBefore, "тема и время события пережили и смерть iframe, и сворачивание");
+});
+
+test("уборщик возвращает обработчики чипу: клик и Enter снова разворачивают", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "611", inSec: 180 }));
+  b.clock.advance(600);
+  closeToast(a, "611");
+  b.clock.advance(300);
+  a.destroy();
+  killListeners(chip(a, "611"));
+  const next = b.recreate(a);
+  b.clock.advance(1400);
+  chip(next, "611").fire("click");
+  b.clock.advance(600);
+  assert.ok(next.doc.getElementById("asgn-sla-611"), "клик по осиротевшему чипу разворачивает тост");
+
+  const c = b.open();
+  b.clock.advance(400);
+  c.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "612", inSec: 180 }));
+  b.clock.advance(600);
+  closeToast(c, "612");
+  b.clock.advance(300);
+  c.destroy();
+  killListeners(chip(c, "612"));
+  const next2 = b.recreate(c);
+  b.clock.advance(1400);
+  chip(next2, "612").fire("keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
+  b.clock.advance(600);
+  assert.ok(next2.doc.getElementById("asgn-sla-612"), "и с клавиатуры тоже");
+});
+
+// Вторая строка тоста несёт ВРЕМЯ СОБЫТИЯ — инвариант проекта: страховка, чтобы старое
+// уведомление нельзя было принять за новое. Разворот чипа собирал её заново из
+// Date.now() и терял тему: тикет выглядел свежим, а тема — единственное, по чему его
+// узнают, — пропадала.
+test("чип: разворот возвращает тему и ВРЕМЯ СОБЫТИЯ, а не текущее время", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "608", inSec: 180, title: "Не приходит письмо" }));
+  b.clock.advance(600);
+  const subBefore = a.toastSub();
+  assert.match(subBefore, /Не приходит письмо/, "тема в тосте была");
+  closeToast(a, "608");
+  b.clock.advance(300);
+  b.clock.advance(120000); // две минуты спустя «сейчас» — уже другая минута
+  chip(a, "608").fire("click");
+  b.clock.advance(600);
+  assert.equal(a.toastSub(), subBefore, "та же строка: время события и тема");
 });
 
 // Ревью Task 8: div с role="button" не получает активацию по Enter/пробелу от браузера

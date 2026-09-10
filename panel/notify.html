@@ -354,6 +354,13 @@
   // правилам: он не гаснет по таймеру показа, а меняется каждую секунду и снимается либо
   // ответом сотрудника (событие pre_sla_clear), либо через минуту после нуля.
   var SLA_DEADLINE_ATTR = "data-asgn-sla-deadline"; // дедлайн SLA, мс — на УЗЛЕ, переживает смерть iframe
+  // Тема и время СОБЫТИЯ — тоже на узле, и по той же причине: чип обязан пережить
+  // пересоздание iframe, а память экземпляра плагина этого не умеет. Без них разворот
+  // чипа собирал вторую строку из Date.now() и терял тему — то есть ломал инвариант
+  // «вторая строка несёт время события» (страховка от того, чтобы принять старое
+  // уведомление за новое). В DOM значения попадают только через textContent.
+  var SLA_TITLE_ATTR = "data-asgn-sla-title";
+  var SLA_TS_ATTR = "data-asgn-sla-ts";              // секунды, как в событии
   var SLA_NODE_PREFIX = "asgn-sla-";                 // id тоста; чип — с суффиксом -chip (см. ниже)
   var SLA_LINGER_MS = 60000;                         // сколько «истёк» висит после нуля
   var SLA_RED_MS = 60000;                            // с этого остатка тост красный
@@ -400,6 +407,68 @@
   function dropSla(ticketId) {
     var n = slaNode(ticketId);
     if (n) dismissToast(n);
+  }
+
+  // ——— Обработчики узлов отсчёта вынесены в отдельные функции, и это не косметика.
+  // Вешать их приходится ДВАЖДЫ: при создании узла и заново — когда узел достался
+  // следующему экземпляру плагина. HDE пересоздаёт iframe при каждой навигации SPA,
+  // узел в top.document это переживает, а слушатели прошлого экземпляра — нет: их
+  // замыкания умерли вместе с realm'ом, ровно как таймеры. Для обычного тоста цена
+  // была 11 секунд его жизни (пауза по курсору), для отсчёта — все его три-четыре
+  // минуты: крестик не сворачивал, чип не разворачивался ни мышью, ни с клавиатуры.
+  // Обе функции читают данные С УЗЛА, поэтому чужой узел им ничем не хуже своего.
+
+  // Крестик отсчёта не снимает счётчик, а сворачивает его в чип: снять могут только
+  // ответ сотрудника и истечение (решение 2026-09-10).
+  function collapseSlaToast(t, ticketId) {
+    var dl = parseInt(t.getAttribute(SLA_DEADLINE_ATTR), 10) || 0;
+    var title = t.getAttribute(SLA_TITLE_ATTR) || "";
+    var ts = t.getAttribute(SLA_TS_ATTR) || "";
+    dismissToast(t);
+    renderSlaChip(ticketId, dl, title, ts);
+  }
+
+  function expandSlaChip(chip, ticketId) {
+    var dl = parseInt(chip.getAttribute(SLA_DEADLINE_ATTR), 10) || 0;
+    // Тема и время события — с узла, а не из замыкания: чип мог быть создан прошлым
+    // экземпляром плагина, и никакого замыкания с этими данными у нас нет.
+    var title = chip.getAttribute(SLA_TITLE_ATTR) || "";
+    var ts = parseInt(chip.getAttribute(SLA_TS_ATTR), 10) || 0;
+    removeToast(chip);
+    // Тот же рендер, что у живого события: звук не повторяем (claim по
+    // ticketId+deadlineTs уже взят), поэтому renderSlaToast вызывается напрямую.
+    renderSlaToast({ ticketId: ticketId, deadlineTs: Math.floor(dl / 1000), ts: ts, title: title });
+  }
+
+  // hideFn — способ убрать тост у ТОГО, кто его создал (гасит и свой таймер показа).
+  // У чужого узла его нет и быть не может: достаточно dismissToast.
+  function bindSlaToast(t, ticketId, hideFn) {
+    var close = null;
+    for (var i = 0; i < t.children.length; i++) {
+      // tagName в браузере "BUTTON", в тестовом DOM — как создали; сравниваем в нижнем.
+      if (String(t.children[i].tagName || "").toLowerCase() === "button") { close = t.children[i]; break; }
+    }
+    if (close) {
+      close.addEventListener("click", function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation(); // клик по крестику не открывает тикет
+        if (hideFn) hideFn();                               // dismissToast внутри collapse после этого — no-op по GONE_ATTR
+        collapseSlaToast(t, ticketId);
+      });
+    }
+    t.addEventListener("click", function () { openTicket(ticketId, ticketUrl); });
+  }
+
+  function bindSlaChip(chip, ticketId) {
+    chip.addEventListener("click", function () { expandSlaChip(chip, ticketId); });
+    // div с role="button" не получает активацию по Enter/пробелу от браузера бесплатно
+    // (в отличие от настоящего <button>, каким сделан крестик тоста) — без этого
+    // обработчика чип объявлен кнопкой для скринридера, а с клавиатуры не открывается.
+    chip.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" || ev.key === " " || ev.key === "Spacebar") {
+        ev.preventDefault(); // пробел иначе прокрутил бы страницу
+        expandSlaChip(chip, ticketId);
+      }
+    });
   }
 
   // Снятие тоста: анимация ухода и удаление узла. Отдельной функцией, потому что
@@ -456,6 +525,12 @@
       if (Date.now() - dl >= SLA_LINGER_MS) { dismissToast(t); return; }
       var tid = t.id.replace(SLA_NODE_PREFIX, "").replace("-chip", "");
       var isChip = t.id.indexOf("-chip") > 0;
+      // Обработчики — не менее важная часть оживления, чем тик. Слушатели прошлого
+      // экземпляра умерли вместе с его iframe, и без этого у тоста мертвы крестик и
+      // клик, а у чипа — клик и Enter: свернуть или развернуть отсчёт нельзя было бы
+      // почти всю его жизнь (iframe пересоздаётся на каждой навигации по HDE).
+      if (isChip) bindSlaChip(t, tid);
+      else bindSlaToast(t, tid, null); // hide() чужого узла нам недоступен — хватит dismissToast
       startSlaTick(t, tid, dl, function (tx) {
         if (isChip) { t.textContent = tx.head; t.style.borderColor = tx.accent; t.style.color = tx.accent; }
         else { t.children[0].textContent = tx.head; t.style.borderLeftColor = tx.accent; }
@@ -537,25 +612,7 @@
       "position:absolute;top:4px;right:6px;width:22px;height:22px;padding:0;cursor:pointer;" +
       "border:0;border-radius:6px;background:transparent;color:#9aa5ab;line-height:20px;" +
       "font:400 17px/20px system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;";
-    close.addEventListener("click", function (ev) {
-      ev.stopPropagation(); // клик по крестику не должен открывать тикет
-      // У отсчёта SLA крестик не снимает счётчик, а сворачивает его в чип: снять отсчёт
-      // могут только ответ сотрудника и истечение (решение 2026-09-10).
-      var slaRaw = t.getAttribute(SLA_DEADLINE_ATTR);
-      if (slaRaw) {
-        var dl = parseInt(slaRaw, 10) || 0;
-        var tid = t.id.replace(SLA_NODE_PREFIX, "");
-        hide();
-        renderSlaChip(tid, dl, opts.ticketUrlTpl);
-        return;
-      }
-      hide();
-    });
     t.appendChild(close);
-
-    t.addEventListener("click", function () {
-      if (opts.onClick) opts.onClick();
-    });
 
     // ——— Таймер с паузой. Наведение и фокус останавливают отсчёт, уход — продолжает
     // с ОСТАТКА (перезапуск полного времени растягивал бы тост произвольно долго
@@ -586,23 +643,51 @@
     t.addEventListener("focusin", pauseTimer);
     t.addEventListener("focusout", startTimer);
 
+    // Крестик и клик по телу. У отсчёта они особые (свернуть в чип / открыть тикет) и
+    // навешиваются той же функцией, которой пользуется уборщик чужих узлов — иначе
+    // «своя» и «восстановленная» версии обработчиков разъехались бы при первой правке.
+    if (opts.slaDeadline) {
+      bindSlaToast(t, String(opts.slaTicketId || ""), hide);
+    } else {
+      close.addEventListener("click", function (ev) {
+        ev.stopPropagation(); // клик по крестику не должен открывать тикет
+        hide();
+      });
+      t.addEventListener("click", function () {
+        if (opts.onClick) opts.onClick();
+      });
+    }
+
     // id и дедлайн отсчёта ставятся ДО вставки в DOM: потолок TOAST_MAX ниже смотрит
     // на SLA_DEADLINE_ATTR, чтобы не вытеснить отсчёт, и узел без атрибута был бы
     // вытеснен собственным появлением при буре назначений.
     if (opts.nodeId) t.id = opts.nodeId;
     if (opts.accent) t.style.borderLeftColor = opts.accent;
     if (opts.slaDeadline) t.setAttribute(SLA_DEADLINE_ATTR, String(opts.slaDeadline));
+    // Тема и время события переезжают на узел: их надо вернуть при развороте чипа,
+    // а пережить смерть iframe умеет только то, что лежит в самом DOM.
+    if (opts.slaTitle) t.setAttribute(SLA_TITLE_ATTR, String(opts.slaTitle));
+    if (opts.slaTs) t.setAttribute(SLA_TS_ATTR, String(opts.slaTs));
 
     box.appendChild(t);
     // Потолок числа тостов: при буре назначений колонка иначе уезжает за край экрана,
-    // и самый свежий тикет оказывается невидимым. SLA-узлы вытесняются в последнюю
-    // очередь: цена их потери — пропущенное сгорание, а не пропущенное назначение.
+    // и самый свежий тикет оказывается невидимым. Два правила жертвы:
+    // 1) только что добавленный узел жертвой быть не может. Пока правило было одно
+    //    («первый без отсчёта»), при четырёх живых отсчётах единственным подходящим
+    //    оказывался сам новорождённый тост назначения: агент слышал звук, тоста не
+    //    видел, а отметка «уже показывали» уже стояла — уведомление терялось молча.
+    // 2) отсчёты вытесняются в последнюю очередь, но всё же вытесняются: цена их
+    //    потери — пропущенное сгорание, цена альтернативы — тишина вместо назначения.
     while (box.children.length > TOAST_MAX) {
-      var victim = null;
+      var victim = null, oldestSla = null;
       for (var vi = 0; vi < box.children.length; vi++) {
-        if (!box.children[vi].getAttribute(SLA_DEADLINE_ATTR)) { victim = box.children[vi]; break; }
+        var cand = box.children[vi];
+        if (cand === t) continue;
+        if (!cand.getAttribute(SLA_DEADLINE_ATTR)) { victim = cand; break; } // старейший не-отсчёт
+        if (!oldestSla) oldestSla = cand;                                    // порядок детей = порядок появления
       }
-      if (!victim) break; // остались одни отсчёты — пусть висят
+      if (!victim) victim = oldestSla;
+      if (!victim) break; // в колонке нет никого, кроме нового узла
       box.removeChild(victim);
     }
 
@@ -623,6 +708,15 @@
   function removeToast(t) {
     if (t.parentNode) t.parentNode.removeChild(t);
   }
+
+  // Шаблон ссылки на тикет — на уровне модуля, а не только в замыкании main().
+  // Причина: обработчики, которые уборщик вешает на ЧУЖОЙ узел (bindSlaToast /
+  // bindSlaChip), читают его лениво, в момент клика. sweepStaleToasts бежит ДО
+  // разбора переменных плагина — тосты надо снять даже у неверно настроенного
+  // экземпляра, — а к моменту клика main() уже подставил сюда значение из HDE.vars.
+  // /ru/tickets/{id} отдаёт 404 в HDE — рабочий путь идёт через список с фильтром.
+  var DEFAULT_TICKET_URL = "/ru/ticket/list/filter/id/1/ticket/{id}";
+  var ticketUrl = DEFAULT_TICKET_URL;
 
   function openTicket(ticketId, ticketUrlTpl) {
     try {
@@ -648,8 +742,9 @@
 
   // Тост отсчёта. Не гаснет по таймеру показа (у него свой цикл), крестик его не
   // снимает, а сворачивает в чип (см. renderSlaChip). Один узел на тикет: повтор
-  // события только двигает дедлайн.
-  function renderSlaToast(data, ticketUrlTpl) {
+  // события только двигает дедлайн. Шаблон ссылки не передаётся параметром: клик
+  // вешает bindSlaToast, а тот берёт модульный ticketUrl (лениво, в момент клика).
+  function renderSlaToast(data) {
     var deadlineMs = Number(data.deadlineTs) * 1000;
     var exist = slaNode(data.ticketId);
     if (exist) { exist.setAttribute(SLA_DEADLINE_ATTR, String(deadlineMs)); return false; }
@@ -664,8 +759,9 @@
       accent: texts.accent,
       expireAt: String(deadlineMs + SLA_LINGER_MS),    // уборщик чужого экземпляра снимет вовремя
       slaDeadline: deadlineMs,
-      ticketUrlTpl: ticketUrlTpl,                      // нужен крестику: он сворачивает в чип
-      onClick: function () { openTicket(data.ticketId, ticketUrlTpl); },
+      slaTitle: data.title || "",                      // чтобы разворот чипа вернул ту же вторую строку
+      slaTs: data.ts || 0,
+      slaTicketId: String(data.ticketId),              // крестик и клик вешает bindSlaToast
     });
     var node = slaNode(data.ticketId);
     if (!node) return false;
@@ -678,13 +774,18 @@
 
   // Свёрнутый отсчёт. Крестик тоста не снимает счётчик — он его сворачивает: снять
   // отсчёт могут только ответ сотрудника и истечение. Клик разворачивает обратно.
-  function renderSlaChip(ticketId, deadlineMs, ticketUrlTpl) {
+  function renderSlaChip(ticketId, deadlineMs, title, ts) {
     var doc = window.top.document;
     if (doc.getElementById(SLA_NODE_PREFIX + ticketId + "-chip")) return;
     var texts = slaTexts(ticketId, deadlineMs, true);
     var chip = doc.createElement("div");
     chip.id = SLA_NODE_PREFIX + ticketId + "-chip";
     chip.setAttribute(SLA_DEADLINE_ATTR, String(deadlineMs));
+    // Тема и время события едут на чип: свёрнутый он их не показывает, но при развороте
+    // обязан вернуть исходную вторую строку. Хранение именно на узле — потому что чип
+    // переживает пересоздание iframe, а переменные прошлого экземпляра плагина нет.
+    if (title) chip.setAttribute(SLA_TITLE_ATTR, String(title));
+    if (ts) chip.setAttribute(SLA_TS_ATTR, String(ts));
     chip.setAttribute(EXPIRE_ATTR, String(deadlineMs + SLA_LINGER_MS));
     chip.setAttribute("role", "button");
     chip.setAttribute("tabindex", "0");
@@ -695,24 +796,9 @@
       "box-shadow:0 4px 16px rgba(16,32,39,.12);" +
       "font:650 12px/1.2 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;";
     chip.textContent = texts.head;
-    // Разворот — тот же рендер, что у живого события: звук не повторяем (claim по
-    // ticketId+deadlineTs уже взят), поэтому renderSlaToast вызывается напрямую. Общее
-    // действие клика и клавиатуры — одна функция, чтобы не дублировать тело.
-    function expand() {
-      var dl = parseInt(chip.getAttribute(SLA_DEADLINE_ATTR), 10) || deadlineMs;
-      removeToast(chip);
-      renderSlaToast({ ticketId: ticketId, deadlineTs: Math.floor(dl / 1000), ts: Math.floor(Date.now() / 1000), title: "" }, ticketUrlTpl);
-    }
-    chip.addEventListener("click", expand);
-    // div с role="button" не получает активацию по Enter/пробелу от браузера бесплатно
-    // (в отличие от настоящего <button>, каким сделан крестик тоста) — без этого
-    // обработчика чип объявлен кнопкой для скринридера, а с клавиатуры не открывается.
-    chip.addEventListener("keydown", function (ev) {
-      if (ev.key === "Enter" || ev.key === " " || ev.key === "Spacebar") {
-        ev.preventDefault(); // пробел иначе прокрутил бы страницу
-        expand();
-      }
-    });
+    // Клик и клавиатура — той же функцией, что у уборщика чужих узлов (bindSlaChip):
+    // чип переживает пересоздание iframe, и обработчики ему приходится возвращать.
+    bindSlaChip(chip, ticketId);
     getChipsBox().appendChild(chip);
     startSlaTick(chip, ticketId, deadlineMs, function (tx) {
       chip.textContent = tx.head;
@@ -852,8 +938,10 @@
     var vars = HDE.vars || {};
     var API = vars.API_BASE;
     var SECRET = vars.NOTIFY_SECRET;
-    // /ru/tickets/{id} отдаёт 404 в HDE — рабочий путь идёт через список с фильтром (как plugin.html).
-    var TICKET_URL = vars.TICKET_URL || "/ru/ticket/list/filter/id/1/ticket/{id}";
+    // Значение уезжает и в модульный ticketUrl: по нему открывают тикет обработчики,
+    // навешанные уборщиком на узлы, доставшиеся от прошлого экземпляра плагина.
+    var TICKET_URL = vars.TICKET_URL || DEFAULT_TICKET_URL;
+    ticketUrl = TICKET_URL;
 
     if (!API) { initError("не задана клиентская переменная плагина API_BASE"); return; }
     if (!SECRET) { initError("не задана клиентская переменная плагина NOTIFY_SECRET"); return; }
@@ -889,7 +977,7 @@
       var data;
       try { data = JSON.parse(ev.data); } catch (e) { return; }
       if (!data || !data.ticketId || !data.deadlineTs) return;
-      var created = renderSlaToast(data, TICKET_URL);
+      var created = renderSlaToast(data);
       if (created) {
         var soundKey = data.ticketId + ":" + data.deadlineTs;
         playSlaSoundOnce(soundKey);
