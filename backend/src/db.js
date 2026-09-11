@@ -98,6 +98,24 @@ export function openDb(path) {
     CREATE INDEX IF NOT EXISTS idx_sla_user_deadline ON sla_alerts(user_id, deadline_ts) WHERE cleared_ts IS NULL;
     -- Ретенция и счётчики за сутки идут по fired_ts.
     CREATE INDEX IF NOT EXISTS idx_sla_fired ON sla_alerts(fired_ts);
+    -- Ожидающие отсчёты pre-SLA: клиент ответил, срок ответа ещё не подошёл. Нужна
+    -- потому, что правила «Минут от последнего …» в HDE проверяются пачками раз в
+    -- 10–15 минут (замер 2026-09-11: срабатывания в 11:26, 11:40, 11:50, задержка сверх
+    -- порога до 9,5 мин, у одной заявки предупреждение опоздало на 82 сек ПОСЛЕ сгорания).
+    -- Событийное правило «клиент ответил» доставляет сигнал за секунду, а ждать нужный
+    -- момент плагин умеет сам. PK по ticket_id: новый ответ клиента заменяет ожидание —
+    -- отсчёт должен идти от ПОСЛЕДНЕГО сообщения, а не от первого.
+    CREATE TABLE IF NOT EXISTS sla_pending (
+      ticket_id   TEXT PRIMARY KEY,
+      user_id     TEXT    NOT NULL,
+      title       TEXT    NOT NULL DEFAULT '',
+      department  TEXT    NOT NULL DEFAULT '',
+      event_ts    INTEGER NOT NULL,
+      deadline_ts INTEGER NOT NULL,
+      fire_at     INTEGER NOT NULL
+    );
+    -- Восстановление после рестарта идёт по fire_at (ближайшие первыми).
+    CREATE INDEX IF NOT EXISTS idx_sla_pending_fire ON sla_pending(fire_at);
   `);
   migrateLabels(db);
   // Частичный индекс под кулдаун звонков: создаётся ПОСЛЕ миграции, иначе колонки
@@ -268,6 +286,33 @@ export function slaAlertInsert(db, { ticketId, userId, title = "", firedTs, dead
 // Гасит все непогашенные алярмы тикета и отдаёт, кого уведомить о снятии. Пустой массив —
 // штатный и самый частый случай: стоп-вебхук приходит на каждый ответ сотрудника, а
 // алярм по этому тикету обычно не выстреливал.
+// Ожидание отсчёта: клиент ответил, предупреждение надо показать в fire_at.
+// UPSERT, а не INSERT: клиент мог написать ещё раз, и тогда прежний отсчёт неверен.
+export function slaPendingUpsert(db, { ticketId, userId, title = "", department = "", eventTs, deadlineTs, fireAt }) {
+  db.prepare(`INSERT INTO sla_pending(ticket_id, user_id, title, department, event_ts, deadline_ts, fire_at)
+    VALUES(?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(ticket_id) DO UPDATE SET
+      user_id = excluded.user_id, title = excluded.title, department = excluded.department,
+      event_ts = excluded.event_ts, deadline_ts = excluded.deadline_ts, fire_at = excluded.fire_at`)
+    .run(String(ticketId), String(userId), title, department, eventTs, deadlineTs, fireAt);
+}
+
+export function slaPendingGet(db, ticketId) {
+  const r = db.prepare("SELECT * FROM sla_pending WHERE ticket_id = ?").get(String(ticketId));
+  return r ? { ...r } : undefined;
+}
+
+// Снятие ожидания. Возвращает число удалённых: вызывающий по нему решает, был ли отсчёт.
+export function slaPendingDelete(db, ticketId) {
+  return db.prepare("DELETE FROM sla_pending WHERE ticket_id = ?").run(String(ticketId)).changes;
+}
+
+// Все ожидания для восстановления таймеров после рестарта (persist-first: таймер живёт
+// в памяти процесса, а факт ожидания — в базе, иначе рестарт терял бы отсчёты).
+export function slaPendingList(db) {
+  return db.prepare("SELECT * FROM sla_pending ORDER BY fire_at").all().map((r) => ({ ...r }));
+}
+
 export function slaAlertClear(db, ticketId, ts) {
   const rows = db.prepare(
     "SELECT DISTINCT user_id FROM sla_alerts WHERE ticket_id = ? AND cleared_ts IS NULL"
@@ -409,5 +454,8 @@ export function pruneOld(db, olderThanTs, shiftsBeforeDate) {
   // deadline_ts — второй у просроченного всегда в прошлом, и разницы нет, но fired_ts
   // покрыт индексом и совпадает по смыслу с ts остальных таблиц.
   const slaAlerts = db.prepare("DELETE FROM sla_alerts WHERE fired_ts < ?").run(olderThanTs).changes;
-  return { assignments, errors, shifts, slaAlerts };
+  // Брошенные ожидания: заявку удалили или закрыли, а стоп-сигнал не пришёл. Чистим по
+  // event_ts той же ретенцией — таймер у них давно отработал, строка только занимает место.
+  const slaPending = db.prepare("DELETE FROM sla_pending WHERE event_ts < ?").run(olderThanTs).changes;
+  return { assignments, errors, shifts, slaAlerts, slaPending };
 }

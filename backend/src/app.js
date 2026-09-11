@@ -184,7 +184,7 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
     if (!/^\d{1,20}$/.test(ticketId)) return res.status(400).json({ error: "invalid ticket_id" }); // id тикета HDE — число; шальные строки не пускаем в БД/URL
 
     if (event) {
-      if (event !== "pre_sla" && event !== "staff_reply") {
+      if (event !== "pre_sla" && event !== "staff_reply" && event !== "client_reply") {
         logErrorThrottled(db, "webhook", `неизвестный event в вебхуке: ${event.slice(0, 40)}`, now());
         return res.status(400).json({ error: "unknown event" });
       }
@@ -196,10 +196,14 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
         return res.json({ now: now(), ok: true });
       }
       // Асинхронно: 200 уходит сразу, HDE не ждёт нашего похода за владельцем. Ошибки
-      // ловит сам модуль (onPreSla никогда не отклоняется), catch — страховка на случай
-      // синхронного throw до входа в промис.
+      // ловит сам модуль (onPreSla / onClientReply никогда не отклоняются), catch —
+      // страховка на случай синхронного throw до входа в промис.
+      // client_reply — главный путь: событийное правило доставляет момент ответа клиента
+      // за секунду, а нужную секунду показа плагин выжидает сам. pre_sla остаётся
+      // страховкой на случай, если это событие не долетело.
+      const handler = event === "client_reply" ? sla.onClientReply : sla.onPreSla;
       try {
-        Promise.resolve(sla.onPreSla(ticketId, b)).catch((e) => logError(db, "sla", `#${ticketId}: ${e.message}`, now()));
+        Promise.resolve(handler(ticketId, b)).catch((e) => logError(db, "sla", `#${ticketId}: ${e.message}`, now()));
       } catch (e) {
         logError(db, "sla", `#${ticketId}: ${e.message}`, now());
       }

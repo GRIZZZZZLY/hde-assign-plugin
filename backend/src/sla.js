@@ -1,10 +1,27 @@
-import { slaAlertActive, slaAlertInsert, slaAlertClear, logError, logErrorThrottled } from "./db.js";
+import {
+  slaAlertActive, slaAlertInsert, slaAlertClear, logError, logErrorThrottled,
+  slaPendingUpsert, slaPendingGet, slaPendingDelete, slaPendingList,
+} from "./db.js";
 
 // Pre-SLA: предупреждение исполнителю за warnSec до сгорания SLA на ответ.
 //
-// Таймер здесь НЕ живёт. Его отдаёт правило диспетчера HDE («Минут от последнего ответа»
-// = SLA − warnSec, при условии «Автор последнего ответа = Клиент»), которое шлёт вебхук
-// с event: "pre_sla". Сверку «сотрудник уже ответил» тоже делает HDE — условием правила в
+// Два пути доставки, и главный — событийный.
+//
+// 1. event: "client_reply" — правило диспетчера на событие «Новый ответ в заявке».
+//    Событийные правила HDE срабатывают за секунду, поэтому момент ответа клиента
+//    известен точно. Плагин сам ждёт нужной секунды: один setTimeout на заявку,
+//    снимаемый ответом сотрудника. Это НЕ фоновый опрос и не периодика — таймер
+//    заводится строго в ответ на событие, как backoff очереди в engine.js, и не
+//    делает ни одного вызова HDE.
+// 2. event: "pre_sla" — прежнее правило «Минут от последнего ответа», теперь
+//    страховка. Правила по времени HDE проверяет пачками раз в 10–15 минут (замер
+//    2026-09-11: срабатывания в 11:26, 11:40, 11:50; задержка сверх порога до 9,5 мин,
+//    а по заявке 202739 предупреждение опоздало на 82 секунды ПОСЛЕ сгорания SLA).
+//    Для десятиминутного SLA такая гранулярность не годится, но как второй шанс,
+//    если событие клиента не долетело, правило полезно.
+//
+// Ожидания лежат в SQLite (sla_pending), поэтому рестарт их не теряет: recover()
+// переставляет таймеры, а просроченные публикует сразу. Сверку «сотрудник уже ответил» тоже делает HDE — условием правила в
 // момент срабатывания, плюс стоп-вебхуком event: "staff_reply" на любой ответ сотрудника.
 // Поэтому в модуле нет ни таймеров, ни опроса: цена алярма — ноль вызовов HDE, если
 // правило подставило owner_id, и ровно один getTicket, если не подставило.
@@ -70,6 +87,11 @@ export function createSlaAlerts({
   // Окно «живого» алярма по тикету = длина SLA на ответ. Внутри него повторный вебхук по
   // тому же тикету считается тем же срабатыванием и ничего не публикует.
   dedupSec = 600,
+  // Потолок одновременных ожиданий: буря ответов клиентов не должна превращаться в
+  // тысячи живых таймеров. Сверх лимита отсчёт не ставится — заявку подхватит
+  // страховочное правило «Минут от последнего ответа», пусть и с задержкой.
+  maxPending = 500,
+  setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout,
   logLine = () => {},
 }) {
   function say(msg) {
@@ -102,6 +124,111 @@ export function createSlaAlerts({
   // HDE, а литерал {owner_id} означает, что подстановки нет вовсе: оба случая — не владелец.
   function ownerFromRaw(raw) {
     return raw !== null && OWNER_RE.test(raw) && raw !== "0" ? raw : null;
+  }
+
+  // Живые таймеры ожиданий: ticketId → handle. В памяти, потому что таймер по своей
+  // природе привязан к процессу; факт ожидания при этом лежит в базе (persist-first).
+  const timers = new Map();
+
+  function cancelTimer(ticketId) {
+    const id = String(ticketId);
+    const h = timers.get(id);
+    if (h === undefined) return false;
+    timers.delete(id);
+    try { clearTimeoutImpl(h); } catch { /* снятие таймера не важнее алярма */ }
+    return true;
+  }
+
+  // Публикация предупреждения: одна точка для всех путей (событие, страховка, recover).
+  // Persist-first — строка в журнале появляется до доставки, и догон отдаст её агенту,
+  // даже если сокет в этот момент был мёртв.
+  function publish({ ticketId, userId, title, deadlineTs, ts, src }) {
+    slaAlertInsert(db, { ticketId, userId, title, firedTs: ts, deadlineTs });
+    say(`pre_sla #${ticketId} → ${userId} дедлайн=${new Date(deadlineTs * 1000).toISOString()} src=${src}`);
+    try {
+      notifier.publish({ type: "pre_sla", ticketId: String(ticketId), userId, title, deadlineTs, ts });
+    } catch (e) {
+      logError(db, "sla", `#${ticketId}: доставка pre_sla: ${e.message}`, ts);
+    }
+  }
+
+  // Ставим (или переносим) отсчёт. Момент показа — deadline − warnSec; если он уже
+  // прошёл, предупреждение выпускается немедленно: опоздавшее с честным дедлайном
+  // полезнее, чем отсутствующее, а клиент по дедлайну в прошлом покажет «истёк».
+  function schedule({ ticketId, userId, title, department, eventTs, deadlineTs, ts, src }) {
+    const fireAt = deadlineTs - warnSec;
+    if (fireAt <= ts) {
+      cancelTimer(ticketId);
+      slaPendingDelete(db, ticketId);
+      if (slaAlertActive(db, ticketId, ts - dedupSec)) { say(`pre_sla_dup #${ticketId}`); return "dup"; }
+      publish({ ticketId, userId, title, deadlineTs, ts, src });
+      return "published";
+    }
+    const known = slaPendingGet(db, ticketId) !== undefined;
+    if (!known && timers.size >= maxPending) {
+      logErrorThrottled(db, "sla",
+        `pre_sla: потолок ожиданий ${maxPending} исчерпан — отсчёт для #${ticketId} не поставлен, ждём страховочное правило`, ts);
+      say(`pre_sla_dropped #${ticketId} reason=max_pending`);
+      return "dropped";
+    }
+    cancelTimer(ticketId); // повторный ответ клиента: прежний момент показа уже неверен
+    slaPendingUpsert(db, { ticketId: String(ticketId), userId, title, department, eventTs, deadlineTs, fireAt });
+    const h = setTimeoutImpl(() => {
+      timers.delete(String(ticketId));
+      const t = now();
+      // Ожидание могло быть снято ответом сотрудника, пока таймер тикал: база — истина.
+      if (slaPendingGet(db, ticketId) === undefined) return;
+      slaPendingDelete(db, ticketId);
+      if (slaAlertActive(db, ticketId, t - dedupSec)) { say(`pre_sla_dup #${ticketId}`); return; }
+      publish({ ticketId, userId, title, deadlineTs, ts: t, src: "client_reply" });
+    }, (fireAt - ts) * 1000);
+    if (h && typeof h.unref === "function") h.unref(); // таймер не держит event loop и тесты
+    timers.set(String(ticketId), h);
+    say(`pre_sla_scheduled #${ticketId} → ${userId} показ=${new Date(fireAt * 1000).toISOString()} sla=${deadlineTs - eventTs}с`);
+    return "scheduled";
+  }
+
+  // Клиент ответил: считаем дедлайн и заводим отсчёт. Ни одного вызова HDE, если правило
+  // подставило owner_id; неназначенная заявка — забота раздачи, а не отсчёта.
+  async function onClientReply(ticketId, body = {}) {
+    const ts = now();
+    try {
+      const userId = ownerFromRaw(ownerFieldRaw(body));
+      if (!userId) { say(`pre_sla_dropped #${ticketId} reason=no_owner`); return "dropped"; }
+      const rawDate = body && (body.last_post_date ?? body.lastPostDate);
+      const eventTs = parsePostDate(rawDate) ?? ts;
+      const slaSec = slaSecFor(body && body.department);
+      return schedule({
+        ticketId, userId, title: String(body.title || ""), department: String(body.department || ""),
+        eventTs, deadlineTs: eventTs + slaSec, ts, src: "client_reply",
+      });
+    } catch (e) {
+      logError(db, "sla", `#${ticketId}: client_reply: ${e.message}`, ts);
+      return "dropped";
+    }
+  }
+
+  // Восстановление после рестарта: таймеры живут в процессе, ожидания — в базе.
+  // Вызывается из server.js один раз при старте; без него рестарт молча терял отсчёты.
+  function recover() {
+    const stats = { scheduled: 0, published: 0 };
+    try {
+      const ts = now();
+      for (const row of slaPendingList(db)) {
+        const res = schedule({
+          ticketId: row.ticket_id, userId: row.user_id, title: row.title, department: row.department,
+          eventTs: row.event_ts, deadlineTs: row.deadline_ts, ts, src: "recover",
+        });
+        if (res === "scheduled") stats.scheduled++;
+        else if (res === "published") stats.published++;
+      }
+      if (stats.scheduled || stats.published) {
+        say(`pre_sla_recover: переставлено ${stats.scheduled}, опубликовано сразу ${stats.published}`);
+      }
+    } catch (e) {
+      logError(db, "sla", `recover: ${e.message}`, now());
+    }
+    return stats;
   }
 
   async function onPreSla(ticketId, body = {}) {
@@ -163,13 +290,10 @@ export function createSlaAlerts({
       }
       // Persist-first: строка появляется до публикации. Если доставка сорвётся, алярм
       // отдаст догон при следующем подключении агента (slaAlertsActiveForUser).
-      slaAlertInsert(db, { ticketId, userId, title, firedTs: ts, deadlineTs });
-      say(`pre_sla #${ticketId} → ${userId} дедлайн=${new Date(deadlineTs * 1000).toISOString()} src=${src} sla=${slaSec}с деп=${String((body && body.department) || "-")}`);
-      try {
-        notifier.publish({ type: "pre_sla", ticketId: String(ticketId), userId, title, deadlineTs, ts });
-      } catch (e) {
-        logError(db, "sla", `#${ticketId}: доставка pre_sla: ${e.message}`, ts);
-      }
+      // Страховка сработала — значит событийный отсчёт по этой заявке не нужен.
+      cancelTimer(ticketId);
+      slaPendingDelete(db, ticketId);
+      publish({ ticketId, userId, title, deadlineTs, ts, src: `${src}/sla=${slaSec}с/деп=${String((body && body.department) || "-")}` });
       return "published";
     } catch (e) {
       // Ретраев нет и быть не может: алярм имеет смысл только ближайшие warnSec секунд,
@@ -187,8 +311,16 @@ export function createSlaAlerts({
   function onStaffReply(ticketId) {
     const ts = now();
     try {
+      // Ожидание снимается ПЕРВЫМ: если сотрудник ответил до момента показа,
+      // предупреждения быть не должно вовсе — иначе он получит тост о заявке,
+      // на которую только что ответил.
+      const hadPending = slaPendingDelete(db, ticketId) > 0;
+      cancelTimer(ticketId);
       const targets = slaAlertClear(db, ticketId, ts);
-      if (!targets.length) return "noop";
+      if (!targets.length) {
+        if (hadPending) { say(`pre_sla_cancel #${ticketId}`); return "cleared"; }
+        return "noop";
+      }
       say(`pre_sla_clear #${ticketId}`);
       for (const t of targets) {
         try {
@@ -204,5 +336,5 @@ export function createSlaAlerts({
     }
   }
 
-  return { onPreSla, onStaffReply };
+  return { onPreSla, onClientReply, onStaffReply, recover, pendingCount: () => timers.size };
 }

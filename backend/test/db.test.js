@@ -10,7 +10,40 @@ import {
   getListSetting, seedListSetting, pruneOld, getShiftsForDates, usersWithShiftsInMonth, getShiftsMonth, replaceShiftsMonth, operatorIds,
   operatorsList, migrateLabels, lastCallMap, viaCountsSince,
   slaAlertActive, slaAlertInsert, slaAlertClear, slaAlertsActiveForUser, slaCountsSince,
+  slaPendingUpsert, slaPendingGet, slaPendingDelete, slaPendingList,
 } from "../src/db.js";
+
+
+// Ожидающий отсчёт: клиент ответил, показать предупреждение надо позже. PK по ticket_id,
+// потому что повторный ответ клиента обнуляет отсчёт — иначе считали бы от первого.
+test("sla_pending: upsert заменяет ожидание того же тикета", () => {
+  const db = openDb(":memory:");
+  slaPendingUpsert(db, { ticketId: "42", userId: "98", title: "Тема", department: "Оборудование", eventTs: 1000, deadlineTs: 2200, fireAt: 2020 });
+  slaPendingUpsert(db, { ticketId: "42", userId: "98", title: "Тема", department: "Оборудование", eventTs: 1500, deadlineTs: 2700, fireAt: 2520 });
+  assert.equal(slaPendingList(db).length, 1, "одна строка на тикет");
+  const p = slaPendingGet(db, "42");
+  assert.equal(p.fire_at, 2520, "взят последний ответ клиента");
+  assert.equal(p.deadline_ts, 2700);
+  assert.equal(p.department, "Оборудование");
+});
+
+test("sla_pending: delete возвращает признак «ожидание было», list сортирует по fire_at", () => {
+  const db = openDb(":memory:");
+  slaPendingUpsert(db, { ticketId: "b", userId: "1", eventTs: 100, deadlineTs: 800, fireAt: 620 });
+  slaPendingUpsert(db, { ticketId: "a", userId: "1", eventTs: 100, deadlineTs: 500, fireAt: 320 });
+  assert.deepEqual(slaPendingList(db).map((r) => r.ticket_id), ["a", "b"]);
+  assert.equal(slaPendingDelete(db, "a"), 1);
+  assert.equal(slaPendingDelete(db, "a"), 0, "повторное снятие ничего не делает");
+  assert.equal(slaPendingGet(db, "a"), undefined);
+});
+
+test("pruneOld: чистит брошенные ожидания по event_ts", () => {
+  const db = openDb(":memory:");
+  slaPendingUpsert(db, { ticketId: "old", userId: "1", eventTs: 800, deadlineTs: 1400, fireAt: 1220 });
+  slaPendingUpsert(db, { ticketId: "fresh", userId: "1", eventTs: 950, deadlineTs: 1550, fireAt: 1370 });
+  assert.equal(pruneOld(db, 900).slaPending, 1);
+  assert.deepEqual(slaPendingList(db).map((r) => r.ticket_id), ["fresh"]);
+});
 
 test("settings: дефолт и запись", () => {
   const db = openDb(":memory:");
@@ -175,7 +208,7 @@ test("pruneOld: удаляет старое из обеих таблиц, све
 
   const removed = pruneOld(db, 900);
 
-  assert.deepEqual(removed, { assignments: 1, errors: 1, shifts: 0, slaAlerts: 0 });
+  assert.deepEqual(removed, { assignments: 1, errors: 1, shifts: 0, slaAlerts: 0, slaPending: 0 });
   const journal = recentResults(db, 10);
   assert.equal(journal.length, 1);
   assert.equal(journal[0].ticket_id, "fresh");

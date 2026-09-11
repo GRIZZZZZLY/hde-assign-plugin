@@ -105,6 +105,32 @@ test("webhook: без event — прежний путь в раздачу, sla �
   assert.equal(sla.pre.length + sla.stop.length, 0);
 });
 
+// client_reply — главный путь доставки: событийное правило «Новый ответ в заявке»
+// срабатывает за секунду, тогда как правила «Минут от последнего …» проверяются
+// пачками раз в 10–15 минут. Роут обязан развести оба повода по своим обработчикам.
+test("webhook: event=client_reply уходит в onClientReply, а не в pre_sla и не в раздачу", async () => {
+  const db = openDb(":memory:");
+  const calls = [];
+  const engine = { ...stubEngine(), submit: (t) => { calls.push(["submit", t]); return 1; } };
+  const sla = {
+    onPreSla: (t, b) => { calls.push(["pre_sla", t, b.department]); return "published"; },
+    onClientReply: (t, b) => { calls.push(["client_reply", t, b.department]); return "scheduled"; },
+    onStaffReply: (t) => { calls.push(["staff_reply", t]); return "cleared"; },
+  };
+  const app = createApp({ db, engine, hde: stubHde(), sla, secret: SECRET, hdeOrigin: "https://acc.example", now: () => 1000 });
+  await request(app).post(`/webhook?key=${SECRET}`)
+    .send({ ticket_id: "42", event: "client_reply", owner_id: "98", department: "Оборудование" }).expect(200);
+  assert.deepEqual(calls, [["client_reply", "42", "Оборудование"]], "ни раздачи, ни страховки");
+});
+
+test("webhook: незнакомый event по-прежнему 400, client_reply его не ослабил", async () => {
+  const db = openDb(":memory:");
+  const sla = { onPreSla: () => "published", onClientReply: () => "scheduled", onStaffReply: () => "noop" };
+  const app = createApp({ db, engine: stubEngine(), hde: stubHde(), sla, secret: SECRET, hdeOrigin: "https://acc.example", now: () => 1000 });
+  await request(app).post(`/webhook?key=${SECRET}`).send({ ticket_id: "42", event: "client_replay" }).expect(400);
+  assert.ok(recentErrors(db, 10).some((e) => /неизвестный event/.test(e.message)));
+});
+
 test("webhook: event=pre_sla уходит в sla, а не в раздачу", async () => {
   const db = openDb(":memory:");
   const sla = stubSla(), engine = stubEngine();

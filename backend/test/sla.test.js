@@ -6,7 +6,7 @@
 // приходит на КАЖДЫЙ ответ сотрудника в отделе — он не имеет права стоить вызова вообще.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openDb, recentErrors, slaAlertActive, slaAlertsActiveForUser } from "../src/db.js";
+import { openDb, recentErrors, slaAlertActive, slaAlertsActiveForUser, slaPendingGet, slaPendingList } from "../src/db.js";
 import { createSlaAlerts } from "../src/sla.js";
 
 function stubHde(over = {}) {
@@ -22,9 +22,150 @@ function stubNotifier() {
   const published = [];
   return { published, publish: (e) => { published.push(e); return published.length; } };
 }
-function make(db, { hde = stubHde(), notifier = stubNotifier(), now = () => 1000, warnSec = 180, dedupSec = 600, slaReplySec = 600, replyMap = {} } = {}) {
-  return { sla: createSlaAlerts({ db, hde, notifier, now, warnSec, dedupSec, slaReplySec, replyMap }), hde, notifier };
+function fakeTimers() {
+  // Управляемые таймеры: тест должен проверять МОМЕНТ срабатывания, а не ждать его.
+  const jobs = new Map();
+  let seq = 0;
+  return {
+    jobs,
+    set: (fn, ms) => { const id = ++seq; jobs.set(id, { fn, ms }); return id; },
+    clear: (id) => { jobs.delete(id); },
+    runAll() { const list = [...jobs.entries()]; jobs.clear(); for (const [, j] of list) j.fn(); return list.length; },
+    delays() { return [...jobs.values()].map((j) => j.ms); },
+  };
 }
+function make(db, { hde = stubHde(), notifier = stubNotifier(), now = () => 1000, warnSec = 180, dedupSec = 600, slaReplySec = 600, replyMap = {}, timers = fakeTimers(), maxPending = 500 } = {}) {
+  return { sla: createSlaAlerts({ db, hde, notifier, now, warnSec, dedupSec, slaReplySec, replyMap, maxPending,
+    setTimeoutImpl: timers.set, clearTimeoutImpl: timers.clear }), hde, notifier, timers };
+}
+
+
+// ── Событийный отсчёт (правило «клиент ответил») ──
+// Правила «Минут от последнего …» проверяются пачками раз в 10–15 минут, поэтому
+// предупреждение приходило когда угодно в интервале от порога до +15 мин, а однажды —
+// уже после сгорания SLA. Событийное правило доставляет «клиент ответил» за секунду,
+// и ждать нужный момент плагин умеет сам: таймер привязан к событию, а не к опросу.
+
+test("client_reply: ставит отсчёт на deadline − warnSec, ничего не публикует сразу", async () => {
+  const db = openDb(":memory:");
+  const eventTs = 100000;
+  const { sla, notifier, timers } = make(db, { now: () => eventTs, warnSec: 180, slaReplySec: 600 });
+  assert.equal(await sla.onClientReply("42", { owner_id: "98", last_post_date: null }), "scheduled");
+  assert.equal(notifier.published.length, 0, "предупреждение ещё рано");
+  const p = slaPendingGet(db, "42");
+  assert.equal(p.deadline_ts, eventTs + 600);
+  assert.equal(p.fire_at, eventTs + 600 - 180, "показать за warnSec до сгорания");
+  assert.deepEqual(timers.delays(), [(600 - 180) * 1000], "таймер на остаток в миллисекундах");
+});
+
+test("client_reply: по срабатыванию таймера публикуется pre_sla с точным дедлайном", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const { sla, notifier, timers } = make(db, { now: () => t, warnSec: 180, slaReplySec: 600 });
+  await sla.onClientReply("42", { owner_id: "98" });
+  t = 100000 + 420;                      // подошёл момент показа
+  assert.equal(timers.runAll(), 1);
+  assert.equal(notifier.published.length, 1);
+  const ev = notifier.published[0];
+  assert.equal(ev.type, "pre_sla");
+  assert.equal(ev.userId, "98");
+  assert.equal(ev.deadlineTs, 100000 + 600, "дедлайн от ответа клиента, а не от показа");
+  assert.ok(slaAlertActive(db, "42", 0), "алярм записан — догон его отдаст");
+  assert.equal(slaPendingGet(db, "42"), undefined, "ожидание снято");
+});
+
+test("client_reply: повторный ответ клиента переносит отсчёт, старый таймер снят", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const { sla, timers } = make(db, { now: () => t, warnSec: 180, slaReplySec: 600 });
+  await sla.onClientReply("42", { owner_id: "98" });
+  t = 100000 + 120;
+  await sla.onClientReply("42", { owner_id: "98" });
+  assert.equal(timers.jobs.size, 1, "живёт ровно один таймер на тикет");
+  assert.equal(slaPendingGet(db, "42").fire_at, 100000 + 120 + 420, "отсчёт от последнего сообщения");
+});
+
+test("client_reply: ответ сотрудника отменяет отсчёт — предупреждения не будет", async () => {
+  const db = openDb(":memory:");
+  const { sla, notifier, timers } = make(db, { now: () => 100000, warnSec: 180, slaReplySec: 600 });
+  await sla.onClientReply("42", { owner_id: "98" });
+  assert.equal(sla.onStaffReply("42"), "cleared", "снятие ожидания — тоже работа стопа");
+  assert.equal(timers.jobs.size, 0, "таймер снят, процесс его не держит");
+  assert.equal(slaPendingGet(db, "42"), undefined);
+  timers.runAll();
+  assert.equal(notifier.published.length, 0);
+});
+
+test("client_reply: срок уже прошёл — публикуем сразу, без таймера", async () => {
+  const db = openDb(":memory:");
+  // Ответ клиента 20 минут назад: сигнал долетел с опозданием (сеть, рестарт, очередь HDE).
+  // «Сейчас» задаём реальной меткой, иначе дата 2000-х оказывается в будущем.
+  const nowTs = Math.floor(Date.UTC(2026, 8, 11, 9, 0, 0) / 1000);   // 12:00:00 МСК
+  const { sla, notifier, timers } = make(db, { now: () => nowTs, warnSec: 180, slaReplySec: 600 });
+  const res = await sla.onClientReply("42", { owner_id: "98", last_post_date: "11:40:00 11.09.2026" });
+  assert.equal(res, "published");
+  assert.equal(timers.jobs.size, 0);
+  assert.equal(notifier.published.length, 1);
+  assert.ok(notifier.published[0].deadlineTs < nowTs, "дедлайн в прошлом — клиент покажет «истёк»");
+});
+
+test("client_reply: длина SLA берётся по департаменту", async () => {
+  const db = openDb(":memory:");
+  const eventTs = 100000;
+  const { sla, timers } = make(db, { now: () => eventTs, warnSec: 180, slaReplySec: 600,
+    replyMap: { "оборудование": 1200 } });
+  await sla.onClientReply("42", { owner_id: "98", department: "Оборудование" });
+  assert.equal(slaPendingGet(db, "42").deadline_ts, eventTs + 1200);
+  assert.deepEqual(timers.delays(), [(1200 - 180) * 1000]);
+});
+
+test("client_reply: без исполнителя не ставим отсчёт и не идём в HDE", async () => {
+  const db = openDb(":memory:");
+  const { sla, hde, timers } = make(db, { now: () => 100000 });
+  assert.equal(await sla.onClientReply("42", { owner_id: "0" }), "dropped");
+  assert.equal(hde.calls.length, 0, "неназначенная заявка — забота раздачи, не отсчёта");
+  assert.equal(timers.jobs.size, 0);
+});
+
+test("client_reply: потолок ожиданий защищает от бури — сверх лимита отсчёт не ставится", async () => {
+  const db = openDb(":memory:");
+  const { sla, timers } = make(db, { now: () => 100000, maxPending: 2 });
+  assert.equal(await sla.onClientReply("1", { owner_id: "98" }), "scheduled");
+  assert.equal(await sla.onClientReply("2", { owner_id: "98" }), "scheduled");
+  assert.equal(await sla.onClientReply("3", { owner_id: "98" }), "dropped", "третий сверх лимита");
+  assert.equal(timers.jobs.size, 2);
+  assert.ok(recentErrors(db, 10).some((e) => /потолок|лимит/i.test(e.message)), "админ узнаёт о лимите");
+});
+
+test("recover: ожидания переживают рестарт, просроченные публикуются сразу", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const first = make(db, { now: () => t, warnSec: 180, slaReplySec: 600 });
+  await first.sla.onClientReply("42", { owner_id: "98" });   // fire_at = 100420
+  await first.sla.onClientReply("43", { owner_id: "77" });
+
+  // «Рестарт»: новый экземпляр на той же базе, время ушло вперёд — у 42 срок наступил
+  t = 100500;
+  const second = make(db, { now: () => t, warnSec: 180, slaReplySec: 600 });
+  const stats = second.sla.recover();
+  assert.equal(stats.published, 2, "оба срока уже подошли — публикуем немедленно");
+  assert.equal(second.notifier.published.length, 2);
+  assert.equal(slaPendingList(db).length, 0, "ожидания сняты");
+});
+
+test("recover: не наступивший срок переставляет таймер на остаток", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const first = make(db, { now: () => t, warnSec: 180, slaReplySec: 600 });
+  await first.sla.onClientReply("42", { owner_id: "98" });
+  t = 100100;                                   // до показа ещё 320 секунд
+  const second = make(db, { now: () => t, warnSec: 180, slaReplySec: 600 });
+  const stats = second.sla.recover();
+  assert.equal(stats.scheduled, 1);
+  assert.equal(stats.published, 0);
+  assert.deepEqual(second.timers.delays(), [320 * 1000]);
+});
+
 
 test("owner_id из тела вебхука: ноль вызовов HDE, publish с дедлайном now + warnSec", async () => {
   const db = openDb(":memory:");
