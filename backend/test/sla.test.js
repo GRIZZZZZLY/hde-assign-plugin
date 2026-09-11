@@ -257,6 +257,47 @@ test("проверка перед показом стоит ровно один 
 });
 
 
+// ── Страховка не отбирает показ у живого отсчёта ──
+// Правило по времени (84) стоит на пороге ниже, чем момент показа таймера: порог 5 минут
+// против «дедлайн − 3 минуты» (то есть седьмой минуты при SLA 10). Пока страховка
+// публиковала безусловно, она в живом прогоне 2026-09-11 перехватила 8 показов из 10 —
+// предупреждение появлялось за 5 минут до сгорания вместо трёх, а событийный отсчёт
+// снимался, ни разу не доработав. Понижать порог ради покрытия и одновременно не мешать
+// таймеру одним числом нельзя: правило по времени умеет опаздывать, но не умеет
+// опережать выборочно. Поэтому приоритет решает плагин, а не порог.
+test("страховка молчит, пока живой отсчёт не дошёл до своего момента показа", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const { sla, notifier, hde } = make(db, { now: () => t, warnSec: 180, slaReplySec: 600 });
+  await sla.onClientReply("42", { owner_id: "98" });          // показ назначен на 100420
+  t = 100100;                                                  // правило 84 сработало на 5-й минуте
+  assert.equal(await sla.onPreSla("42", { owner_id: "98" }), "pending");
+  assert.equal(notifier.published.length, 0, "показывать рано — это сделает таймер");
+  assert.ok(slaPendingGet(db, "42"), "и отсчёт остался жив");
+  assert.equal(hde.calls.length, 0, "проверка приоритета локальная, HDE не трогаем");
+});
+
+// Обратный случай — ровно тот, ради которого страховка и существует: таймер по какой-то
+// причине не выстрелил (вебхук «клиент ответил» не долетел, процесс лежал, момент показа
+// прошёл мимо). Тогда публикуем немедленно: ждать больше нечего.
+test("страховка публикует, если момент показа отсчёта уже прошёл", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const { sla, notifier } = make(db, { now: () => t, warnSec: 180, slaReplySec: 600 });
+  await sla.onClientReply("42", { owner_id: "98" });
+  t = 100500;                                                  // показ был назначен на 100420
+  assert.equal(await sla.onPreSla("42", { owner_id: "98" }), "published");
+  assert.equal(notifier.published.length, 1);
+  assert.equal(slaPendingGet(db, "42"), undefined, "ожидание снято: показ состоялся");
+});
+
+test("страховка публикует сразу, когда отсчёта нет вовсе", async () => {
+  const db = openDb(":memory:");
+  const { sla, notifier } = make(db, { now: () => 100000, warnSec: 180, slaReplySec: 600 });
+  assert.equal(await sla.onPreSla("42", { owner_id: "98" }), "published");
+  assert.equal(notifier.published.length, 1);
+});
+
 test("owner_id из тела вебхука: ноль вызовов HDE, publish с дедлайном now + warnSec", async () => {
   const db = openDb(":memory:");
   const { sla, hde, notifier } = make(db);
