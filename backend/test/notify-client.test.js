@@ -223,6 +223,13 @@ function killListeners(node) {
 }
 
 function chip(tab, ticketId) { return tab.doc.getElementById("asgn-sla-" + ticketId + "-chip"); }
+// Правый клик по узлу. Браузер шлёт contextmenu и ждёт preventDefault — иначе поверх
+// уведомления откроется системное меню.
+function rightClick(node) {
+  let prevented = false;
+  node.fire("contextmenu", { preventDefault() { prevented = true; }, stopPropagation() {} });
+  return prevented;
+}
 function closeToast(tab, ticketId) {
   const t = tab.doc.getElementById("asgn-sla-" + ticketId);
   // createElement в harness кладёт tagName как есть — "button", не "BUTTON".
@@ -676,6 +683,97 @@ test("pre-SLA: стоп-сигнал снимает отсчёт и после �
   a.es().emit("pre_sla_clear", { ticketId: "508", userId: "98", ts: 1 });
   b.clock.advance(300);
   assert.equal(a.toasts().length, 0);
+});
+
+// ——— Правый клик: снять ЛЮБОЕ уведомление. Для отсчёта это единственный способ убрать
+// его руками — крестик только сворачивает в чип, а у чипа крестика нет вовсе.
+test("правый клик снимает обычный тост и подавляет меню браузера", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().onmessage(event({ ticketId: "600" }));
+  b.clock.advance(600);
+  assert.equal(a.toasts().length, 1);
+  assert.ok(rightClick(a.toasts()[0]), "preventDefault обязателен: иначе поверх тоста откроется меню");
+  b.clock.advance(600);
+  assert.equal(a.toasts().length, 0);
+});
+
+test("правый клик снимает отсчёт pre-SLA целиком, а не сворачивает его в чип", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "601", inSec: 180 }));
+  b.clock.advance(600);
+  rightClick(a.doc.getElementById("asgn-sla-601"));
+  b.clock.advance(600);
+  assert.equal(a.toasts().length, 0, "тост снят");
+  assert.equal(chip(a, "601"), null, "и чипа не осталось — это не сворачивание");
+});
+
+// Без отметки убранный отсчёт вернулся бы секундами позже: непогашенные алярмы сервер
+// отдаёт при КАЖДОМ подключении, а HDE пересоздаёт iframe на каждой навигации по админке.
+test("убранный правым кликом отсчёт не воскресает догоном и не звенит", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  const ev = slaEvent(b.clock, { ticketId: "602", inSec: 180 });
+  a.es().emit("pre_sla", ev);
+  b.clock.advance(600);
+  rightClick(a.doc.getElementById("asgn-sla-602"));
+  b.clock.advance(600);
+  const before = a.oscillators.length;
+  a.es().emit("pre_sla", { ...ev, catchup: true });   // то же самое приехало при реконнекте
+  b.clock.advance(600);
+  assert.equal(a.toasts().length, 0, "повторно не рисуется");
+  assert.equal(a.oscillators.length, before, "и не звенит: звуком управляет тот же признак");
+});
+
+// Отметка привязана к дедлайну, а не к тикету: клиент написал снова — это новое
+// состояние заявки, и молчать о нём нельзя.
+test("отсчёт с более поздним дедлайном показывается, несмотря на прежнее снятие", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "603", inSec: 60 }));
+  b.clock.advance(600);
+  rightClick(a.doc.getElementById("asgn-sla-603"));
+  b.clock.advance(600);
+  assert.equal(a.toasts().length, 0);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "603", inSec: 600 }));
+  b.clock.advance(600);
+  assert.equal(a.toasts().length, 1, "новый дедлайн — новое предупреждение");
+});
+
+test("правый клик снимает свёрнутый чип", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "604", inSec: 180 }));
+  b.clock.advance(600);
+  closeToast(a, "604");
+  b.clock.advance(600);
+  assert.ok(chip(a, "604"), "сначала свернулся в чип");
+  rightClick(chip(a, "604"));
+  b.clock.advance(600);
+  assert.equal(chip(a, "604"), null);
+});
+
+// Слушатели прошлого экземпляра плагина умирают вместе с iframe, а узел живёт дальше:
+// без перепривязки правый клик работал бы только до первой навигации агента по HDE.
+test("правый клик работает у узла, пережившего пересоздание iframe", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "605", inSec: 180 }));
+  b.clock.advance(600);
+  a.destroy();
+  killListeners(a.doc.getElementById("asgn-sla-605"));
+  const next = b.recreate(a);
+  b.clock.advance(1400);
+  rightClick(next.doc.getElementById("asgn-sla-605"));
+  b.clock.advance(600);
+  assert.equal(next.doc.getElementById("asgn-sla-605"), null);
 });
 
 test("pre-SLA: повторное событие по тикету не задваивает узел, а двигает дедлайн", () => {

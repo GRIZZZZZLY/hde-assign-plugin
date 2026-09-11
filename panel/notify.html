@@ -376,6 +376,34 @@
   var SLA_RED_MS = 60000;                            // с этого остатка тост красный
   var SLA_ACCENT = "#e6a23c", SLA_ACCENT_RED = "#e74c3c";
 
+  // ——— «Убрано правым кликом». Для обычного тоста хватило бы снятия узла: он больше не
+  // вернётся. Отсчёт pre-SLA вернулся бы через секунды — сервер отдаёт непогашенные
+  // алярмы при КАЖДОМ подключении, а HDE пересоздаёт iframe на каждой навигации по
+  // админке. Поэтому отметка живёт в localStorage (на браузер, как claim звука) и
+  // хранит ДЕДЛАЙН: событие с более поздним дедлайном — новое состояние заявки, его
+  // показываем. Записи чистятся по тому же окну, после которого сервер и сам перестаёт
+  // их присылать (SLA_STALE_MS).
+  var SLA_DISMISS_KEY = "asgn_sla_dismissed";
+  function slaDismissRead() {
+    var map;
+    try { map = JSON.parse(localStorage.getItem(SLA_DISMISS_KEY) || "{}"); } catch (e) { map = null; }
+    if (!map || typeof map !== "object" || map.constructor !== Object) map = {};
+    var now = Date.now(), changed = false;
+    for (var k in map) {
+      if (typeof map[k] !== "number" || now - map[k] > SLA_STALE_MS) { delete map[k]; changed = true; }
+    }
+    return { map: map, changed: changed };
+  }
+  function slaDismissed(ticketId, deadlineMs) {
+    var r = slaDismissRead();
+    return typeof r.map[String(ticketId)] === "number" && r.map[String(ticketId)] >= deadlineMs;
+  }
+  function slaDismissMark(ticketId, deadlineMs) {
+    var r = slaDismissRead();
+    r.map[String(ticketId)] = deadlineMs;
+    try { localStorage.setItem(SLA_DISMISS_KEY, JSON.stringify(r.map)); } catch (e) { /* приватный режим */ }
+  }
+
   // Узел тикета: тост ИЛИ свёрнутый чип. Пока жив любой из них, повторное событие только
   // двигает дедлайн — иначе догон при каждой навигации по HDE возвращал бы закрытый тост.
   function slaNode(ticketId) {
@@ -482,6 +510,24 @@
     });
   }
 
+  // Правый клик убирает ЛЮБОЕ уведомление целиком — и обычный тост, и отсчёт, и
+  // свёрнутый чип. Это единственный способ снять отсчёт руками: крестик его только
+  // сворачивает (снять может ответ сотрудника), а у чипа крестика нет вовсе. Меню
+  // браузера подавляем — иначе поверх уведомления открывается «Сохранить картинку как».
+  // Вешается на КАЖДЫЙ узел, в том числе на чужие в rearmToast: слушатели прошлого
+  // экземпляра плагина умерли вместе с его iframe, а узел живёт дальше.
+  function bindContextDismiss(node) {
+    node.addEventListener("contextmenu", function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      if (ev && ev.stopPropagation) ev.stopPropagation(); // не всплывать до клика «открыть тикет»
+      var dl = parseInt(node.getAttribute(SLA_DEADLINE_ATTR), 10) || 0;
+      // Отсчёт без отметки вернулся бы следующим же подключением: непогашенные алярмы
+      // сервер отдаёт при каждом, а переподключений десятки в час.
+      if (dl) slaDismissMark(String(node.id).replace(SLA_NODE_PREFIX, "").replace("-chip", ""), dl);
+      dismissToast(node);
+    });
+  }
+
   // Снятие тоста: анимация ухода и удаление узла. Отдельной функцией, потому что
   // снимать приходится и своему таймеру, и уборщику НОВОГО экземпляра плагина —
   // у того замыкания hide() нет и быть не может (оно умерло вместе с прошлым iframe).
@@ -528,6 +574,9 @@
     // тосты. Повторный dismissToast тут бесполезен (метка GONE_ATTR уже стоит) —
     // такой узел удаляем сразу, анимировать уход второй раз нечего.
     if (t.getAttribute && t.getAttribute(GONE_ATTR)) { removeToast(t); return; }
+    // Правый клик — до всех веток: он должен работать и у отсчёта, и у обычного тоста,
+    // и у узла, оставшегося от прежней версии плагина.
+    if (t.addEventListener) bindContextDismiss(t);
     // Отсчёт SLA: у него свой цикл, а не таймер показа. Новый экземпляр плагина обязан
     // его перезапустить, иначе цифра замрёт на значении момента смерти прошлого iframe.
     var slaRaw = t.getAttribute ? t.getAttribute(SLA_DEADLINE_ATTR) : null;
@@ -658,6 +707,7 @@
       if (timer !== null) { clearTimeout(timer); timer = null; }
       dismissToast(t);
     }
+    bindContextDismiss(t);
     t.addEventListener("mouseenter", pauseTimer);
     t.addEventListener("mouseleave", startTimer);
     t.addEventListener("focusin", pauseTimer);
@@ -766,6 +816,10 @@
   // вешает bindSlaToast, а тот берёт модульный ticketUrl (лениво, в момент клика).
   function renderSlaToast(data) {
     var deadlineMs = Number(data.deadlineTs) * 1000;
+    // Убранный правым кликом отсчёт не воскрешаем: сервер отдаёт непогашенные алярмы при
+    // каждом подключении, а их десятки в час. Более поздний дедлайн отметка не гасит —
+    // это новое состояние заявки. false здесь заодно молчит звук: им управляет created.
+    if (slaDismissed(data.ticketId, deadlineMs)) return false;
     var exist = slaNode(data.ticketId);
     if (exist) { exist.setAttribute(SLA_DEADLINE_ATTR, String(deadlineMs)); return false; }
     var texts = slaTexts(data.ticketId, deadlineMs, false);
@@ -823,6 +877,7 @@
     // Клик и клавиатура — той же функцией, что у уборщика чужих узлов (bindSlaChip):
     // чип переживает пересоздание iframe, и обработчики ему приходится возвращать.
     bindSlaChip(chip, ticketId);
+    bindContextDismiss(chip);
     getChipsBox().appendChild(chip);
     startSlaTick(chip, ticketId, deadlineMs, function (tx) {
       chip.textContent = tx.head;
