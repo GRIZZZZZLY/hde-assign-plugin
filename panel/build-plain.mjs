@@ -11,6 +11,17 @@
 // разрушила бы их. Сканеры знают строки, шаблоны и regex-литералы. Результат
 // проверяется node --check перед записью.
 
+// HDE теряет 4-байтные UTF-8 символы при сохранении плагина (всё вне BMP становится
+// «?»), поэтому генератор обязан поймать их раньше, чем файл уедет в админку.
+function assertBmpOnly(text, where) {
+  const bad = [...new Set([...text].filter((ch) => ch.codePointAt(0) > 0xFFFF))];
+  if (bad.length) {
+    console.error("СТОП: " + where + " содержит символы вне BMP: " + bad.join(" ")
+      + "\nHDE заменит их на «?». Возьмите значок из BMP: ❗ U+2757, ☎ U+260E, ♪ U+266A, ⏳ U+23F3.");
+    process.exit(1);
+  }
+}
+
 import { readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -190,6 +201,9 @@ function checkScripts(html, label) {
 const source = readFileSync(SRC, "utf8");
 const stripped = dropCommentLines(source, build(source));
 
+// Символы вне BMP HDE теряет при сохранении плагина (становятся «?»), поэтому ловим их
+// здесь: лучше не собрать файл, чем залить в админку тост с «?» вместо значка.
+assertBmpOnly(source, "panel/plugin.html");
 checkScripts(source, "исходник не проходит проверку");
 const blocks = checkScripts(stripped, "результат не проходит проверку");
 
@@ -198,6 +212,7 @@ if (source.includes("{{PLUGIN_SECRET}}") && !stripped.includes("{{PLUGIN_SECRET}
   throw new Error("в результате потерян {{PLUGIN_SECRET}}");
 }
 
+assertBmpOnly(stripped, "panel/plugin.plain.html");
 writeFileSync(OUT, stripped);
 const kb = (n) => (n / 1024).toFixed(1) + " КБ";
 console.log(`panel/plugin.plain.html: ${kb(stripped.length)} (было ${kb(source.length)}), блоков <script>: ${blocks}`);

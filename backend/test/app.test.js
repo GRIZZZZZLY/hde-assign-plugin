@@ -712,6 +712,21 @@ test("events: догнанные события помечены catchup, жив
   assert.ok(body.includes('"catchup":true'), "клиенту нужен признак, чтобы свернуть пачку в один тост и не звенеть на каждую");
 });
 
+// Догон не должен возвращать то, что уже мусор. Заявку могли удалить (события удаления
+// среди 23 событий диспетчера нет, стоп-вебхук по ней не придёт никогда) или закрыть
+// молча — отсчёт в обоих случаях остаётся непогашенным. Живой случай 2026-09-11: ложный
+// «истёк» по #202750 висел час. Клиент такие узлы снимает сам, но при реконнекте бекенд
+// присылал их заново — и через пару секунд тост возвращался. Окно то же, что у клиента.
+test("events: давно просроченный алярм pre-SLA в догон не попадает", async () => {
+  const db = openDb(":memory:");
+  const nowTs = 1_700_000_000;
+  slaAlertInsert(db, { ticketId: "10", userId: "7", title: "свежий", firedTs: nowTs - 200, deadlineTs: nowTs - 20 });
+  slaAlertInsert(db, { ticketId: "11", userId: "7", title: "давний", firedTs: nowTs - 5000, deadlineTs: nowTs - 4000 });
+  const body = await readSseBody(makeAppN(db, { now: () => nowTs }), `/events?key=${NOTIFY_SECRET}&user=7`);
+  assert.ok(body.includes('"ticketId":"10"'), "только что просроченный отдаётся: SLA после нуля горит сильнее");
+  assert.ok(!body.includes('"ticketId":"11"'), "просроченный сверх окна — мусор, а не предупреждение");
+});
+
 test("events: при подключении отдаются живые алярмы pre-SLA", async () => {
   const db = openDb(":memory:");
   slaAlertInsert(db, { ticketId: "42", userId: "7", title: "Тема", firedTs: 950, deadlineTs: 1130 });
@@ -734,17 +749,17 @@ test("events: просроченный алярм в догон идёт, пог
   assert.ok(!body.includes('"ticketId":"2"'), "погашенный не возвращается");
 });
 
-// Предел ВОССТАНОВЛЕНИЯ (SLA_CATCHUP_SEC = сутки). На живой странице отсчёт висит
-// бесконечно, но воскрешать его перезагрузкой вечно нельзя: заявку могли закрыть, не
-// ответив клиенту, — стоп-вебхука по ней уже не будет, и алярм всплывал бы годами.
-test("events: алярм старше суток не воскрешается, свежий — воскрешается", async () => {
+// Граница считается от ДЕДЛАЙНА, а не от момента срабатывания: именно дедлайн отвечает
+// на вопрос «это ещё предупреждение или уже мусор».
+test("events: воскрешение считается от дедлайна, а не от fired_ts", async () => {
   const db = openDb(":memory:");
   const nowTs = 200000;
-  slaAlertInsert(db, { ticketId: "1", userId: "7", title: "", firedTs: nowTs - 86400 - 60, deadlineTs: nowTs - 86400 + 120 });
+  // Сработал 31 минуту назад, но дедлайн — 28 минут назад: внутри окна, отдаём.
+  slaAlertInsert(db, { ticketId: "1", userId: "7", title: "", firedTs: nowTs - 1860, deadlineTs: nowTs - 1680 });
   slaAlertInsert(db, { ticketId: "2", userId: "7", title: "", firedTs: nowTs - 3600, deadlineTs: nowTs - 3420 });
   const body = await readSseBody(makeAppN(db, { now: () => nowTs }), `/events?key=${NOTIFY_SECRET}&user=7`);
-  assert.ok(!body.includes('"ticketId":"1"'), "старше суток — уже не наше дело");
-  assert.ok(body.includes('"ticketId":"2"'), "часовой давности, но непогашенный — висит");
+  assert.ok(body.includes('"ticketId":"1"'), "отбор в SQL по fired_ts берётся с запасом, режет дедлайн");
+  assert.ok(!body.includes('"ticketId":"2"'), "часовой давности — уже не предупреждение");
 });
 
 // Живой отсчёт нужен агенту независимо от того, видел ли он его раньше: перезагрузил

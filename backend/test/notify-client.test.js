@@ -230,6 +230,21 @@ function closeToast(tab, ticketId) {
   btn.fire("click");
 }
 
+
+// HDE хранит содержимое плагина так, что 4-байтные UTF-8 символы (всё вне BMP) теряются:
+// в залитой версии они превращаются в «?». Живьём 2026-09-11: тост показывал «? SLA по
+// тикету #202750 истёк» вместо «❗», и по той же причине давно ломались 📞 у звонков и 🔔
+// на кнопке звука — этого никто не замечал, потому что в репозитории файл выглядит верно.
+// Поэтому символы вне BMP в файлах панели запрещены; нужен значок — берите из BMP
+// (❗ U+2757, ☎ U+260E, ♪ U+266A, ⏳ U+23F3, ⌛ U+231B).
+test("в файлах панели нет символов вне BMP — HDE их срезает при заливке", () => {
+  for (const rel of ["notify.html", "plugin.html", "notify-demo.html"]) {
+    const src = readFileSync(new URL("../../panel/" + rel, import.meta.url), "utf8");
+    const bad = [...new Set([...src].filter((ch) => ch.codePointAt(0) > 0xFFFF))];
+    assert.deepEqual(bad, [], rel + ": символы вне BMP превратятся в «?» после заливки в HDE");
+  }
+});
+
 test("уведомитель подписывается на /events с id агента из страницы HDE", () => {
   const b = makeBrowser();
   const tab = b.open();

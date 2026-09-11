@@ -304,7 +304,7 @@
     var bell = doc.createElement("button");
     bell.id = BELL_ID;
     bell.type = "button";
-    bell.textContent = "🔔 Включить уведомления";
+    bell.textContent = "♪ Включить уведомления";
     bell.style.cssText =
       "pointer-events:auto;cursor:pointer;border:1px solid #007985;border-radius:8px;" +
       "background:#00a5b5;color:#fff;font:600 13px/1.3 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;" +
@@ -358,6 +358,12 @@
   // сворачивает в чип. Прежняя минута жизни после нуля выглядела как «уведомление само
   // рассосалось»: горящий SLA — единственное, что нельзя гасить по таймеру, потому что
   // после нуля он не перестаёт гореть.
+  // Сколько отсчёт живёт ПОСЛЕ нуля. Ноль не гасит его специально: горящий SLA важнее
+  // всего остального. Но вечно он висеть не должен — заявку могли удалить (события
+  // удаления в диспетчере нет, стоп-вебхук по ней не придёт никогда) или просто закрыть
+  // молча. Живой случай 2026-09-11: ложный «истёк» по #202750 провисел час, мешая читать
+  // свежие. Полчаса — предупреждение успело отработать как предупреждение, дальше это шум.
+  var SLA_STALE_MS = 30 * 60 * 1000;
   var SLA_DEADLINE_ATTR = "data-asgn-sla-deadline"; // дедлайн SLA, мс — на УЗЛЕ, переживает смерть iframe
   // Тема и время СОБЫТИЯ — тоже на узле, и по той же причине: чип обязан пережить
   // пересоздание iframe, а память экземпляра плагина этого не умеет. Без них разворот
@@ -390,8 +396,8 @@
   function slaTexts(ticketId, deadlineMs, short) {
     var left = deadlineMs - Date.now();
     var num = short ? "#" + ticketId : "тикету #" + ticketId;
-    if (left <= 0) return { head: "🔥 SLA по " + num + " истёк", accent: SLA_ACCENT_RED };
-    var head = (left <= SLA_RED_MS ? "🔥 SLA по " : "⏳ SLA по ") + num + " через " + mmss(left);
+    if (left <= 0) return { head: "❗ SLA по " + num + " истёк", accent: SLA_ACCENT_RED };
+    var head = (left <= SLA_RED_MS ? "❗ SLA по " : "⏳ SLA по ") + num + " через " + mmss(left);
     return { head: head, accent: left <= SLA_RED_MS ? SLA_ACCENT_RED : SLA_ACCENT };
   }
 
@@ -533,6 +539,9 @@
       // EXPIRE_ATTR читается как «просрочен» — сюда это правило не достаёт, ветка
       // отсчёта заканчивается своим return.
       var dl = parseInt(slaRaw, 10) || 0;
+      // Просроченный сверх SLA_STALE_MS — единственный случай, когда отсчёт снимается по
+      // времени: он уже не предупреждение, а мусор (в том числе от удалённых заявок).
+      if (dl && Date.now() - dl > SLA_STALE_MS) { removeToast(t); return; }
       var tid = t.id.replace(SLA_NODE_PREFIX, "").replace("-chip", "");
       var isChip = t.id.indexOf("-chip") > 0;
       // Обработчики — не менее важная часть оживления, чем тик. Слушатели прошлого
@@ -743,7 +752,7 @@
     var sub = data.title ? String(data.title) : "";
     if (when) sub = sub ? when + " · " + sub : when;
     renderToast({
-      head: sticky ? "📞 Звонок · тикет #" + data.ticketId
+      head: sticky ? "☎ Звонок · тикет #" + data.ticketId
                    : "Тикет #" + data.ticketId + " назначен вам",
       sub: sub,
       sticky: sticky,
@@ -858,7 +867,7 @@
       if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
       if (isVisible()) return; // смотрит на страницу — тост уже всё сказал
       if (!claimOnce(NOTE_CLAIM_KEY, key)) return;
-      var head = data.kind === "call" ? "📞 Звонок · тикет #" + data.ticketId
+      var head = data.kind === "call" ? "☎ Звонок · тикет #" + data.ticketId
                                       : "Тикет #" + data.ticketId + " назначен вам";
       var n = new Notification(head, {
         body: data.title ? String(data.title) : "",

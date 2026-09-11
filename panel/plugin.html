@@ -1142,7 +1142,7 @@
   function kindBadge(r) {
     if (!r.channel && !r.kind) return "";
     var chan = r.channel === "tg" ? "TG" : (r.channel === "other" ? "Прочие" : esc(r.channel));
-    // Тип обращения — словом, а не эмодзи: 📞/💬 в 11px не читались, а скринридер
+    // Тип обращения — словом, а не эмодзи: ☎/✉ в 11px не читались, а скринридер
     // произносил их именами символов посреди номера тикета.
     var k = r.kind === "call" ? " · звонок" : (r.kind === "chat" ? " · чат" : "");
     return ' <span class="asg-chip" style="font-size:12px;padding:2px 8px;min-height:0;">' + chan + k + "</span>";
