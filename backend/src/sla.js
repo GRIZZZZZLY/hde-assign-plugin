@@ -13,12 +13,41 @@ import { slaAlertActive, slaAlertInsert, slaAlertClear, logError, logErrorThrott
 // конвейер раздачи не должен задерживать алярм, которому жить три минуты.
 const OWNER_RE = /^\d{1,20}$/;
 
+// {last_post_date} диспетчера приходит как "DD.MM.YYYY HH:MM" в локальном времени
+// инсталляции (МСК, UTC+3, без DST) — формат подтверждён живым потребителем этой же
+// переменной. Секунд в нём нет, то есть точность подстановки — минута.
+const POST_DATE_RE = /^(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2})$/;
+const MSK_OFFSET_SEC = 3 * 3600;
+
+// Время события из {last_post_date} → unix. null, если поле пустое, не подставилось
+// (в теле остался литерал) или дата невалидна: тогда вызывающий берёт fallback.
+// Компоненты сверяем обратным преобразованием — иначе "31.02.2026" молча превратилось
+// бы в 3 марта, и дедлайн уехал бы на сутки вперёд.
+export function parsePostDate(raw) {
+  const m = POST_DATE_RE.exec(String(raw ?? "").trim());
+  if (!m) return null;
+  const [, dd, mm, yyyy, hh, mi] = m.map(Number);
+  const ms = Date.UTC(yyyy, mm - 1, dd, hh, mi, 0);
+  const d = new Date(ms);
+  if (d.getUTCFullYear() !== yyyy || d.getUTCMonth() !== mm - 1 || d.getUTCDate() !== dd
+      || d.getUTCHours() !== hh || d.getUTCMinutes() !== mi) return null;
+  return Math.floor(ms / 1000) - MSK_OFFSET_SEC;
+}
+
 export function createSlaAlerts({
   db, hde, notifier,
   now = () => Math.floor(Date.now() / 1000),
-  // Сколько остаётся до сгорания SLA в момент срабатывания правила. Значение связано с
-  // порогом правила в диспетчере (порог = SLA − warnSec): меняется одно — меняется другое.
+  // Сколько остаётся до сгорания SLA в момент срабатывания правила. Используется только
+  // как fallback, когда правило не подставило {last_post_date}: связано с порогом правила
+  // в диспетчере (порог = SLA − warnSec), меняется одно — меняется другое.
   warnSec = 180,
+  // Длина SLA на ответ сотрудника после ответа клиента (в инсталляции — 10 минут).
+  // Дедлайн считается как «время ответа клиента + slaReplySec», и это главный путь:
+  // планировщик правил «Минут от последнего …» в HDE проверяет условия раз в ~5 минут
+  // (замер 2026-09-11: задержка сверх порога до 3,9 мин), поэтому момент ДОСТАВКИ
+  // сигнала не равен моменту события. Считая от доставки, тост показывал бы «осталось
+  // 3 минуты» тогда, когда SLA уже сгорел.
+  slaReplySec = 600,
   // Окно «живого» алярма по тикету = длина SLA на ответ. Внутри него повторный вебхук по
   // тому же тикету считается тем же срабатыванием и ничего не публикует.
   dedupSec = 600,
@@ -81,7 +110,12 @@ export function createSlaAlerts({
         src = "ticket";
       }
 
-      const deadlineTs = ts + warnSec;
+      // Дедлайн — от времени ответа клиента, если правило его подставило: только так
+      // цифра на экране не зависит от того, насколько опоздал планировщик HDE. Битую,
+      // пустую или неподставленную дату молча заменяем прежним «доставка + warnSec» —
+      // предупреждение с неточным остатком полезнее отсутствия предупреждения.
+      const eventTs = parsePostDate(body && (body.last_post_date ?? body.lastPostDate));
+      const deadlineTs = eventTs !== null ? eventTs + slaReplySec : ts + warnSec;
       // Persist-first: строка появляется до публикации. Если доставка сорвётся, алярм
       // отдаст догон при следующем подключении агента (slaAlertsActiveForUser).
       slaAlertInsert(db, { ticketId, userId, title, firedTs: ts, deadlineTs });

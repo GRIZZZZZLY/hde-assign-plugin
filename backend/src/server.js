@@ -82,6 +82,12 @@ const sheets = createSheets();
 const sla = createSlaAlerts({
   db, hde, notifier,
   warnSec: Number(process.env.PRE_SLA_WARN_SEC) || undefined,
+  // Длина SLA на ответ сотрудника после ответа клиента. От неё считается дедлайн:
+  // «время ответа клиента ({last_post_date} из правила) + PRE_SLA_REPLY_SEC». Это
+  // главный путь, а warnSec остаётся fallback'ом на случай, если правило дату не
+  // подставило: планировщик правил «Минут от последнего …» в HDE проверяет условия
+  // раз в ~5 минут, и считать дедлайн от момента доставки значит врать на эту задержку.
+  slaReplySec: Number(process.env.PRE_SLA_REPLY_SEC) || undefined,
   dedupSec: Number(process.env.PRE_SLA_DEDUP_SEC) || undefined,
   logLine: (m) => console.log(`${new Date().toISOString()} ${m}`),
 });

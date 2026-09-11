@@ -22,8 +22,8 @@ function stubNotifier() {
   const published = [];
   return { published, publish: (e) => { published.push(e); return published.length; } };
 }
-function make(db, { hde = stubHde(), notifier = stubNotifier(), now = () => 1000, warnSec = 180, dedupSec = 600 } = {}) {
-  return { sla: createSlaAlerts({ db, hde, notifier, now, warnSec, dedupSec }), hde, notifier };
+function make(db, { hde = stubHde(), notifier = stubNotifier(), now = () => 1000, warnSec = 180, dedupSec = 600, slaReplySec = 600 } = {}) {
+  return { sla: createSlaAlerts({ db, hde, notifier, now, warnSec, dedupSec, slaReplySec }), hde, notifier };
 }
 
 test("owner_id из тела вебхука: ноль вызовов HDE, publish с дедлайном now + warnSec", async () => {
@@ -35,6 +35,54 @@ test("owner_id из тела вебхука: ноль вызовов HDE, publis
     { type: "pre_sla", ticketId: "42", userId: "98", title: "", deadlineTs: 1180, ts: 1000 },
   ]);
   assert.equal(slaAlertActive(db, "42", 0).deadline_ts, 1180, "persist-first: строка есть");
+});
+
+// Планировщик правил «Минут от последнего …» в HDE проверяет условия раз в ~5 минут
+// (замер 2026-09-11 по правилу 9: срабатывания в :10/:20/:35/:40 с секундами :53–:00,
+// задержка сверх порога до 3,9 мин). Значит момент доставки сигнала НЕ равен моменту
+// события, и дедлайн, посчитанный от доставки, врал бы ровно на эту задержку: тост
+// показывал бы «осталось 3 минуты», когда SLA уже сгорел. Поэтому дедлайн считается от
+// {last_post_date} — времени последнего ответа, которое подставляет само правило.
+test("дедлайн считается от last_post_date, а не от момента доставки", async () => {
+  const db = openDb(":memory:");
+  // 11.09.2026 09:36 МСК = 06:36 UTC; slaReplySec 600 → дедлайн 09:46 МСК.
+  const eventTs = Math.floor(Date.UTC(2026, 8, 11, 6, 36, 0) / 1000);
+  const lateTs = eventTs + 7 * 60 + 50; // сигнал доставлен на 7:50 позже события
+  const { sla, notifier } = make(db, { now: () => lateTs, warnSec: 180, slaReplySec: 600 });
+  assert.equal(await sla.onPreSla("42", { owner_id: "98", last_post_date: "11.09.2026 09:36" }), "published");
+  assert.equal(notifier.published[0].deadlineTs, eventTs + 600, "дедлайн = ответ клиента + SLA");
+  assert.ok(notifier.published[0].deadlineTs < lateTs + 180,
+    "от доставки дедлайн был бы дальше — значит взяли именно событие");
+});
+
+test("last_post_date в прошлом: дедлайн уже истёк, алярм всё равно публикуется", async () => {
+  const db = openDb(":memory:");
+  const eventTs = Math.floor(Date.UTC(2026, 8, 11, 6, 36, 0) / 1000);
+  const veryLate = eventTs + 20 * 60; // сигнал опоздал сильнее, чем длится SLA
+  const { sla, notifier } = make(db, { now: () => veryLate, slaReplySec: 600 });
+  assert.equal(await sla.onPreSla("42", { owner_id: "98", last_post_date: "11.09.2026 09:36" }), "published");
+  const ev = notifier.published[0];
+  assert.equal(ev.deadlineTs, eventTs + 600);
+  assert.ok(ev.deadlineTs < veryLate, "дедлайн в прошлом — клиент покажет «истёк», а не фальшивый остаток");
+});
+
+test("битая или пустая дата: fallback на now + warnSec, заявка не теряется", async () => {
+  const db = openDb(":memory:");
+  for (const bad of ["{last_post_date}", "", "не дата", "31.02.2026 99:99", undefined]) {
+    const { sla, notifier } = make(db, { now: () => 1000, warnSec: 180, slaReplySec: 600 });
+    const body = { owner_id: "98" };
+    if (bad !== undefined) body.last_post_date = bad;
+    assert.equal(await sla.onPreSla(String(Math.random()).slice(2, 8), body), "published", `bad=${bad}`);
+    assert.equal(notifier.published[0].deadlineTs, 1180, `fallback для bad=${bad}`);
+  }
+});
+
+test("last_post_date разбирается как МСК, а не как UTC", async () => {
+  const db = openDb(":memory:");
+  const { sla, notifier } = make(db, { now: () => Math.floor(Date.UTC(2026, 8, 11, 6, 40, 0) / 1000), slaReplySec: 600 });
+  await sla.onPreSla("42", { owner_id: "98", last_post_date: "11.09.2026 09:36" });
+  // 09:36 МСК = 06:36 UTC; если бы разбирали как UTC, дедлайн ушёл бы на три часа вперёд.
+  assert.equal(notifier.published[0].deadlineTs, Math.floor(Date.UTC(2026, 8, 11, 6, 46, 0) / 1000));
 });
 
 test("owner_id не подставлен (литерал): один getTicket, title из тикета, запись в errors", async () => {
