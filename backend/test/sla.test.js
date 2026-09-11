@@ -95,6 +95,35 @@ test("нераспознанная дата попадает в «Проблем
     "про отсутствующее поле не жалуемся");
 });
 
+// Живой формат диспетчера: время ПЕРВЫМ, с секундами («11:26:26 11.09.2026», проверено
+// 2026-09-11 на проде). Обратный порядок оставлен для совместимости с другими местами HDE.
+test("last_post_date: принимается и «время первым», и «дата первой»", async () => {
+  const eventTs = Math.floor(Date.UTC(2026, 8, 11, 8, 26, 26) / 1000); // 11:26:26 МСК
+  for (const raw of ["11:26:26 11.09.2026", "11.09.2026 11:26:26"]) {
+    const db = openDb(":memory:");
+    const { sla, notifier } = make(db, { now: () => eventTs + 500, slaReplySec: 600 });
+    assert.equal(await sla.onPreSla("42", { owner_id: "98", last_post_date: raw }), "published", raw);
+    assert.equal(notifier.published[0].deadlineTs, eventTs + 600, `дедлайн для «${raw}»`);
+    assert.equal(recentErrors(db, 10).filter((e) => /last_post_date/.test(e.message)).length, 0,
+      `жалобы быть не должно: «${raw}»`);
+  }
+});
+
+test("last_post_date без секунд тоже разбирается", async () => {
+  const db = openDb(":memory:");
+  const eventTs = Math.floor(Date.UTC(2026, 8, 11, 8, 26, 0) / 1000); // 11:26:00 МСК
+  const { sla, notifier } = make(db, { now: () => eventTs + 400, slaReplySec: 600 });
+  await sla.onPreSla("42", { owner_id: "98", last_post_date: "11:26 11.09.2026" });
+  assert.equal(notifier.published[0].deadlineTs, eventTs + 600);
+});
+
+test("last_post_date: несуществующая дата не превращается в соседний месяц", async () => {
+  const db = openDb(":memory:");
+  const { sla, notifier } = make(db, { now: () => 1000, warnSec: 180, slaReplySec: 600 });
+  await sla.onPreSla("42", { owner_id: "98", last_post_date: "10:00:00 31.02.2026" });
+  assert.equal(notifier.published[0].deadlineTs, 1180, "битая дата → fallback, а не 3 марта");
+});
+
 test("last_post_date разбирается как МСК, а не как UTC", async () => {
   const db = openDb(":memory:");
   const { sla, notifier } = make(db, { now: () => Math.floor(Date.UTC(2026, 8, 11, 6, 40, 0) / 1000), slaReplySec: 600 });

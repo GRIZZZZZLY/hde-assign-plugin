@@ -13,10 +13,14 @@ import { slaAlertActive, slaAlertInsert, slaAlertClear, logError, logErrorThrott
 // конвейер раздачи не должен задерживать алярм, которому жить три минуты.
 const OWNER_RE = /^\d{1,20}$/;
 
-// {last_post_date} диспетчера приходит как "DD.MM.YYYY HH:MM" в локальном времени
-// инсталляции (МСК, UTC+3, без DST) — формат подтверждён живым потребителем этой же
-// переменной. Секунд в нём нет, то есть точность подстановки — минута.
-const POST_DATE_RE = /^(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2})$/;
+// {last_post_date} диспетчера приходит как "HH:MM:SS DD.MM.YYYY" — время ПЕРВЫМ, с
+// секундами (живая проверка 2026-09-11: «11:26:26 11.09.2026»). Тот же порядок у поля
+// date_created в API v2. Обратный порядок "DD.MM.YYYY HH:MM" встречается в других местах
+// HDE (его разбирает соседний сервис), поэтому принимаем оба: цена — одна лишняя регулярка,
+// а ошибка распознавания стоит неверного дедлайна на экране у всей смены.
+// Время локальное для инсталляции (МСК, UTC+3, без DST).
+const TIME_FIRST_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s+(\d{2})\.(\d{2})\.(\d{4})$/;
+const DATE_FIRST_RE = /^(\d{2})\.(\d{2})\.(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
 const MSK_OFFSET_SEC = 3 * 3600;
 
 // Время события из {last_post_date} → unix. null, если поле пустое, не подставилось
@@ -24,13 +28,22 @@ const MSK_OFFSET_SEC = 3 * 3600;
 // Компоненты сверяем обратным преобразованием — иначе "31.02.2026" молча превратилось
 // бы в 3 марта, и дедлайн уехал бы на сутки вперёд.
 export function parsePostDate(raw) {
-  const m = POST_DATE_RE.exec(String(raw ?? "").trim());
-  if (!m) return null;
-  const [, dd, mm, yyyy, hh, mi] = m.map(Number);
-  const ms = Date.UTC(yyyy, mm - 1, dd, hh, mi, 0);
+  const s = String(raw ?? "").trim();
+  let yyyy, mm, dd, hh, mi, ss;
+  const tf = TIME_FIRST_RE.exec(s);
+  if (tf) {
+    [, hh, mi, ss, dd, mm, yyyy] = tf;
+  } else {
+    const df = DATE_FIRST_RE.exec(s);
+    if (!df) return null;
+    [, dd, mm, yyyy, hh, mi, ss] = df;
+  }
+  [yyyy, mm, dd, hh, mi] = [yyyy, mm, dd, hh, mi].map(Number);
+  ss = ss === undefined ? 0 : Number(ss);
+  const ms = Date.UTC(yyyy, mm - 1, dd, hh, mi, ss);
   const d = new Date(ms);
   if (d.getUTCFullYear() !== yyyy || d.getUTCMonth() !== mm - 1 || d.getUTCDate() !== dd
-      || d.getUTCHours() !== hh || d.getUTCMinutes() !== mi) return null;
+      || d.getUTCHours() !== hh || d.getUTCMinutes() !== mi || d.getUTCSeconds() !== ss) return null;
   return Math.floor(ms / 1000) - MSK_OFFSET_SEC;
 }
 
