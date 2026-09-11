@@ -91,6 +91,11 @@ export function createSlaAlerts({
   // тысячи живых таймеров. Сверх лимита отсчёт не ставится — заявку подхватит
   // страховочное правило «Минут от последнего ответа», пусть и с задержкой.
   maxPending = 500,
+  // Департаменты (id), для которых предупреждение вообще имеет смысл. Проверяется ТОЛЬКО
+  // в момент показа, по свежему ответу HDE: правила диспетчера сужены теми же id, но они
+  // смотрят на заявку в момент события, а заявку между событием и показом переводят в
+  // другой отдел (живой случай 202861). Пустой список = проверка выключена.
+  departments = [],
   setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout,
   logLine = () => {},
 }) {
@@ -102,6 +107,12 @@ export function createSlaAlerts({
   // сигнале дешевле по нормализованному ключу, а имя департамента приходит как есть.
   const replyByDept = new Map(
     Object.entries(replyMap || {}).map(([k, v]) => [String(k).trim().toLowerCase(), Number(v) || 0])
+  );
+
+  // Список id департаментов — сравнение строковое, как везде с id из HDE.
+  const allowedDepartments = new Set(
+    (Array.isArray(departments) ? departments : String(departments || "").split(","))
+      .map((d) => String(d).trim()).filter(Boolean)
   );
 
   // Сколько длится SLA на ответ для этой заявки. Департамента нет в теле или он
@@ -177,6 +188,18 @@ export function createSlaAlerts({
     }
     if (hde.isClosedStatus?.(ticket.statusId)) {
       say(`pre_sla_dropped #${ticketId} reason=closed`);
+      return;
+    }
+    // Департамент мог смениться ровно так же, как исполнитель, и правила диспетчера этого
+    // не ловят: они смотрят на заявку в момент СОБЫТИЯ, а между событием и показом лежат
+    // минуты. Живой случай 202861 (2026-09-11): отсчёт завёлся законно в «Отделе
+    // поддержки», за две минуты до показа заявку перевели в «Оборудование» — и
+    // предупреждение ушло человеку из отдела, для которого pre-SLA выключен совсем, да
+    // ещё с остатком по чужому плану SLA (10 минут вместо 20). Пустой список = проверка
+    // выключена, неизвестный департамент = показываем: ошибаться в сторону «показать»,
+    // как с неизвестным статусом.
+    if (allowedDepartments.size && ticket.departmentId && !allowedDepartments.has(String(ticket.departmentId))) {
+      say(`pre_sla_dropped #${ticketId} reason=department deps=${ticket.departmentId}`);
       return;
     }
     // Исполнитель мог смениться, пока шёл отсчёт: предупреждение нужно тому, кто отвечает

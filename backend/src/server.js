@@ -98,6 +98,10 @@ const sla = createSlaAlerts({
       .map(([k, v]) => [String(k).trim(), Number(v)])
   ),
   dedupSec: Number(process.env.PRE_SLA_DEDUP_SEC) || undefined,
+  // Департаменты (ID через запятую), которым предупреждение вообще положено. Здесь именно
+  // id, а не имена как в карте выше: значение сверяется с ответом HDE (`department_id`),
+  // а не с подстановкой диспетчера. Пусто = проверка выключена.
+  departments: String(process.env.PRE_SLA_DEPARTMENTS || "").split(","),
   logLine: (m) => console.log(`${new Date().toISOString()} ${m}`),
 });
 const app = createApp({

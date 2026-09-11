@@ -367,6 +367,11 @@ export function parseTicket(json) {
     // status_id — строка по спайку («open», «6», «v-processe», «closed»). Нужен, чтобы
     // не назначать исполнителя на закрытую заявку. Нет поля → null = «статус неизвестен».
     statusId: d.status_id != null ? String(d.status_id) : null,
+    // department_id приходит ЧИСЛОМ (живьём 2026-09-11: `department_id: 3`,
+    // `department_name: "Оборудование"`), приводим к строке, как statusId. Нужен
+    // предупреждению pre-SLA: заявку могли перевести в другой отдел за время отсчёта.
+    // Нет поля → null = «департамент неизвестен», и это не повод молчать.
+    departmentId: d.department_id != null ? String(d.department_id) : null,
   };
 }
 

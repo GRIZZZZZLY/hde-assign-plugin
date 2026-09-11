@@ -34,8 +34,8 @@ function fakeTimers() {
     delays() { return [...jobs.values()].map((j) => j.ms); },
   };
 }
-function make(db, { hde = stubHde(), notifier = stubNotifier(), now = () => 1000, warnSec = 180, dedupSec = 600, slaReplySec = 600, replyMap = {}, timers = fakeTimers(), maxPending = 500 } = {}) {
-  return { sla: createSlaAlerts({ db, hde, notifier, now, warnSec, dedupSec, slaReplySec, replyMap, maxPending,
+function make(db, { hde = stubHde(), notifier = stubNotifier(), now = () => 1000, warnSec = 180, dedupSec = 600, slaReplySec = 600, replyMap = {}, timers = fakeTimers(), maxPending = 500, departments = [] } = {}) {
+  return { sla: createSlaAlerts({ db, hde, notifier, now, warnSec, dedupSec, slaReplySec, replyMap, maxPending, departments,
     setTimeoutImpl: timers.set, clearTimeoutImpl: timers.clear }), hde, notifier, timers };
 }
 
@@ -256,6 +256,69 @@ test("проверка перед показом стоит ровно один 
   assert.equal(hde.calls.length, 1, "один вызов, и только в момент показа");
 });
 
+
+// ── Департамент проверяется в момент показа ──
+// Живой случай 202861 (2026-09-11): клиент ответил, заявка была в «Отделе поддержки»,
+// отсчёт завёлся законно. За семь минут до показа сотрудник перевёл её в «Оборудование»
+// и снял с себя исполнителя, заявку взял человек из другого отдела — и предупреждение
+// ушло ему, в департамент, для которого pre-SLA выключен совсем. Мало того, остаток
+// считался по плану поддержки (10 минут) вместо плана оборудования (20). Правила
+// диспетчера этого не ловят: они смотрят на заявку в момент СОБЫТИЯ, а между событием и
+// показом лежат минуты. Проверять надо там же, где проверяются владелец и статус, —
+// ответ getTicket уже на руках, второго вызова это не стоит.
+test("показ отменяется, если заявку увели в департамент вне списка", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const moved = stubHde({ getTicket: async () => ({ id: "42", ownerId: "61", title: "Т", statusId: "open", departmentId: "3" }) });
+  const { sla, notifier, timers } = make(db, { hde: moved, now: () => t, warnSec: 180, slaReplySec: 600, departments: ["1"] });
+  await sla.onClientReply("42", { owner_id: "98" });
+  t = 100420;
+  timers.runAll();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(notifier.published.length, 0, "в чужом отделе предупреждение показывать нечего");
+  assert.equal(slaAlertActive(db, "42", 0), undefined, "показа не было — и в журнал не пишем");
+  assert.equal(slaPendingGet(db, "42"), undefined, "ожидание снято: возвращаться к нему незачем");
+});
+
+test("показ идёт, если департамент заявки в списке", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const same = stubHde({ getTicket: async () => ({ id: "42", ownerId: "98", title: "Т", statusId: "open", departmentId: "1" }) });
+  const { sla, notifier, timers } = make(db, { hde: same, now: () => t, warnSec: 180, slaReplySec: 600, departments: ["1"] });
+  await sla.onClientReply("42", { owner_id: "98" });
+  t = 100420;
+  timers.runAll();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(notifier.published.length, 1);
+});
+
+// Пустой список = проверка выключена: инсталляция, где департаменты не разведены, не
+// должна остаться без предупреждений из-за незаполненной переменной.
+test("пустой список департаментов — проверка не применяется", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const moved = stubHde({ getTicket: async () => ({ id: "42", ownerId: "61", title: "Т", statusId: "open", departmentId: "3" }) });
+  const { sla, notifier, timers } = make(db, { hde: moved, now: () => t, warnSec: 180, slaReplySec: 600, departments: [] });
+  await sla.onClientReply("42", { owner_id: "98" });
+  t = 100420;
+  timers.runAll();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(notifier.published.length, 1);
+});
+
+// HDE может не отдать поле (старая версия API, урезанный ответ). Молчать из-за этого
+// нельзя: тот же принцип, что у неизвестного статуса — ошибаться в сторону «показать».
+test("департамент неизвестен — показываем, а не молчим", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const noDept = stubHde({ getTicket: async () => ({ id: "42", ownerId: "98", title: "Т", statusId: "open", departmentId: null }) });
+  const { sla, notifier, timers } = make(db, { hde: noDept, now: () => t, warnSec: 180, slaReplySec: 600, departments: ["1"] });
+  await sla.onClientReply("42", { owner_id: "98" });
+  t = 100420;
+  timers.runAll();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(notifier.published.length, 1);
+});
 
 // ── Страховка не отбирает показ у живого отсчёта ──
 // Правило по времени (84) стоит на пороге ниже, чем момент показа таймера: порог 5 минут

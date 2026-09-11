@@ -37,7 +37,7 @@ const base = {
 test("getTicket: парсит владельца (owner_id плоско)", async () => {
   const f = fakeFetch([{ status: 200, body: { data: { id: 42, owner_id: 7 } } }]);
   const hde = createHde({ ...base, fetchImpl: f, now: () => 1000 });
-  assert.deepEqual(await hde.getTicket("42"), { id: "42", ownerId: "7", title: "", statusId: null });
+  assert.deepEqual(await hde.getTicket("42"), { id: "42", ownerId: "7", title: "", statusId: null, departmentId: null });
   assert.ok(f.calls[0].url.includes("/tickets/42"));
   assert.ok(f.calls[0].opts.headers.Authorization.startsWith("Basic "));
   assert.equal(f.calls[0].opts.headers.Accept, "application/json");
@@ -700,6 +700,14 @@ test("countInWork: обрыв пагинации на потолке стран�
 test("parseTicket: отдаёт statusId (спайк: status_id — строка)", () => {
   assert.equal(parseTicket({ data: { id: 1, owner_id: 0, status_id: "closed" } }).statusId, "closed");
   assert.equal(parseTicket({ data: { id: 1, owner_id: 0 } }).statusId, null);
+});
+
+// Департамент нужен предупреждению pre-SLA: заявку могли перевести в другой отдел за
+// время отсчёта, и показывать её там нечего (живой случай 202861, 2026-09-11). Живьём
+// поле приходит числом: department_id: 3, department_name: "Оборудование".
+test("parseTicket: отдаёт departmentId строкой, отсутствие поля — null", () => {
+  assert.equal(parseTicket({ data: { id: 1, owner_id: 0, department_id: 3 } }).departmentId, "3");
+  assert.equal(parseTicket({ data: { id: 1, owner_id: 0 } }).departmentId, null);
 });
 
 test("isClosedStatus: по списку HDE_CLOSED_STATUSES, неизвестный статус — не закрыт", () => {
