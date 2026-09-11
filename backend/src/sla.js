@@ -152,6 +152,41 @@ export function createSlaAlerts({
     }
   }
 
+  // Показ с проверкой актуальности. Недоступность HDE не должна стоить предупреждения:
+  // ему жить warnSec секунд, второго шанса не будет — поэтому при сетевой ошибке,
+  // таймауте или исчерпанном бюджете показываем по данным, с которыми отсчёт заводился.
+  // А вот «заявки нет» и «заявка закрыта» — это ответ по существу: показывать нечего.
+  async function verifyAndPublish({ ticketId, userId, title, deadlineTs, ts }) {
+    let ticket;
+    try {
+      ticket = await hde.getTicket(ticketId);
+    } catch (e) {
+      // 4xx = заявки нет или доступа к ней нет (HDE отвечает 403 «Ticket is deleted»).
+      if (e.code === "http" && e.status >= 400 && e.status < 500) {
+        say(`pre_sla_dropped #${ticketId} reason=gone`);
+        return;
+      }
+      say(`pre_sla #${ticketId} → ${userId} проверка не удалась (${e.code || "error"}), показываем по прежним данным`);
+      publish({ ticketId, userId, title, deadlineTs, ts, src: "client_reply/unverified" });
+      return;
+    }
+    if (!ticket || !ticket.ownerId) {
+      // Исполнителя сняли: неназначенная заявка — забота раздачи, а не отсчёта ответа.
+      say(`pre_sla_dropped #${ticketId} reason=no_owner`);
+      return;
+    }
+    if (hde.isClosedStatus?.(ticket.statusId)) {
+      say(`pre_sla_dropped #${ticketId} reason=closed`);
+      return;
+    }
+    // Исполнитель мог смениться, пока шёл отсчёт: предупреждение нужно тому, кто отвечает
+    // за заявку СЕЙЧАС, иначе тост уйдёт человеку, у которого её уже нет.
+    publish({
+      ticketId, userId: String(ticket.ownerId), title: ticket.title || title,
+      deadlineTs, ts, src: "client_reply",
+    });
+  }
+
   // Ставим (или переносим) отсчёт. Момент показа — deadline − warnSec; если он уже
   // прошёл, предупреждение выпускается немедленно: опоздавшее с честным дедлайном
   // полезнее, чем отсутствующее, а клиент по дедлайну в прошлом покажет «истёк».
@@ -180,7 +215,14 @@ export function createSlaAlerts({
       if (slaPendingGet(db, ticketId) === undefined) return;
       slaPendingDelete(db, ticketId);
       if (slaAlertActive(db, ticketId, t - dedupSec)) { say(`pre_sla_dup #${ticketId}`); return; }
-      publish({ ticketId, userId, title, deadlineTs, ts: t, src: "client_reply" });
+      // Проверка актуальности — единственный способ узнать, что заявку УДАЛИЛИ: среди 23
+      // событий диспетчера события удаления нет, и стоп-вебхук по такой заявке не придёт
+      // никогда (живой случай 2026-09-11: тестовую заявку удалили, тост висел семь минут).
+      // Заодно отсекается закрытая заявка и подхватывается смена исполнителя. Это не фон
+      // и не опрос: один вызов ровно в момент показа, десятки раз в сутки против лимита
+      // 300/мин. Планирование по-прежнему бесплатное — в HDE мы туда не ходим.
+      verifyAndPublish({ ticketId, userId, title, deadlineTs, ts: t })
+        .catch((e) => logError(db, "sla", `#${ticketId}: показ: ${e.message}`, now()));
     }, (fireAt - ts) * 1000);
     if (h && typeof h.unref === "function") h.unref(); // таймер не держит event loop и тесты
     timers.set(String(ticketId), h);

@@ -65,6 +65,7 @@ test("client_reply: по срабатыванию таймера публику�
   await sla.onClientReply("42", { owner_id: "98" });
   t = 100000 + 420;                      // подошёл момент показа
   assert.equal(timers.runAll(), 1);
+  await new Promise((r) => setImmediate(r)); // показ ждёт проверки «заявка ещё жива»
   assert.equal(notifier.published.length, 1);
   const ev = notifier.published[0];
   assert.equal(ev.type, "pre_sla");
@@ -164,6 +165,95 @@ test("recover: не наступивший срок переставляет т�
   assert.equal(stats.scheduled, 1);
   assert.equal(stats.published, 0);
   assert.deepEqual(second.timers.delays(), [320 * 1000]);
+});
+
+
+
+// ── Проверка актуальности перед показом ──
+// Удаление заявки правилом диспетчера не поймать: среди 23 событий HDE такого нет.
+// Поэтому в момент показа плагин один раз спрашивает заявку у HDE. Это не фон и не опрос:
+// вызов происходит ровно тогда, когда предупреждение собирается на экран, то есть
+// десятки раз в сутки против лимита 300/мин. Цена одного вызова против тоста о заявке,
+// которой уже нет (живой случай 2026-09-11: тест удалили, тост висел семь минут).
+test("показ отменяется, если заявку удалили", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const gone = stubHde({ getTicket: async () => { const e = new Error("Ticket is deleted"); e.code = "http"; e.status = 403; throw e; } });
+  const { sla, notifier, timers } = make(db, { hde: gone, now: () => t, warnSec: 180, slaReplySec: 600 });
+  await sla.onClientReply("42", { owner_id: "98" });
+  t = 100420;
+  timers.runAll();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(notifier.published.length, 0, "тоста о удалённой заявке быть не должно");
+  assert.equal(slaPendingGet(db, "42"), undefined, "ожидание снято");
+  assert.equal(slaAlertActive(db, "42", 0), undefined, "и в журнал не пишем — показа не было");
+});
+
+test("показ отменяется, если заявку закрыли без ответа", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const closed = stubHde({ getTicket: async () => ({ id: "42", ownerId: "98", title: "Т", statusId: "closed" }) });
+  const { sla, notifier, timers } = make(db, { hde: closed, now: () => t, warnSec: 180, slaReplySec: 600 });
+  await sla.onClientReply("42", { owner_id: "98" });
+  t = 100420;
+  timers.runAll();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(notifier.published.length, 0);
+  assert.equal(slaPendingGet(db, "42"), undefined);
+});
+
+test("исполнителя сменили — предупреждение уходит новому, а не прежнему", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const moved = stubHde({ getTicket: async () => ({ id: "42", ownerId: "77", title: "Тема", statusId: "open" }) });
+  const { sla, notifier, timers } = make(db, { hde: moved, now: () => t, warnSec: 180, slaReplySec: 600 });
+  await sla.onClientReply("42", { owner_id: "98" });
+  t = 100420;
+  timers.runAll();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(notifier.published.length, 1);
+  assert.equal(notifier.published[0].userId, "77", "отвечает тот, на кого заявка сейчас");
+  assert.equal(notifier.published[0].title, "Тема", "заодно подтянулась тема");
+});
+
+test("исполнителя сняли совсем — показа нет: неназначенная заявка забота раздачи", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const unassigned = stubHde({ getTicket: async () => ({ id: "42", ownerId: null, title: "", statusId: "open" }) });
+  const { sla, notifier, timers } = make(db, { hde: unassigned, now: () => t, warnSec: 180, slaReplySec: 600 });
+  await sla.onClientReply("42", { owner_id: "98" });
+  t = 100420;
+  timers.runAll();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(notifier.published.length, 0);
+});
+
+// Недоступность HDE не должна стоить предупреждения: у него живёт три минуты, второго
+// шанса не будет. Показываем по данным, с которыми отсчёт заводился.
+test("HDE недоступен в момент показа — предупреждение всё равно уходит", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const boom = stubHde({ getTicket: async () => { const e = new Error("таймаут 15000 мс"); e.code = "timeout"; throw e; } });
+  const { sla, notifier, timers } = make(db, { hde: boom, now: () => t, warnSec: 180, slaReplySec: 600 });
+  await sla.onClientReply("42", { owner_id: "98" });
+  t = 100420;
+  timers.runAll();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(notifier.published.length, 1, "лучше показать по старым данным, чем промолчать");
+  assert.equal(notifier.published[0].userId, "98");
+  assert.equal(notifier.published[0].deadlineTs, 100000 + 600, "дедлайн прежний, от ответа клиента");
+});
+
+test("проверка перед показом стоит ровно один вызов HDE", async () => {
+  const db = openDb(":memory:");
+  let t = 100000;
+  const { sla, hde, timers } = make(db, { now: () => t, warnSec: 180, slaReplySec: 600 });
+  await sla.onClientReply("42", { owner_id: "98" });
+  assert.equal(hde.calls.length, 0, "при планировании в HDE не ходим");
+  t = 100420;
+  timers.runAll();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(hde.calls.length, 1, "один вызов, и только в момент показа");
 });
 
 
