@@ -14,9 +14,18 @@ const tpl = readFileSync(new URL("../../panel/notify-demo.tpl.html", import.meta
 const notify = readFileSync(new URL("../../panel/notify.html", import.meta.url), "utf8");
 const built = readFileSync(new URL("../../panel/notify-demo.html", import.meta.url), "utf8");
 
+// Сверка идёт по содержимому, а не по байтам: у репозитория core.autocrlf=true и нет
+// .gitattributes, поэтому после checkout переводы строк в рабочей копии могут отличаться
+// от тех, с которыми файл собирали. Байтовое сравнение падало бы при каждом переключении
+// веток на Windows и молча приучало бы «просто пересобрать» — а тест заведён ловить
+// ДРУГОЕ: правку боевого файла без пересборки демки. Она видна и после нормализации.
+function sameContent(a, b) {
+  return a.replace(/\r\n/g, "\n") === b.replace(/\r\n/g, "\n");
+}
+
 test("panel/notify-demo.html пересобран из текущего notify.html", () => {
-  assert.equal(
-    buildDemo(tpl, notify), built,
+  assert.ok(
+    sameContent(buildDemo(tpl, notify), built),
     "запустите: node panel/build-demo.mjs — демка отстала от боевого файла"
   );
 });
