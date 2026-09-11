@@ -77,6 +77,24 @@ test("битая или пустая дата: fallback на now + warnSec, за
   }
 });
 
+// Диагностика: если дата пришла, но не разобралась, админ должен узнать сырое значение —
+// иначе «дедлайн по fallback» выглядит как норма, и причину не установить никогда.
+test("нераспознанная дата попадает в «Проблемы» с сырым значением, а пустая — молчит", async () => {
+  const db = openDb(":memory:");
+  const { sla } = make(db, { now: () => 1000 });
+  await sla.onPreSla("42", { owner_id: "98", last_post_date: "2026-09-11T09:36:00Z" });
+  const err = recentErrors(db, 10).find((e) => /last_post_date/.test(e.message));
+  assert.ok(err, "жалоба записана");
+  assert.match(err.message, /2026-09-11T09:36:00Z/, "сырое значение видно админу");
+
+  const db2 = openDb(":memory:");
+  const b = make(db2, { now: () => 1000 });
+  await b.sla.onPreSla("43", { owner_id: "98" });                      // поля нет вовсе
+  await b.sla.onPreSla("44", { owner_id: "98", last_post_date: "" });   // пустое
+  assert.equal(recentErrors(db2, 10).filter((e) => /last_post_date/.test(e.message)).length, 0,
+    "про отсутствующее поле не жалуемся");
+});
+
 test("last_post_date разбирается как МСК, а не как UTC", async () => {
   const db = openDb(":memory:");
   const { sla, notifier } = make(db, { now: () => Math.floor(Date.UTC(2026, 8, 11, 6, 40, 0) / 1000), slaReplySec: 600 });

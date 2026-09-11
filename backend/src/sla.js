@@ -114,8 +114,18 @@ export function createSlaAlerts({
       // цифра на экране не зависит от того, насколько опоздал планировщик HDE. Битую,
       // пустую или неподставленную дату молча заменяем прежним «доставка + warnSec» —
       // предупреждение с неточным остатком полезнее отсутствия предупреждения.
-      const eventTs = parsePostDate(body && (body.last_post_date ?? body.lastPostDate));
+      const rawDate = body && (body.last_post_date ?? body.lastPostDate);
+      const eventTs = parsePostDate(rawDate);
       const deadlineTs = eventTs !== null ? eventTs + slaReplySec : ts + warnSec;
+      // Жалуемся, когда дата ПРИШЛА, но не разобралась: это единственный признак того,
+      // что диспетчер отдаёт её иначе, чем мы ждём (другой формат, литерал вместо
+      // подстановки). Молчим, когда поля нет вовсе — значит его убрали из тела осознанно.
+      // Сырое значение в тексте: без него причину не установить, а подставляется оно
+      // на каждом срабатывании, поэтому троттл на час обязателен.
+      if (eventTs === null && rawDate !== undefined && rawDate !== null && String(rawDate).trim() !== "") {
+        logErrorThrottled(db, "webhook",
+          `pre_sla: {last_post_date} не разобран, дедлайн по fallback — пришло «${String(rawDate).slice(0, 40)}»`, ts);
+      }
       // Persist-first: строка появляется до публикации. Если доставка сорвётся, алярм
       // отдаст догон при следующем подключении агента (slaAlertsActiveForUser).
       slaAlertInsert(db, { ticketId, userId, title, firedTs: ts, deadlineTs });
