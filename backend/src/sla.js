@@ -54,7 +54,13 @@ export function createSlaAlerts({
   // как fallback, когда правило не подставило {last_post_date}: связано с порогом правила
   // в диспетчере (порог = SLA − warnSec), меняется одно — меняется другое.
   warnSec = 180,
-  // Длина SLA на ответ сотрудника после ответа клиента (в инсталляции — 10 минут).
+  // Длина SLA на ответ ПО ДЕПАРТАМЕНТАМ: {"оборудование": 1200, ...}. Ключи сравниваются
+  // без учёта регистра и пробелов по краям, потому что диспетчер подставляет {department}
+  // человеческим именем («Оборудование»), а не id. В инсталляции планы разные: «Отдел
+  // поддержки» — 10 минут, «Оборудование» и «Вторая линия» — 20. Считая всем 10, мы
+  // показывали оборудованию «истёк» за десять минут до реального сгорания.
+  replyMap = {},
+  // Длина SLA на ответ по умолчанию — для департаментов, которых нет в карте.
   // Дедлайн считается как «время ответа клиента + slaReplySec», и это главный путь:
   // планировщик правил «Минут от последнего …» в HDE проверяет условия раз в ~5 минут
   // (замер 2026-09-11: задержка сверх порога до 3,9 мин), поэтому момент ДОСТАВКИ
@@ -68,6 +74,21 @@ export function createSlaAlerts({
 }) {
   function say(msg) {
     try { logLine(msg); } catch { /* лог не важнее алярма */ }
+  }
+
+  // Карта приводится к нижнему регистру один раз на сборку: сравнивать на каждом
+  // сигнале дешевле по нормализованному ключу, а имя департамента приходит как есть.
+  const replyByDept = new Map(
+    Object.entries(replyMap || {}).map(([k, v]) => [String(k).trim().toLowerCase(), Number(v) || 0])
+  );
+
+  // Сколько длится SLA на ответ для этой заявки. Департамента нет в теле или он
+  // незнаком — берём дефолт: ошибиться в сторону «покажем меньше остатка» безопаснее,
+  // чем промолчать, и это ровно прежнее поведение.
+  function slaSecFor(department) {
+    const key = String(department ?? "").trim().toLowerCase();
+    const hit = key && replyByDept.get(key);
+    return hit && hit > 0 ? hit : slaReplySec;
   }
 
   // Сырое значение поля из тела: null — поля нет вовсе (а не пустая строка), это разные
@@ -129,7 +150,8 @@ export function createSlaAlerts({
       // предупреждение с неточным остатком полезнее отсутствия предупреждения.
       const rawDate = body && (body.last_post_date ?? body.lastPostDate);
       const eventTs = parsePostDate(rawDate);
-      const deadlineTs = eventTs !== null ? eventTs + slaReplySec : ts + warnSec;
+      const slaSec = slaSecFor(body && body.department);
+      const deadlineTs = eventTs !== null ? eventTs + slaSec : ts + warnSec;
       // Жалуемся, когда дата ПРИШЛА, но не разобралась: это единственный признак того,
       // что диспетчер отдаёт её иначе, чем мы ждём (другой формат, литерал вместо
       // подстановки). Молчим, когда поля нет вовсе — значит его убрали из тела осознанно.
@@ -142,7 +164,7 @@ export function createSlaAlerts({
       // Persist-first: строка появляется до публикации. Если доставка сорвётся, алярм
       // отдаст догон при следующем подключении агента (slaAlertsActiveForUser).
       slaAlertInsert(db, { ticketId, userId, title, firedTs: ts, deadlineTs });
-      say(`pre_sla #${ticketId} → ${userId} дедлайн=${new Date(deadlineTs * 1000).toISOString()} src=${src}`);
+      say(`pre_sla #${ticketId} → ${userId} дедлайн=${new Date(deadlineTs * 1000).toISOString()} src=${src} sla=${slaSec}с деп=${String((body && body.department) || "-")}`);
       try {
         notifier.publish({ type: "pre_sla", ticketId: String(ticketId), userId, title, deadlineTs, ts });
       } catch (e) {

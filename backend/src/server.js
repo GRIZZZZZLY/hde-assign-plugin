@@ -88,6 +88,15 @@ const sla = createSlaAlerts({
   // подставило: планировщик правил «Минут от последнего …» в HDE проверяет условия
   // раз в ~5 минут, и считать дедлайн от момента доставки значит врать на эту задержку.
   slaReplySec: Number(process.env.PRE_SLA_REPLY_SEC) || undefined,
+  // Карта «департамент → длина SLA на ответ (сек)» из env: "Оборудование=1200,Вторая линия=1200".
+  // Планы в HDE разные (поддержка 10 мин, оборудование и вторая линия 20), а диспетчер
+  // подставляет {department} ИМЕНЕМ — поэтому ключи здесь человеческие, без id.
+  replyMap: Object.fromEntries(
+    String(process.env.PRE_SLA_REPLY_MAP || "").split(",")
+      .map((pair) => pair.split("="))
+      .filter(([k, v]) => String(k || "").trim() && Number(v) > 0)
+      .map(([k, v]) => [String(k).trim(), Number(v)])
+  ),
   dedupSec: Number(process.env.PRE_SLA_DEDUP_SEC) || undefined,
   logLine: (m) => console.log(`${new Date().toISOString()} ${m}`),
 });

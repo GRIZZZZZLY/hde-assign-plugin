@@ -22,8 +22,8 @@ function stubNotifier() {
   const published = [];
   return { published, publish: (e) => { published.push(e); return published.length; } };
 }
-function make(db, { hde = stubHde(), notifier = stubNotifier(), now = () => 1000, warnSec = 180, dedupSec = 600, slaReplySec = 600 } = {}) {
-  return { sla: createSlaAlerts({ db, hde, notifier, now, warnSec, dedupSec, slaReplySec }), hde, notifier };
+function make(db, { hde = stubHde(), notifier = stubNotifier(), now = () => 1000, warnSec = 180, dedupSec = 600, slaReplySec = 600, replyMap = {} } = {}) {
+  return { sla: createSlaAlerts({ db, hde, notifier, now, warnSec, dedupSec, slaReplySec, replyMap }), hde, notifier };
 }
 
 test("owner_id из тела вебхука: ноль вызовов HDE, publish с дедлайном now + warnSec", async () => {
@@ -97,6 +97,36 @@ test("нераспознанная дата попадает в «Проблем
 
 // Живой формат диспетчера: время ПЕРВЫМ, с секундами («11:26:26 11.09.2026», проверено
 // 2026-09-11 на проде). Обратный порядок оставлен для совместимости с другими местами HDE.
+// SLA на ответ в инсталляции разный: «Отдел поддержки» — 10 минут, «Оборудование» и
+// «Вторая линия» — 20 (проверено по sla_policies 2026-09-11). Считая всем 10, плагин
+// показывал оборудованию «истёк» за десять минут до реального сгорания.
+test("длина SLA берётся по департаменту из тела вебхука", async () => {
+  const eventTs = Math.floor(Date.UTC(2026, 8, 11, 8, 41, 47) / 1000); // 11:41:47 МСК
+  const MAP = { "отдел поддержки": 600, "оборудование": 1200, "вторая линия": 1200 };
+  const cases = [
+    ["Оборудование", 1200],
+    ["оборудование ", 1200],   // регистр и пробелы не важны: подставляется имя как есть
+    ["Отдел поддержки", 600],
+    ["Неизвестный отдел", 600], // дефолт: лучше занизить остаток, чем промолчать
+    [undefined, 600],
+  ];
+  for (const [dept, sec] of cases) {
+    const db = openDb(":memory:");
+    const { sla, notifier } = make(db, { now: () => eventTs + 60, slaReplySec: 600, replyMap: MAP });
+    const body = { owner_id: "98", last_post_date: "11:41:47 11.09.2026" };
+    if (dept !== undefined) body.department = dept;
+    await sla.onPreSla("42", body);
+    assert.equal(notifier.published[0].deadlineTs, eventTs + sec, `департамент «${dept}» → SLA ${sec}с`);
+  }
+});
+
+test("карта SLA не ломает fallback: без даты дедлайн по-прежнему now + warnSec", async () => {
+  const db = openDb(":memory:");
+  const { sla, notifier } = make(db, { now: () => 1000, warnSec: 180, replyMap: { "оборудование": 1200 } });
+  await sla.onPreSla("42", { owner_id: "98", department: "Оборудование" });
+  assert.equal(notifier.published[0].deadlineTs, 1180);
+});
+
 test("last_post_date: принимается и «время первым», и «дата первой»", async () => {
   const eventTs = Math.floor(Date.UTC(2026, 8, 11, 8, 26, 26) / 1000); // 11:26:26 МСК
   for (const raw of ["11:26:26 11.09.2026", "11.09.2026 11:26:26"]) {
