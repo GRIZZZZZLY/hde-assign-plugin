@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="556" viewBox="0 0 1200 556"
+     role="img" aria-labelledby="flow-title flow-desc">
+  <title id="flow-title">Путь заявки от вебхука до исполнителя</title>
+  <desc id="flow-desc">Правило диспетчера HDE шлёт вебхук, плагин пишет задачу в SQLite и только потом отвечает 200, затем в одной последовательной цепочке отбирает кандидатов (табель, статус «в сети», канал, пауза между звонками, порог «в работе»), выбирает исполнителя одним из трёх алгоритмов и проставляет его через HDE API. Если кандидатов нет, заявка ждёт в очереди: проверка раз в две-три минуты, срок хранения 24 часа.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#4A535C"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="556" rx="26" fill="#0B0E11"/>
+  <rect x="0.5" y="0.5" width="1199" height="555" rx="25.5" fill="none" stroke="#1C2126"/>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+
+    <!-- band 1: приём события -->
+    <g id="band-intake">
+      <rect x="48" y="48" width="330" height="112" rx="14" fill="#14181C" stroke="#23282D"/>
+      <text x="76" y="88" font-size="23" font-weight="600" fill="#E9EDF0">1 · Событие в HDE</text>
+      <text x="76" y="118" font-size="20" fill="#C2CAD1">Правило диспетчера</text>
+      <text x="76" y="144" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            font-size="18" fill="#8B949E">POST /webhook</text>
+
+      <line x1="386" y1="104" x2="428" y2="104" stroke="#4A535C" stroke-width="2" marker-end="url(#arrow)"/>
+
+      <rect x="436" y="48" width="330" height="112" rx="14" fill="#14181C" stroke="#23282D"/>
+      <text x="464" y="88" font-size="23" font-weight="600" fill="#E9EDF0">2 · Приём</text>
+      <text x="464" y="118" font-size="20" fill="#C2CAD1">Сначала запись в базу,</text>
+      <text x="464" y="144" font-size="20" fill="#C2CAD1">потом ответ 200</text>
+
+      <line x1="774" y1="104" x2="816" y2="104" stroke="#4A535C" stroke-width="2" marker-end="url(#arrow)"/>
+
+      <rect x="824" y="48" width="328" height="112" rx="14" fill="#14181C" stroke="#23282D"/>
+      <text x="852" y="88" font-size="23" font-weight="600" fill="#E9EDF0">3 · По одной заявке</text>
+      <text x="852" y="118" font-size="20" fill="#C2CAD1">Никакой параллельной</text>
+      <text x="852" y="144" font-size="20" fill="#C2CAD1">гонки за кандидата</text>
+    </g>
+
+    <line x1="212" y1="168" x2="212" y2="208" stroke="#4A535C" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- band 2: отбор и выбор -->
+    <g id="band-pick">
+      <rect x="48" y="216" width="680" height="196" rx="14" fill="#14181C" stroke="#23282D"/>
+      <text x="76" y="256" font-size="23" font-weight="600" fill="#E9EDF0">4 · Кто может взять</text>
+      <text x="76" y="284" font-size="19" fill="#8B949E">Пять фильтров подряд, почти все — по своей базе</text>
+
+      <g font-size="19" fill="#C2CAD1">
+        <rect x="76" y="302" width="196" height="38" rx="19" fill="#1B2026" stroke="#2A3138"/>
+        <circle cx="100" cy="321" r="5" fill="#3FB950"/>
+        <text x="116" y="328">в смене по табелю</text>
+
+        <rect x="284" y="302" width="168" height="38" rx="19" fill="#1B2026" stroke="#2A3138"/>
+        <circle cx="308" cy="321" r="5" fill="#3FB950"/>
+        <text x="324" y="328">статус «в сети»</text>
+
+        <rect x="464" y="302" width="236" height="38" rx="19" fill="#1B2026" stroke="#2A3138"/>
+        <circle cx="488" cy="321" r="5" fill="#3FB950"/>
+        <text x="504" y="328">канал: Telegram / прочие</text>
+
+        <rect x="76" y="352" width="252" height="38" rx="19" fill="#1B2026" stroke="#2A3138"/>
+        <circle cx="100" cy="371" r="5" fill="#D29922"/>
+        <text x="116" y="378">пауза между звонками</text>
+
+        <rect x="340" y="352" width="290" height="38" rx="19" fill="#1B2026" stroke="#2A3138"/>
+        <circle cx="364" cy="371" r="5" fill="#D29922"/>
+        <text x="380" y="378">порог «в работе» — мягкий</text>
+      </g>
+
+      <line x1="736" y1="314" x2="778" y2="314" stroke="#4A535C" stroke-width="2" marker-end="url(#arrow)"/>
+
+      <rect x="786" y="216" width="366" height="196" rx="14" fill="#14181C" stroke="#23282D"/>
+      <text x="814" y="256" font-size="23" font-weight="600" fill="#E9EDF0">5 · Кому отдать</text>
+      <g font-size="20" fill="#C2CAD1">
+        <text x="814" y="296">Очередь — кто дольше ждал</text>
+        <text x="814" y="330">По нагрузке — меньше в работе</text>
+        <text x="814" y="364">Поровну — меньше за день</text>
+      </g>
+      <text x="814" y="394" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            font-size="17" fill="#8B949E">переключается в панели</text>
+    </g>
+
+    <line x1="969" y1="420" x2="969" y2="448" stroke="#4A535C" stroke-width="2" marker-end="url(#arrow)"/>
+    <line x1="388" y1="420" x2="388" y2="448" stroke="#4A535C" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- band 3: результат и очередь ожидания -->
+    <g id="band-result">
+      <rect x="48" y="456" width="680" height="76" rx="14" fill="#101B14" stroke="#1F3A27"/>
+      <circle cx="80" cy="486" r="6" fill="#3FB950"/>
+      <text x="100" y="494" font-size="20" fill="#E9EDF0">Исполнитель проставлен в HDE</text>
+      <text x="100" y="518" font-size="18" fill="#8B949E">агенту тут же всплывает тост с номером заявки</text>
+
+      <rect x="786" y="456" width="366" height="76" rx="14" fill="#1A160F" stroke="#3A2F1A"/>
+      <circle cx="818" cy="486" r="6" fill="#D29922"/>
+      <text x="838" y="494" font-size="20" fill="#E9EDF0">Некому — ждёт в очереди</text>
+      <text x="838" y="518" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            font-size="17" fill="#8B949E">проверка 2–3 мин · TTL 24 ч</text>
+    </g>
+  </g>
+</svg>

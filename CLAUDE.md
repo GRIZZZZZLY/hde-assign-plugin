@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 HDE Assign Plugin — событийный бекенд, который автоназначает эскалированные тикеты HelpDeskEddy (HDE) свободным сотрудникам первой линии. Диспетчер HDE шлёт вебхук при отметке «ИИ = Не ОК» → плагин выбирает онлайн-исполнителя и проставляет его через HDE API. Есть мини-панель для админки HDE (`panel/plugin.html`, vanilla JS через `HDE.request`).
 
-Полная функциональная спецификация, топология деплоя и настройка правила диспетчера — в [README.md](README.md). Живые факты об HDE API (пути, форматы ответов, ловушки) — в [docs/spike-results.md](docs/spike-results.md).
+Обзор, топология деплоя и настройки — в [README.md](README.md). Правила диспетчера HDE (условия, пороги, разборы инцидентов) вынесены в [docs/hde-dispatcher-rules.md](docs/hde-dispatcher-rules.md). Живые факты об HDE API (пути, форматы ответов, ловушки) — в [docs/spike-results.md](docs/spike-results.md).
 
 ## Команды
 

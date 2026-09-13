@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="360" viewBox="0 0 1200 360"
+     role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">HDE Assign Plugin</title>
+  <desc id="hero-desc">Событийный бекенд для HelpDeskEddy: эскалированная заявка уходит свободному сотруднику первой линии за секунды. Справа — сводка «Раздача сегодня» со статусами сотрудников и строка журнала о назначении.</desc>
+
+  <rect width="1200" height="360" rx="26" fill="#0B0E11"/>
+  <rect x="0.5" y="0.5" width="1199" height="359" rx="25.5" fill="none" stroke="#1C2126"/>
+
+  <g id="title-block" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <text x="64" y="104" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="18" letter-spacing="2.4" fill="#8B949E">HELPDESKEDDY · СОБЫТИЙНЫЙ БЕКЕНД</text>
+
+    <text x="64" y="176" font-size="58" font-weight="700" fill="#E9EDF0">HDE Assign Plugin</text>
+
+    <text x="64" y="224" font-size="25" fill="#C2CAD1">Эскалированная заявка уходит свободному</text>
+    <text x="64" y="258" font-size="25" fill="#C2CAD1">сотруднику за секунды — без ручного разбора.</text>
+
+    <g transform="translate(64 292)">
+      <rect x="0" y="0" width="10" height="10" rx="5" fill="#3FB950"/>
+      <text x="24" y="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+            font-size="18" fill="#8B949E">Node 22.5 · SQLite · ноль фоновых опросов HDE</text>
+    </g>
+  </g>
+
+  <g id="live-panel" transform="translate(688 48)">
+    <rect width="448" height="264" rx="16" fill="#14181C" stroke="#23282D"/>
+
+    <text x="24" y="40" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="17" letter-spacing="1.6" fill="#8B949E">РАЗДАЧА СЕГОДНЯ</text>
+
+    <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20">
+      <g transform="translate(0 78)">
+        <circle cx="32" cy="-6" r="6" fill="#3FB950"/>
+        <text x="56" y="0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#E9EDF0">45425</text>
+        <text x="188" y="0" fill="#E9EDF0">12 заявок</text>
+        <text x="320" y="0" font-size="18" fill="#8B949E">в сети</text>
+      </g>
+      <g transform="translate(0 118)">
+        <circle cx="32" cy="-6" r="6" fill="#3FB950"/>
+        <text x="56" y="0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#E9EDF0">46292</text>
+        <text x="188" y="0" fill="#E9EDF0">11 заявок</text>
+        <text x="320" y="0" font-size="18" fill="#8B949E">в сети</text>
+      </g>
+      <g transform="translate(0 158)">
+        <circle cx="32" cy="-6" r="6" fill="#D29922"/>
+        <text x="56" y="0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#E9EDF0">51281</text>
+        <text x="188" y="0" fill="#E9EDF0">9 заявок</text>
+        <text x="320" y="0" font-size="18" fill="#8B949E">в ожидании</text>
+      </g>
+      <g transform="translate(0 198)">
+        <circle cx="32" cy="-6" r="6" fill="#6E7681"/>
+        <text x="56" y="0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#6E7681">47290</text>
+        <text x="188" y="0" fill="#6E7681">выходной</text>
+        <text x="320" y="0" font-size="18" fill="#6E7681">по табелю</text>
+      </g>
+    </g>
+
+    <line x1="24" y1="216" x2="424" y2="216" stroke="#23282D"/>
+    <text x="24" y="244" font-family="ui-monospace, SFMono-Regular, Menlo, monospace"
+          font-size="17" fill="#3FB950">assigned #203274 → 45425 · fair_daily</text>
+  </g>
+</svg>
