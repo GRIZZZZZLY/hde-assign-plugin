@@ -300,7 +300,15 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
     // и после долгого обрыва он отдавал события старше окна догона — те приходили
     // клиенту как свежие. Теперь обе дороги к агенту ограничены одной границей.
     const unsubscribe = notifier.subscribe(res, userId, lastEventId, catchupFrom);
-    if (!unsubscribe) { res.end(); return; } // cap подписчиков исчерпан
+    if (!unsubscribe) {
+      // Отказ был молчаливым, и это скрыло двухсуточный инцидент: агенту уведомления не
+      // приходят вовсе (EventSource получает 13 байт retry и бьётся в реконнект каждые
+      // 3 сек), а панель показывает «100 подписчиков» — то есть полное здоровье.
+      // Троттл обязателен: отказов тысячи в час, без него они вытеснят всё из «Проблем».
+      logErrorThrottled(db, "notify", "нет свободных слотов уведомлений — агент не подключился", now());
+      res.end();
+      return;
+    }
     req.on("close", unsubscribe);
   });
 

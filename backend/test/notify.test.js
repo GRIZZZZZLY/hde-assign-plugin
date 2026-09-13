@@ -4,7 +4,7 @@ import { createNotifier } from "../src/notify.js";
 
 // Мок res: копит записанные строки.
 function mockRes() {
-  return { chunks: [], write(s) { this.chunks.push(s); return true; } };
+  return { chunks: [], ended: false, write(s) { this.chunks.push(s); return true; }, end() { this.ended = true; } };
 }
 function payloads(res) {
   // Возвращает распарсенные data-события (без heartbeat-комментариев).
@@ -130,6 +130,46 @@ test("cap подписчиков: сверх лимита subscribe возвра
   assert.ok(n.subscribe(mockRes(), "1"));
   assert.ok(n.subscribe(mockRes(), "2"));
   assert.equal(n.subscribe(mockRes(), "3"), null);
+});
+
+// Прод 13.09.2026: 100 слотов держали записи, у которых браузер давно ушёл (nginx не
+// закрыл upstream, поэтому ни close, ни ошибки write не случилось), и живые агенты
+// получали res.end() сразу после retry — 15113 отказов за сутки, реконнект каждые 3 сек.
+// Новый поток того же userId — доказательство, что прежний мёртв: EventSource одной
+// вкладки не открывает второй поток, не закрыв первый.
+test("новый поток агента вытесняет его же старые сверх maxPerUser", () => {
+  const n = createNotifier({ now: () => 1000, maxPerUser: 2 });
+  const first = mockRes(), second = mockRes(), third = mockRes();
+  n.subscribe(first, "7");
+  n.subscribe(second, "7");
+  n.subscribe(third, "7");
+  assert.equal(n.size(), 2, "у агента остаётся не больше maxPerUser потоков");
+  assert.ok(first.ended, "самый старый поток закрыт, а не брошен висеть");
+  assert.ok(!second.ended && !third.ended, "свежие потоки живы");
+  n.publish({ ticketId: "1", userId: "7", title: "" });
+  assert.deepEqual(payloads(third).map((e) => e.ticketId), ["1"]);
+  assert.deepEqual(payloads(first), [], "вытесненному больше не пишем");
+});
+
+test("вытеснение освобождает место под полным cap: агент не получает отказ", () => {
+  const n = createNotifier({ now: () => 1000, maxSubscribers: 2, maxPerUser: 1 });
+  const stale = mockRes();
+  assert.ok(n.subscribe(stale, "7"));
+  assert.ok(n.subscribe(mockRes(), "8"));
+  const fresh = mockRes();
+  assert.ok(n.subscribe(fresh, "7"), "вернувшийся агент подключается, а не отбивается");
+  assert.ok(stale.ended);
+  assert.equal(n.size(), 2);
+});
+
+test("вытеснение считает только своего агента, чужие потоки не трогает", () => {
+  const n = createNotifier({ now: () => 1000, maxPerUser: 1 });
+  const other = mockRes();
+  n.subscribe(other, "8");
+  n.subscribe(mockRes(), "7");
+  n.subscribe(mockRes(), "7");
+  assert.ok(!other.ended, "чужой поток жив");
+  assert.equal(n.size(), 2);
 });
 
 test("heartbeat пишет комментарий всем через инъектированный интервал", () => {

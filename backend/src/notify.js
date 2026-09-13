@@ -6,7 +6,7 @@
 export function createNotifier({
   now = () => Math.floor(Date.now() / 1000),
   setIntervalImpl = setInterval, clearIntervalImpl = clearInterval,
-  bufferSize = 50, maxSubscribers = 100, heartbeatMs = 25000,
+  bufferSize = 50, maxSubscribers = 100, maxPerUser = 3, heartbeatMs = 25000,
 } = {}) {
   const subscribers = new Set(); // { res, userId }
   // Буфер держит РАЗОБРАННОЕ событие, а не готовый фрейм: при replay то же событие
@@ -53,8 +53,22 @@ export function createNotifier({
   // сколь угодно старые (инцидент 2026-09-08 — 45 минут). Догон из журнала такой
   // потолок имел всегда, replay — нет, и это была вторая дверь к тому же симптому.
   function subscribe(res, userId, lastEventId = 0, minTs = 0) {
-    if (subscribers.size >= maxSubscribers) return null;
     const uid = String(userId);
+    // Вытеснение своих же старых потоков — единственная уборка, которая работает, когда
+    // мёртвый сокет выглядит живым. Между браузером и нами стоит nginx: когда вкладка
+    // уходит, он не всегда закрывает upstream, поэтому close не приходит, а write в
+    // heartbeat не падает — чистить нечего (прод 13.09.2026: 100 слотов заняты записями
+    // ≤10 агентов, живым res.end() сразу после retry, 15113 отказов за сутки, реконнект
+    // каждые 3 сек). Новый поток того же userId и есть доказательство смерти прежнего:
+    // EventSource одной вкладки второй поток не откроет, не закрыв первый, а вкладок у
+    // агента единицы. Стоит до проверки cap: вернувшийся агент обязан подключиться, даже
+    // когда лимит выбран целиком. Set хранит порядок вставки, поэтому первые — старейшие.
+    const mine = [...subscribers].filter((s) => s.userId === uid);
+    for (const s of mine.slice(0, Math.max(0, mine.length - maxPerUser + 1))) {
+      subscribers.delete(s);
+      try { s.res.end(); } catch { /* уже закрыт — важно, что запись убрана из Set */ }
+    }
+    if (subscribers.size >= maxSubscribers) return null;
     // Replay пропущенного из буфера (реконнект): id > lastEventId и тот же юзер.
     // catchup: true — это ПРОПУЩЕННОЕ, а не «случилось сейчас»: клиент сворачивает
     // пачку в одну сводку и звенит один раз. Пока фрейм уходил байт-в-байт таким же,
