@@ -34,6 +34,13 @@ function usableShift(s) {
   return !!(s && s.type !== "vacation" && HHMM.test(String(s.start || "")) && HHMM.test(String(s.end || "")));
 }
 
+// Начало смены в секундах от полуночи МСК; -1 — ячейка не смена (отпуск/пусто) или
+// время кривое. Разбор мягкий, как в onShiftAt: мусор выключает ячейку, а не роняет движок.
+export function shiftStartSec(cell) {
+  if (!usableShift(cell)) return -1;
+  return (+cell.start.slice(0, 2)) * 3600 + (+cell.start.slice(3, 5)) * 60;
+}
+
 // «В смене сейчас»: сегодняшняя ячейка (обычная: start<=t<end; ночная end<=start:
 // от start до полуночи) ИЛИ хвост вчерашней ночной (до её end). Ячейки могут быть null.
 export function onShiftAt(shiftToday, shiftYesterday, nowTs) {

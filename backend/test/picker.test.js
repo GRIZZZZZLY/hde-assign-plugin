@@ -1,19 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickRoundRobin, pickLeastLoaded, pickFairDaily, filterByChannel, filterCallCooldown } from "../src/picker.js";
+import { pickLeastLoaded, pickFairDaily, filterByChannel, filterCallCooldown } from "../src/picker.js";
 
 const A = { id: "1", name: "Анна" }, B = { id: "2", name: "Борис" }, C = { id: "3", name: "Вера" };
 
-test("round_robin: берёт самого давнего по last_assigned_ts", () => {
-  assert.equal(pickRoundRobin([A, B, C], { 1: 300, 2: 100, 3: 200 }).id, "2");
+// Раздачи «по кругу» отдельной функцией больше нет: при равных счётчиках её даёт
+// тай-брейк по давности внутри pickFairDaily (Варианты 1 и 3).
+test("равные счётчики: берётся самый давний — прежняя раздача по кругу", () => {
+  assert.equal(pickFairDaily([A, B, C], {}, { 1: 300, 2: 100, 3: 200 }).id, "2");
 });
 
-test("round_robin: новичок без истории (ts=0) — первый в очереди", () => {
-  assert.equal(pickRoundRobin([A, B], { 1: 300 }).id, "2");
-});
-
-test("round_robin: пустой список — null", () => {
-  assert.equal(pickRoundRobin([], {}), null);
+test("равные счётчики: новичок без истории (ts=0) — первый в очереди", () => {
+  assert.equal(pickFairDaily([A, B], {}, { 1: 300 }).id, "2");
 });
 
 test("least_loaded: минимум тикетов в работе", () => {
@@ -29,7 +27,7 @@ test("least_loaded: без записей о нагрузке считается
 });
 
 test("детерминизм: полный тай — по id, стабильно", () => {
-  assert.equal(pickRoundRobin([B, A], {}).id, "1");
+  assert.equal(pickFairDaily([B, A], {}, {}).id, "1");
   assert.equal(pickLeastLoaded([B, A], {}, {}).id, "1");
 });
 

@@ -210,7 +210,7 @@ test("panel/state: 401 без секрета; с секретом отдаёт �
   await request(makeApp(db)).get("/panel/state").expect(401);
   const res = await request(makeApp(db)).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
   assert.equal(res.body.badge, "ok");
-  assert.equal(res.body.settings.algorithm, "round_robin");
+  assert.equal(res.body.settings.algorithm, "fair_shift");
   assert.equal(res.body.settings.enabled, true);
   assert.deepEqual(res.body.queue, []);
 });
@@ -443,6 +443,17 @@ test("panel/load: budget → 503, прочая ошибка HDE → 502", async 
   assert.equal(r1.body.error, "budget");
   const brokenHde = { ...stubHde(), countInWorkDetailed: async () => { const e = new Error("HTTP 500"); e.code = "http"; throw e; } };
   await request(makeApp(db, stubEngine(), brokenHde)).get("/panel/load").set("X-Plugin-Secret", SECRET).expect(502);
+});
+
+test("panel/settings: algorithm fair_shift принимается, round_robin больше нет", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const res = await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ algorithm: "fair_shift" }).expect(200);
+  assert.equal(res.body.settings.algorithm, "fair_shift");
+  // Вариант 1 заменён: прежнее значение должно отвергаться, а не молча сохраняться.
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET)
+    .send({ algorithm: "round_robin" }).expect(400);
 });
 
 test("panel/settings: algorithm fair_daily принимается", async () => {

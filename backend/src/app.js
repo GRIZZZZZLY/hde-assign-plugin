@@ -319,7 +319,7 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
 
   function settingsPayload() {
     return {
-      algorithm: getSetting(db, "algorithm", "round_robin"),
+      algorithm: getSetting(db, "algorithm", "fair_shift"),
       enabled: getSetting(db, "enabled", "1") === "1",
       exclude_users: getListSetting(db, "exclude_users"),
       pilot_users: getListSetting(db, "pilot_users"),
@@ -480,7 +480,7 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
   app.patch("/panel/settings", (req, res) => {
     const { algorithm, enabled } = req.body || {};
     if (algorithm !== undefined
-      && algorithm !== "round_robin" && algorithm !== "least_loaded" && algorithm !== "fair_daily") {
+      && algorithm !== "fair_shift" && algorithm !== "least_loaded" && algorithm !== "fair_daily") {
       return res.status(400).json({ error: "invalid algorithm" });
     }
     const { trigger_mode: triggerMode } = req.body || {};

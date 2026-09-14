@@ -330,7 +330,7 @@
     <section class="asg-card asg-mode">
       <div class="asg-card-title">Режим распределения</div>
       <div class="asg-seg" id="asg-seg" role="radiogroup" aria-label="Алгоритм распределения">
-        <button type="button" role="radio" data-alg="round_robin"><span class="asg-seg-t">По очереди</span><span class="asg-seg-sub">Вариант 1 · каждому по кругу</span></button>
+        <button type="button" role="radio" data-alg="fair_shift"><span class="asg-seg-t">Поровну со смены</span><span class="asg-seg-sub">Вариант 1 · счёт с прихода последнего</span></button>
         <button type="button" role="radio" data-alg="least_loaded"><span class="asg-seg-t">Кому меньше в работе</span><span class="asg-seg-sub">Вариант 2 · по текущей нагрузке</span></button>
         <button type="button" role="radio" data-alg="fair_daily"><span class="asg-seg-t">Поровну за день</span><span class="asg-seg-sub">Вариант 3 · по числу заявок за день</span></button>
       </div>
@@ -343,12 +343,14 @@
         <p class="asg-hint">Пока есть кто-то ниже этого числа, перегруженные заявок не получают. Если перегружены все — заявка всё равно уйдёт тому, у кого открытых меньше всех, а не ляжет в очередь.</p>
       </div>
       <div id="asg-fair-block" style="display:none;">
-        <div class="asg-inline asg-limit-row">
-          <label class="asg-flabel" for="asg-fair-max">Не больше заявок на человека</label>
-          <input type="number" id="asg-fair-max" min="0" max="1000">
-          <span class="asg-dim" style="font-size:12px;">0 — без ограничения</span>
+        <div id="asg-fair-max-row">
+          <div class="asg-inline asg-limit-row">
+            <label class="asg-flabel" for="asg-fair-max">Не больше заявок на человека</label>
+            <input type="number" id="asg-fair-max" min="0" max="1000">
+            <span class="asg-dim" style="font-size:12px;">0 — без ограничения</span>
+          </div>
+          <p class="asg-hint">Пока есть кто-то ниже этого числа, перегруженные заявок не получают. Если перегружены все — заявка всё равно уйдёт тому, у кого открытых меньше всех, а не ляжет в очередь.</p>
         </div>
-        <p class="asg-hint">Пока есть кто-то ниже этого числа, перегруженные заявок не получают. Если перегружены все — заявка всё равно уйдёт тому, у кого открытых меньше всех, а не ляжет в очередь.</p>
         <button type="button" class="asg-disclose" id="asg-fair-more" aria-expanded="false" aria-controls="asg-fair-more-body">
           <span class="asg-caret" id="asg-fair-more-caret" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></span>
           Тонкая настройка
@@ -702,15 +704,17 @@
     skipped_has_owner: "asg-r-skip", skipped_duplicate: "asg-r-skip",
   };
   var ALG_RU = {
-    round_robin: "Вариант 1 · по очереди",
+    fair_shift: "Вариант 1 · поровну со смены",
     least_loaded: "Вариант 2 · кому меньше в работе",
     fair_daily: "Вариант 3 · поровну за день",
   };
-  var ALG_SHORT = { round_robin: "В1", least_loaded: "В2", fair_daily: "В3" };
+  var ALG_SHORT = { fair_shift: "В1", least_loaded: "В2", fair_daily: "В3" };
 
   function updateAlgSections(alg) {
     var fair = alg === "fair_daily";
-    $("asg-fair-block").style.display = fair ? "" : "none";
+    var shift = alg === "fair_shift";
+    $("asg-fair-block").style.display = (fair || shift) ? "" : "none";
+    $("asg-fair-max-row").style.display = fair ? "" : "none";
     $("asg-limit-row").style.display = fair ? "none" : "";
   }
 

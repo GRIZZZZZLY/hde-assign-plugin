@@ -41,7 +41,7 @@ test("submit: persist-first — задача в БД синхронно, до н
   assert.equal(pendingTasks(db).length, 0); // после обработки закрыта
 });
 
-test("назначение: round_robin выбирает самого давнего и зовёт assignTicket", async () => {
+test("назначение: при равном счёте берётся самый давний и зовётся assignTicket", async () => {
   const db = openDb(":memory:");
   const hde = mockHde({ staff: ONLINE });
   const e = makeEngine(db, hde);
@@ -289,7 +289,7 @@ test("сериализация: вебхук ждёт конца прохода 
   assert.deepEqual(order, ["assign:10", "assign:42"]);
 });
 
-test("лимит: перегруженный отфильтрован, round_robin зовёт countInWork", async () => {
+test("лимит: перегруженный отфильтрован, Вариант 1 зовёт countInWork", async () => {
   const db = openDb(":memory:");
   setSetting(db, "max_in_work", "3");
   const hde = mockHde({ staff: ONLINE, counts: { 1: 3, 2: 1 } }); // Анна на лимите
@@ -327,7 +327,7 @@ test("лимит мягкий: обход порога игнорирует ал
   assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]);
 });
 
-test("лимит 0: round_robin НЕ зовёт countInWork (число вызовов HDE не растёт)", async () => {
+test("лимит 0: Вариант 1 НЕ зовёт countInWork (число вызовов HDE не растёт)", async () => {
   const db = openDb(":memory:");
   const hde = mockHde({ staff: ONLINE });
   const e = makeEngine(db, hde);
@@ -528,8 +528,8 @@ test("fair_daily: скользящее окно — старые назначе�
   const e = makeEngine(db, hde);
   e.submit("42");
   await e.idle();
-  // Борис: 0 в окне (старые не считаются), Анна: 1 → Борис. Старый round_robin-фолбэк
-  // выбрал бы Анну (тай по id) — тест падает до реализации.
+  // Борис: 0 в окне (старые не считаются), Анна: 1 → Борис. Один тай-брейк по
+  // давности выбрал бы Анну (тай по id) — тест падает до реализации.
   assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]);
 });
 
@@ -1108,7 +1108,8 @@ test("режим tg_button принимает оба повода", async () => 
 
 // Кулдаун звонков: least_loaded с нагрузкой {1: 0, 2: 5} — «1» выигрывает всегда
 // по нагрузке, поэтому переход на «2» возможен только из-за кулдауна звонков.
-// На round_robin тест прошёл бы и без кулдауна (ротация сама развела бы тикеты).
+// При одном лишь тай-брейке по давности тест прошёл бы и без кулдауна (ротация сама
+// развела бы тикеты).
 function callSetup(db, staff) {
   setSetting(db, "trigger_mode", "tg_button");
   setSetting(db, "algorithm", "least_loaded");
@@ -1318,4 +1319,122 @@ test("каждое решение пишет одну строку в лог", a
   assert.equal(lines.length, 1);
   assert.match(lines[0], /assigned/);
   assert.match(lines[0], /#42/);
+});
+
+// ── Вариант 1 «Поровну со смены» (fair_shift) ────────────────────────────────
+// Счёт назначений идёт не с полуночи, а с начала смены САМОГО ПОЗДНЕГО из тех,
+// кто сейчас на смене. Смысл: пришедший в 10:00 не должен догонять утренний счёт
+// тех, кто с 08:00 — иначе час-полтора весь поток летит ему (живьём 13.09.2026:
+// 75 % всех заявок за первые 90 минут), а ранний в это время простаивает 2 часа.
+//
+// Календарь тестов: now=27000 → 1970-01-01 10:30 МСК, полночь МСК = -10800,
+// 08:00 = 18000, 10:00 = 25200.
+const SHIFT_DAY = [
+  { userId: "1", date: "1970-01-01", type: "shift", start: "08:00", end: "20:00" },
+  { userId: "2", date: "1970-01-01", type: "shift", start: "10:00", end: "19:00" },
+];
+
+test("fair_shift: утро прежней смены не считается — берём того, у кого меньше С 10:00", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_shift");
+  replaceShiftsMonth(db, "1970-01", SHIFT_DAY);
+  // Анна с 08:00: пять заявок до 10:00 (вне окна) и одна после (в окне).
+  for (const ts of [18000, 19000, 20000, 21000, 22000]) logResult(db, { ticketId: "a" + ts, userId: "1", result: "assigned" }, ts);
+  logResult(db, { ticketId: "a6", userId: "1", result: "assigned" }, 26000);
+  // Борис с 10:00: две заявки, обе в окне.
+  logResult(db, { ticketId: "b1", userId: "2", result: "assigned" }, 25300);
+  logResult(db, { ticketId: "b2", userId: "2", result: "assigned" }, 25400);
+  touchOperator(db, "1", "Анна", 26000);
+  touchOperator(db, "2", "Борис", 25400);
+  const hde = mockHde({ staff: ONLINE });
+  const e = createEngine({ db, hde, now: () => 27000, setTimeoutImpl: () => 0, clearTimeoutImpl: () => {} });
+  e.submit("42");
+  await e.idle();
+  // С 10:00: Анна 1, Борис 2 → Анна. Тай-брейк по давности выбрал бы Бориса
+  // (25400 < 26000), счёт с полуночи — тоже Бориса (2 < 6): тест падает на обоих.
+  assert.deepEqual(hde.calls.assignTicket, [["42", "1"]]);
+  assert.match(recentResults(db, 1)[0].reason, /10:00/);
+});
+
+test("fair_shift: те же данные на Варианте 3 дают ДРУГОГО кандидата", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_daily");
+  setSetting(db, "fair_max_in_work", "0");
+  replaceShiftsMonth(db, "1970-01", SHIFT_DAY);
+  for (const ts of [18000, 19000, 20000, 21000, 22000]) logResult(db, { ticketId: "a" + ts, userId: "1", result: "assigned" }, ts);
+  logResult(db, { ticketId: "a6", userId: "1", result: "assigned" }, 26000);
+  logResult(db, { ticketId: "b1", userId: "2", result: "assigned" }, 25300);
+  logResult(db, { ticketId: "b2", userId: "2", result: "assigned" }, 25400);
+  touchOperator(db, "1", "Анна", 26000);
+  touchOperator(db, "2", "Борис", 25400);
+  const hde = mockHde({ staff: ONLINE });
+  const e = createEngine({ db, hde, now: () => 27000, setTimeoutImpl: () => 0, clearTimeoutImpl: () => {} });
+  e.submit("42");
+  await e.idle();
+  assert.deepEqual(hde.calls.assignTicket, [["42", "2"]]); // с полуночи: Анна 6, Борис 2
+});
+
+test("fair_shift: ночной хвост со вчера и ещё не начавшаяся смена окно не двигают", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_shift");
+  // now=87400 → 1970-01-02 03:16 МСК. Полночь 02-го = 75600, 03:00 = 86400.
+  replaceShiftsMonth(db, "1970-01", [
+    { userId: "1", date: "1970-01-01", type: "shift", start: "20:00", end: "08:00" }, // хвост со вчера — в смене сейчас
+    { userId: "1", date: "1970-01-02", type: "shift", start: "20:00", end: "08:00" }, // сегодняшняя, но начнётся вечером
+    { userId: "2", date: "1970-01-02", type: "shift", start: "03:00", end: "12:00" },
+  ]);
+  const hde = mockHde({ staff: ONLINE });
+  const e = createEngine({ db, hde, now: () => 87400, setTimeoutImpl: () => 0, clearTimeoutImpl: () => {} });
+  e.submit("42");
+  await e.idle();
+  // Окно = 03:00 (смена Бориса). 20:00 не годится: вчерашняя — раньше полуночи,
+  // сегодняшняя ещё не наступила (иначе окно уехало бы в будущее и обнулило всем счёт).
+  const r = recentResults(db, 1)[0];
+  assert.equal(r.result, "assigned");
+  assert.match(r.reason, /03:00/);
+  assert.doesNotMatch(r.reason, /20:00/);
+});
+
+test("fair_shift: сотрудник без графика окно не двигает (мягкий режим)", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_shift");
+  // У Анны смена с 08:00, у Бориса ячеек нет вовсе — окно должно встать на 08:00.
+  replaceShiftsMonth(db, "1970-01", [SHIFT_DAY[0]]);
+  touchOperator(db, "2", "Борис", 26000);
+  const hde = mockHde({ staff: ONLINE });
+  const e = createEngine({ db, hde, now: () => 27000, setTimeoutImpl: () => 0, clearTimeoutImpl: () => {} });
+  e.submit("42");
+  await e.idle();
+  assert.match(recentResults(db, 1)[0].reason, /08:00/);
+});
+
+test("fair_shift: порог «в работе» по умолчанию выключен — countInWork не зовётся", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_shift");
+  replaceShiftsMonth(db, "1970-01", SHIFT_DAY);
+  const hde = mockHde({ staff: ONLINE });
+  const e = createEngine({ db, hde, now: () => 27000, setTimeoutImpl: () => 0, clearTimeoutImpl: () => {} });
+  e.submit("42");
+  await e.idle();
+  assert.equal(hde.calls.countInWork, 0);
+});
+
+test("fair_shift: в проходе очереди второй тикет видит назначение первого", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "algorithm", "fair_shift");
+  setSetting(db, "fair_cooldown_sec", "0"); // проверяем счётчик, а не паузу после выдачи
+  replaceShiftsMonth(db, "1970-01", SHIFT_DAY);
+  logResult(db, { ticketId: "a1", userId: "1", result: "assigned" }, 25300); // Анна: 2 в окне
+  logResult(db, { ticketId: "a2", userId: "1", result: "assigned" }, 25400);
+  logResult(db, { ticketId: "b1", userId: "2", result: "assigned" }, 26000); // Борис: 1 в окне
+  touchOperator(db, "1", "Анна", 25400);
+  touchOperator(db, "2", "Борис", 26000);
+  queuePush(db, "q1", 20000);
+  queuePush(db, "q2", 20001);
+  const hde = mockHde({ staff: ONLINE });
+  const e = createEngine({ db, hde, now: () => 27000, setTimeoutImpl: () => 0, clearTimeoutImpl: () => {} });
+  await e.runQueueNow();
+  // q1 → Борис (1 < 2). Дальше у обоих по 2, тай-брейк по давности → Анна.
+  // Со СТАРЫМ снимком счётчика Борис остался бы с единицей и забрал бы оба.
+  assert.deepEqual(hde.calls.assignTicket, [["q1", "2"], ["q2", "1"]]);
 });

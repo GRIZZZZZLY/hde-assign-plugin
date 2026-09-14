@@ -1,4 +1,4 @@
-// Все три алгоритма — чистые функции над списком онлайн-кандидатов.
+// Все алгоритмы — чистые функции над списком онлайн-кандидатов.
 // Финальный тай-брейк по id — чтобы выбор был детерминированным в тестах и в проде.
 // Вместо копии+сортировки (O(n log n) ради одного минимума) — линейный проход (O(n), 0 доп. памяти).
 
@@ -12,12 +12,6 @@ function pickMin(candidates, cmp) {
   return best;
 }
 
-export function pickRoundRobin(candidates, lastMap) {
-  return pickMin(candidates, (a, b) =>
-    (lastMap[a.id] || 0) - (lastMap[b.id] || 0) || String(a.id).localeCompare(String(b.id))
-  );
-}
-
 export function pickLeastLoaded(candidates, counts, lastMap) {
   return pickMin(candidates, (a, b) =>
     (counts[a.id] || 0) - (counts[b.id] || 0) ||
@@ -26,7 +20,10 @@ export function pickLeastLoaded(candidates, counts, lastMap) {
   );
 }
 
-// Вариант 3: справедливость по числу назначений за окно (не по «в работе»).
+// Варианты 1 и 3: справедливость по числу назначений за окно (не по «в работе»).
+// Отличаются ТОЛЬКО окном счёта, поэтому выбор кандидата здесь один на оба:
+// Вариант 3 считает с полуночи МСК, Вариант 1 — с начала смены последнего вышедшего.
+// При равных счётчиках тай-брейк по давности и есть прежняя раздача «по кругу».
 // Кулдаун — мягкий: недавно получивший уступает, но если в кулдауне все —
 // не блокирует поток, берём из полного списка.
 export function pickFairDaily(candidates, dayCounts, lastMap, opts = {}) {

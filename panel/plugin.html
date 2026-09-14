@@ -435,7 +435,7 @@
         <!-- Первой строкой — что алгоритм делает, номер варианта второй. «Вариант 1/2/3»
              остаётся (им оперируют в разговорах команды и в журнале), но выбирать
              режим по номеру значило держать таблицу соответствий в голове. -->
-        <button type="button" role="radio" data-alg="round_robin"><span class="asg-seg-t">По очереди</span><span class="asg-seg-sub">Вариант 1 · каждому по кругу</span></button>
+        <button type="button" role="radio" data-alg="fair_shift"><span class="asg-seg-t">Поровну со смены</span><span class="asg-seg-sub">Вариант 1 · счёт с прихода последнего</span></button>
         <button type="button" role="radio" data-alg="least_loaded"><span class="asg-seg-t">Кому меньше в работе</span><span class="asg-seg-sub">Вариант 2 · по текущей нагрузке</span></button>
         <button type="button" role="radio" data-alg="fair_daily"><span class="asg-seg-t">Поровну за день</span><span class="asg-seg-sub">Вариант 3 · по числу заявок за день</span></button>
       </div>
@@ -452,12 +452,14 @@
         <p class="asg-hint">Пока есть кто-то ниже этого числа, перегруженные заявок не получают. Если перегружены все — заявка всё равно уйдёт тому, у кого открытых меньше всех, а не ляжет в очередь.</p>
       </div>
       <div id="asg-fair-block" style="display:none;">
-        <div class="asg-inline asg-limit-row">
-          <label class="asg-flabel" for="asg-fair-max">Не больше заявок на человека</label>
-          <input type="number" id="asg-fair-max" min="0" max="1000">
-          <span class="asg-dim" style="font-size:12px;">0 — без ограничения</span>
+        <div id="asg-fair-max-row">
+          <div class="asg-inline asg-limit-row">
+            <label class="asg-flabel" for="asg-fair-max">Не больше заявок на человека</label>
+            <input type="number" id="asg-fair-max" min="0" max="1000">
+            <span class="asg-dim" style="font-size:12px;">0 — без ограничения</span>
+          </div>
+          <p class="asg-hint">Пока есть кто-то ниже этого числа, перегруженные заявок не получают. Если перегружены все — заявка всё равно уйдёт тому, у кого открытых меньше всех, а не ляжет в очередь.</p>
         </div>
-        <p class="asg-hint">Пока есть кто-то ниже этого числа, перегруженные заявок не получают. Если перегружены все — заявка всё равно уйдёт тому, у кого открытых меньше всех, а не ляжет в очередь.</p>
         <!-- «Пауза после выдачи» свёрнута: её трогают раз в полгода, а в шапке карточки
              она занимала столько же места, сколько выбор алгоритма. «Окно счётчика»
              убрано из панели совсем — за год его ни разу не меняли, а календарный день
@@ -886,16 +888,21 @@
   // В ячейке журнала — короткая метка, в title — номер варианта И что он делает:
   // колонка узкая, но «В2» само по себе ничего не объясняет.
   var ALG_RU = {
-    round_robin: "Вариант 1 · по очереди",
+    fair_shift: "Вариант 1 · поровну со смены",
     least_loaded: "Вариант 2 · кому меньше в работе",
     fair_daily: "Вариант 3 · поровну за день",
   };
   // Журнал сузился до одной колонки из трёх — в ячейке короткая метка, полная в title.
-  var ALG_SHORT = { round_robin: "В1", least_loaded: "В2", fair_daily: "В3" };
+  var ALG_SHORT = { fair_shift: "В1", least_loaded: "В2", fair_daily: "В3" };
 
   function updateAlgSections(alg) {
     var fair = alg === "fair_daily";
-    $("asg-fair-block").style.display = fair ? "" : "none";
+    var shift = alg === "fair_shift";
+    // Пауза после выдачи (fair_cooldown_sec) общая у Вариантов 1 и 3: выбор кандидата
+    // у них один, различается только окно счёта. Поэтому блок показывается обоим, а
+    // внутри него скрывается только порог — у Варианта 1 он свой ключ (max_in_work).
+    $("asg-fair-block").style.display = (fair || shift) ? "" : "none";
+    $("asg-fair-max-row").style.display = fair ? "" : "none";
     $("asg-limit-row").style.display = fair ? "none" : "";
   }
 

@@ -4,8 +4,8 @@ import {
   assignedCountsSince, assignedSince, getShiftsForDates, usersWithShiftsInMonth, operatorIds,
   getListSetting, operatorsList, lastCallMap, callCountsSince, logErrorThrottled,
 } from "./db.js";
-import { pickRoundRobin, pickLeastLoaded, pickFairDaily, filterByChannel, filterCallCooldown } from "./picker.js";
-import { onShiftAt, mskDateStr, mskMonthStr, prevMonthStartStr, MSK_OFFSET_SEC } from "./schedule.js";
+import { pickLeastLoaded, pickFairDaily, filterByChannel, filterCallCooldown } from "./picker.js";
+import { onShiftAt, shiftStartSec, mskDateStr, mskMonthStr, mskHhmm, prevMonthStartStr, MSK_OFFSET_SEC } from "./schedule.js";
 
 // Начало окна дневного счётчика Варианта 3. windowSec>0 → скользящее окно;
 // 0 → полночь текущего дня по МСК (не зависит от TZ процесса сервера).
@@ -14,6 +14,23 @@ function windowStartTs(nowSec, windowSec) {
   if (windowSec > 0) return nowSec - windowSec;
   // Полночь текущих суток по МСК: сдвигаем в МСК, режем до суток, сдвигаем обратно.
   return Math.floor((nowSec + MSK_OFFSET_SEC) / 86400) * 86400 - MSK_OFFSET_SEC;
+}
+
+// Начало окна счёта Варианта 1 («поровну со смены»): позже полуночи МСК — начало
+// смены САМОГО ПОЗДНЕГО из тех, кто сейчас на смене. Смысл: вышедший в 10:00 не
+// догоняет счёт тех, кто с 08:00, — иначе час-полтора весь поток летит ему, а ранний
+// в это время простаивает (живьём 13.09.2026: 75 % заявок за первые 90 минут одному,
+// и 2 ч 14 мин без единой заявки у того, кто вышел раньше).
+// Окно не едет в будущее и не уезжает во вчера: смена, которая ещё не началась, и
+// ночной хвост со вчера его не двигают (shiftContext.startTs). Сотрудник без графика
+// окно тоже не двигает — когда он начал, мы не знаем.
+function fairShiftWindow(candidates, shifts, nowSec) {
+  let ws = windowStartTs(nowSec, 0);
+  for (const c of candidates) {
+    const s = shifts.startTs(c.id);
+    if (s > ws) ws = s;
+  }
+  return ws;
 }
 
 // Стареющий дневной счётчик Варианта 3 для одного прохода очереди. rows — сырые
@@ -82,6 +99,7 @@ export function createEngine({
   // SQLite — 0 вызовов HDE. В разборе очереди переиспользуется на весь проход.
   function shiftContext() {
     const t = now();
+    const midnight = windowStartTs(t, 0);
     const today = mskDateStr(t), yesterday = mskDateStr(t - 86400);
     const byUser = {};
     for (const r of getShiftsForDates(db, [today, yesterday])) (byUser[r.user_id] ||= {})[r.date] = r;
@@ -89,6 +107,16 @@ export function createEngine({
     return {
       monthUsers,
       onShift(id) { const u = byUser[String(id)] || {}; return onShiftAt(u[today], u[yesterday], t); },
+      // Начало СЕГОДНЯШНЕЙ смены (0 = нет такой или она ещё не началась). Вчерашняя
+      // ночная сюда не попадает по построению: окно счёта не должно уезжать за полночь,
+      // а ещё не начавшаяся сегодняшняя (ночь 20:00–08:00, сейчас утро) обнулила бы
+      // счёт всем разом, отправив окно в будущее.
+      startTs(id) {
+        const sec = shiftStartSec((byUser[String(id)] || {})[today]);
+        if (sec < 0) return 0;
+        const ts = midnight + sec;
+        return ts <= t ? ts : 0;
+      },
       // строгий режим: график в месяце есть → вне смены не кандидат (пустой день = выходной);
       // ни одной ячейки за месяц → мягкий режим, доступен по online (безопасный выкат).
       allows(id) { return !monthUsers.has(String(id)) || this.onShift(id); },
@@ -208,12 +236,12 @@ export function createEngine({
   // и порогу; Вариант 3 сортирует по дневному счётчику из локального журнала.
   // dayCounts инъектируется при разборе очереди (батч на проход); иначе считается тут.
   function pickCandidate(algorithm, candidates, counts, lastMap, dayCounts) {
-    if (algorithm === "fair_daily") {
-      const cooldownSec = Math.max(0, Number(getSetting(db, "fair_cooldown_sec", "120")) || 0);
-      return pickFairDaily(candidates, dayCounts || fairDayCounts(), lastMap, { cooldownSec, now: now() });
-    }
     if (algorithm === "least_loaded") return pickLeastLoaded(candidates, counts, lastMap);
-    return pickRoundRobin(candidates, lastMap);
+    // Варианты 1 и 3 — один и тот же выбор, разные окна счёта. Окно Варианта 1
+    // считается в tryAssign (оно зависит от состава смены) и приезжает в dayCounts;
+    // fairDayCounts() — окно Варианта 3 (полночь МСК / fair_window_sec).
+    const cooldownSec = Math.max(0, Number(getSetting(db, "fair_cooldown_sec", "120")) || 0);
+    return pickFairDaily(candidates, dayCounts || fairDayCounts(), lastMap, { cooldownSec, now: now() });
   }
 
   // Триплет «в очередь + запись в журнал + переармировать таймер» повторялся пятью
@@ -351,9 +379,20 @@ export function createEngine({
         pool = filterCallCooldown(byChannel, calls, { cooldownSec: cd, now: now() });
       }
     }
-    const algorithm = getSetting(db, "algorithm", "round_robin");
+    const algorithm = getSetting(db, "algorithm", "fair_shift");
+    // Вариант 1: окно счёта — от начала смены последнего вышедшего. Считаем по ВСЕМ,
+    // кто сейчас на смене (inShift), а не по суженному каналом/кулдауном списку:
+    // «кто работает прямо сейчас» не должно зависеть от канала конкретной заявки,
+    // иначе окно скакало бы от тикета к тикету. Один локальный SELECT, 0 вызовов HDE;
+    // батч-счётчик прохода очереди здесь не нужен — окно у каждого тикета своё.
+    let dayCounts = ctx.dayCounts;
+    let shiftWindowTs = 0;
+    if (algorithm === "fair_shift") {
+      shiftWindowTs = fairShiftWindow(inShift, shifts, now());
+      dayCounts = assignedCountsSince(db, shiftWindowTs);
+    }
     // Лимит «в работе»: 0 = выключен. Нагрузка нужна для лимита и least_loaded —
-    // но round_robin/fair_daily без лимита не должны платить лишним вызовом HDE.
+    // но fair_shift/fair_daily без лимита не должны платить лишним вызовом HDE.
     const limit = effectiveLimit(algorithm);
     const counts = (algorithm === "least_loaded" || limit > 0)
       ? (ctx.counts || (await hde.countInWork()))
@@ -383,7 +422,7 @@ export function createEngine({
     const lastMap = lastAssignedMap(db);
     const picked = overLimit
       ? pickLeastLoaded(candidates, counts, lastMap)
-      : pickCandidate(algorithm, candidates, counts, lastMap, ctx.dayCounts);
+      : pickCandidate(algorithm, candidates, counts, lastMap, dayCounts);
     await assignWithRetry(ticketId, picked.id);
     // Отражаем назначение в кэше нагрузки hde (если включён TTL): следующий тикет
     // в окне кэша увидит +1 у этого оператора и уйдёт другому. No-op без кэша.
@@ -397,7 +436,13 @@ export function createEngine({
     // пуст): «раздача продолжилась, хотя все перегружены» — событие, ради которого
     // админ и ставил порог, и без записи оно было бы неотличимо от обычной выдачи.
     const overReason = overLimit ? `все выше лимита (${limit} «в работе») — отдано наименее загруженному` : "";
-    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned", reason: overReason, channel, kind: ctx.kind || "", via: ctx.via || "" }, assignedTs);
+    // Момент, с которого считали заявки, — в причину УСПЕШНОГО назначения (обычно она
+    // пуста). Без него «дали тому, у кого за день больше» неотличимо от поломки: в
+    // панели видны дневные счётчики, а решение принято по счёту с начала смены.
+    // Пишем только когда окно реально сдвинулось с полуночи — иначе шум в каждой строке.
+    const windowReason = shiftWindowTs > windowStartTs(assignedTs, 0) ? `счёт с ${mskHhmm(shiftWindowTs)}` : "";
+    const reason = [overReason, windowReason].filter(Boolean).join("; ");
+    logResult(db, { ticketId, userId: picked.id, userName: picked.name, algorithm, result: "assigned", reason, channel, kind: ctx.kind || "", via: ctx.via || "" }, assignedTs);
     say(`assigned #${ticketId} → ${picked.id} (${picked.name || "?"}) алгоритм=${algorithm}${overLimit ? " (все выше лимита)" : ""}${channel ? " канал=" + channel : ""}${ctx.kind ? " тип=" + ctx.kind : ""}${ctx.fromQueue ? " из очереди" : ""}`);
     // Уведомление адресату (SSE). Целиком в try/catch: сбой доставки уведомления
     // не должен ронять конвейер назначения (принцип maybePrune). 0 вызовов HDE —
@@ -459,7 +504,7 @@ export function createEngine({
         // звонок в батче не увидел бы назначение первого секунду назад и ушёл бы тому же.
         const callCd = callCooldownSec();
         const lastCalls = callCd > 0 ? lastCallMap(db, now() - callCd) : null;
-        const algorithm = getSetting(db, "algorithm", "round_robin");
+        const algorithm = getSetting(db, "algorithm", "fair_shift");
         const limit = effectiveLimit(algorithm);
         const counts = (algorithm === "least_loaded" || limit > 0) ? await hde.countInWork() : null;
         // Вариант 3: сырые assigned грузим один раз на проход; окно двигается по ходу
