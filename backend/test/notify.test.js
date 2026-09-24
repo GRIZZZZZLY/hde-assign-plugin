@@ -172,6 +172,59 @@ test("вытеснение считает только своего агента
   assert.equal(n.size(), 2);
 });
 
+// Карусель вытеснения, живьём 19.09.2026: у агента вкладок больше maxPerUser, каждая
+// подписка выбивает чужую, выбитая возвращается через retry 3 сек и выбивает следующую —
+// 310 подключений одного агента за пять минут, поток живёт секунды. Доказательство
+// смерти потока — новая подписка ТОЙ ЖЕ вкладки, а не того же агента.
+test("вкладки одного агента не выбивают друг друга", () => {
+  const n = createNotifier({ now: () => 1000, maxPerUser: 8 });
+  const a = mockRes(), b = mockRes(), c = mockRes(), d = mockRes();
+  n.subscribe(a, "7", 0, 0, "tab-a");
+  n.subscribe(b, "7", 0, 0, "tab-b");
+  n.subscribe(c, "7", 0, 0, "tab-c");
+  n.subscribe(d, "7", 0, 0, "tab-d");
+  assert.equal(n.size(), 4, "четыре вкладки — четыре потока");
+  assert.ok(!a.ended && !b.ended && !c.ended, "ни одна вкладка не выбита");
+  n.publish({ ticketId: "1", userId: "7", title: "" });
+  for (const r of [a, b, c, d]) assert.deepEqual(payloads(r).map((e) => e.ticketId), ["1"]);
+});
+
+test("переподключение вкладки выбивает её прежний поток, и только его", () => {
+  const n = createNotifier({ now: () => 1000, maxPerUser: 8 });
+  const first = mockRes(), other = mockRes(), again = mockRes();
+  n.subscribe(first, "7", 0, 0, "tab-a");
+  n.subscribe(other, "7", 0, 0, "tab-b");
+  n.subscribe(again, "7", 0, 0, "tab-a");
+  assert.ok(first.ended, "прежний поток той же вкладки закрыт");
+  assert.ok(!other.ended, "соседняя вкладка не тронута");
+  assert.equal(n.size(), 2);
+});
+
+// Мёртвый поток вкладки, закрытой навсегда, своим tabId уже не вернётся — слот держит
+// он один. Потолок на агента остаётся страховкой ровно от этого.
+test("потолок на агента действует и при разных вкладках", () => {
+  const n = createNotifier({ now: () => 1000, maxPerUser: 2 });
+  const a = mockRes(), b = mockRes(), c = mockRes();
+  n.subscribe(a, "7", 0, 0, "tab-a");
+  n.subscribe(b, "7", 0, 0, "tab-b");
+  n.subscribe(c, "7", 0, 0, "tab-c");
+  assert.equal(n.size(), 2);
+  assert.ok(a.ended, "старейший уходит, когда вкладок больше потолка");
+  assert.ok(!b.ended && !c.ended);
+});
+
+// Старая версия плагина, ещё загруженная у агентов, идентификатора не шлёт: для неё
+// поведение прежнее, иначе обновление файла в админке HDE стало бы обязательным.
+test("без идентификатора вкладки вытеснение идёт по агенту, как раньше", () => {
+  const n = createNotifier({ now: () => 1000, maxPerUser: 2 });
+  const a = mockRes(), b = mockRes(), c = mockRes();
+  n.subscribe(a, "7");
+  n.subscribe(b, "7");
+  n.subscribe(c, "7");
+  assert.equal(n.size(), 2);
+  assert.ok(a.ended);
+});
+
 test("heartbeat пишет комментарий всем через инъектированный интервал", () => {
   let tick = null;
   const n = createNotifier({

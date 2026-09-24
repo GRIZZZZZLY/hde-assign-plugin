@@ -55,7 +55,7 @@ export function createEngine({
   db, hde, now = () => Math.floor(Date.now() / 1000),
   notifier = { publish() {} },
   dedupSec = 600, maxAttempts = 5, retries = 3,
-  retentionSec = 604800, cleanupThrottleSec = 86400,
+  retentionSec = 604800, cleanupThrottleSec = 86400, auditRetentionSec = 90 * 86400,
   // Потолок backoff — 3 минуты, не 15. Проход при «никого нет» стоит 1 вызов HDE
   // (состав; getTicket до кандидатов не доходит), то есть частые проверки дёшевы.
   // А 15 минут — это 15 минут, которые заявка лежит невидимой ровно в тот момент,
@@ -93,6 +93,14 @@ export function createEngine({
   // показывает его в «Проблемах»: ненулевой счётчик в режиме not_ok_all означает,
   // что кнопки в боте уже включены, а плагин не переключён (опасная комбинация).
   let droppedButtonHooks = 0;
+
+  // Заявки, пропущенные при выключенной раздаче (enabled=0 молчит по замыслу: ни журнала,
+  // ни очереди). Панель показывает их число рядом с «кто выключил»: 2026-09-24 раздачу
+  // выключили на ночь, утром сигналы «Не ОК» шли, а снаружи это выглядело как «плагин
+  // сломался». Set, а не счётчик: правило диспетчера шлёт один тикет много раз. В памяти
+  // — рестарт обнуляет; потолок защищает от роста при многодневном выключении.
+  const disabledSkipped = new Set();
+  const DISABLED_SKIP_CAP = 1000;
 
   // Снимок табеля «на сейчас»: ячейки сегодня+вчера (ночные хвосты) и множество тех,
   // у кого в текущем месяце МСК есть хоть одна ячейка (строгий режим). Только локальный
@@ -191,7 +199,7 @@ export function createEngine({
       const t = now();
       if (t - (Number(getSetting(db, "last_cleanup_ts", "0")) || 0) < cleanupThrottleSec) return;
       setSetting(db, "last_cleanup_ts", t);
-      pruneOld(db, t - retentionSec, prevMonthStartStr(t));
+      pruneOld(db, t - retentionSec, prevMonthStartStr(t), t - auditRetentionSec);
     } catch { /* никогда не роняем вызывающий путь */ }
   }
 
@@ -285,6 +293,7 @@ export function createEngine({
       } else if (getSetting(db, "enabled", "1") !== "1") {
         // Распределение выключено, а правило в HDE продолжает слать вебхуки —
         // пропускаем молча, иначе журнал засоряется записями «скип: выключено».
+        if (disabledSkipped.size < DISABLED_SKIP_CAP) disabledSkipped.add(String(ticketId));
       } else if (!inWindow()) {
         // Вне окна табеля заявку НЕ теряем: кладём в очередь с явной причиной, и
         // проход раздаст её, когда смена начнётся. Это 0 вызовов HDE — при закрытом
@@ -597,5 +606,7 @@ export function createEngine({
     idle: () => chain,
     queueIntervalMs: () => intervalMs,
     droppedButtonHooks: () => droppedButtonHooks,
+    disabledSkips: () => disabledSkipped.size,
+    resetDisabledSkips: () => disabledSkipped.clear(),
   };
 }

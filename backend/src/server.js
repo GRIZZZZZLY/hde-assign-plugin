@@ -109,6 +109,8 @@ const app = createApp({
   secret: process.env.PLUGIN_SECRET,
   notifySecret: process.env.NOTIFY_SECRET,
   hdeOrigin: process.env.HDE_ORIGIN, stats,
+  // Кто что менял в панели — той же строкой в journald, что и решения движка.
+  logLine: (m) => console.log(`${new Date().toISOString()} ${m}`),
 });
 
 // Отказоустойчивость: подхватываем задачи и очередь, пережившие рестарт.

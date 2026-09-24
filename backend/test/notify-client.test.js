@@ -54,6 +54,8 @@ function makeStorage() {
     getItem: (k) => (m.has(k) ? m.get(k) : null),
     setItem: (k, v) => m.set(k, String(v)),
     removeItem: (k) => m.delete(k),
+    // Chrome копирует sessionStorage в дубликат вкладки (и в окно window.open без noopener).
+    clone: () => { const c = makeStorage(); for (const [k, v] of m) c.setItem(k, v); return c; },
   };
 }
 
@@ -96,6 +98,9 @@ function openTab(storage, clock, { visible = true, notificationPermission = null
     doc.createElement = (t) => makeEl(t, doc);
     doc.getElementById = (id) => doc._byId[id] || null;
     doc.body = makeEl("body", doc);
+    // window.top — окно страницы, а не iframe: переживает пересоздание плагина при
+    // навигации SPA и у каждой вкладки своё. Поэтому живёт вместе с документом.
+    doc._top = { document: doc, location: {}, focus() {} };
   }
 
   const oscillators = []; // каждый тон сигнала создаёт свой OscillatorNode
@@ -159,7 +164,7 @@ function openTab(storage, clock, { visible = true, notificationPermission = null
     ctx.Notification.requestPermission = () => Promise.resolve(notificationPermission);
   }
   ctx.window = ctx;
-  ctx.top = ctx;
+  ctx.top = doc._top;
   vm.createContext(ctx);
   vm.runInContext(CODE, ctx);
   if (readyCb) readyCb(); // событие ready — после того, как весь скрипт разобран
@@ -193,6 +198,8 @@ function makeBrowser(opts) {
     // Навигация SPA внутри той же страницы: HDE пересоздал iframe плагина, но сам
     // документ (и висящие в нём тосты) остался. Отличие от reload — тот же doc.
     recreate: (tab, o) => openTab(storage, clock, { ...opts, ...o, session: tab.session, page: tab.doc }),
+    // «Дублировать вкладку»: новая страница, но sessionStorage — КОПИЯ исходной вкладки.
+    duplicate: (tab, o) => openTab(storage, clock, { ...opts, ...o, session: tab.session.clone() }),
   };
 }
 
@@ -256,7 +263,45 @@ test("уведомитель подписывается на /events с id аг�
   const b = makeBrowser();
   const tab = b.open();
   b.clock.advance(400); // bootstrap
-  assert.match(tab.es().url, /\/events\?key=notify-key&user=98$/);
+  assert.match(tab.es().url, /\/events\?key=notify-key&user=98(&|$)/);
+});
+
+// Идентификатор вкладки — то, по чему сервер вытесняет ПРЕЖНИЙ поток этой же вкладки.
+// Пока вытеснение шло по агенту, четвёртая вкладка запускала карусель: каждая подписка
+// выбивала чужую, выбитая возвращалась через retry и выбивала следующую (19.09.2026).
+test("вкладка представляется своим идентификатором, и он переживает пересоздание iframe", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  const first = /[?&]tab=([^&]+)/.exec(a.es().url);
+  assert.ok(first, "идентификатор вкладки есть в адресе потока");
+
+  const again = b.recreate(a); // HDE пересоздал iframe плагина
+  b.clock.advance(400);
+  assert.equal(/[?&]tab=([^&]+)/.exec(again.es().url)[1], first[1], "та же вкладка — тот же идентификатор");
+});
+
+// Живьём 23.09.2026: у двух агентов один tabId переподключался весь день каждые 2 сек
+// (1450–2100 потоков в час) — два живых окна с одной меткой выбивали друг друга. Метка
+// жила в sessionStorage, а Chrome копирует его в дубликат вкладки.
+test("дубликат вкладки представляется своим идентификатором, а не копией исходного", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  const dup = b.duplicate(a);
+  b.clock.advance(400);
+  assert.notEqual(/[?&]tab=([^&]+)/.exec(dup.es().url)[1], /[?&]tab=([^&]+)/.exec(a.es().url)[1],
+    "одна метка на два живых окна — сервер выбивал бы их друг другом по кругу");
+});
+
+test("две вкладки представляются разными идентификаторами", () => {
+  const b = makeBrowser();
+  const one = b.open();
+  const two = b.open();
+  b.clock.advance(400);
+  const a = /[?&]tab=([^&]+)/.exec(one.es().url)[1];
+  const c = /[?&]tab=([^&]+)/.exec(two.es().url)[1];
+  assert.notEqual(a, c, "иначе вкладки выбивали бы друг друга");
 });
 
 // Ядро инцидента: событие показывалось только в одной вкладке — той, что первой его
@@ -969,6 +1014,72 @@ test("чип: стоп-сигнал снимает и его", () => {
   a.es().emit("pre_sla_clear", { ticketId: "603", userId: "98", ts: 1 });
   b.clock.advance(300);
   assert.equal(chip(a, "603"), null);
+});
+
+// Инцидент 19.09.2026, заявка 204803: сотрудник ответил через 19 секунд после показа,
+// бекенд опубликовал pre_sla_clear, а тост на экране доработал до «SLA истёк» и остался
+// висеть. Снятие висело на доставке ОДНОГО фрейма, а поток агента рвётся каждые ~20 сек,
+// и событие выпадает из окна догона, из буфера и из рестарта бекенда. Сверка при
+// подключении — единственный способ свести экран с сервером.
+test("сверка: отсчёт, которого нет в списке горящих, снимается", () => {
+  const b = makeBrowser();
+  let a = b.open();
+  b.clock.advance(400);
+  const ev = slaEvent(b.clock, { ticketId: "204803", inSec: 180 });
+  a.es().emit("pre_sla", ev);
+  b.clock.advance(600);
+  assert.ok(a.doc.getElementById("asgn-sla-204803"), "тост показан");
+
+  // Стоп-сигнал потерян: следующий поток реплеит только pre_sla и называет горящие.
+  a.destroy();
+  a = b.recreate(a);
+  b.clock.advance(50);
+  a.es().emit("pre_sla", { ...ev, catchup: true });
+  a.es().emit("pre_sla_sync", { ticketIds: [] });
+  b.clock.advance(600);
+  assert.equal(a.doc.getElementById("asgn-sla-204803"), null, "сверка сняла осиротевший отсчёт");
+});
+
+test("сверка: горящий отсчёт из списка остаётся на месте", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "700", inSec: 180 }));
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "701", inSec: 180 }));
+  b.clock.advance(600);
+  a.es().emit("pre_sla_sync", { ticketIds: ["701"] });
+  b.clock.advance(600);
+  assert.equal(a.doc.getElementById("asgn-sla-700"), null, "снят тот, кого нет в списке");
+  assert.ok(a.doc.getElementById("asgn-sla-701"), "горящий остался");
+});
+
+// Свёрнутый отсчёт — тот же узел тикета, только в другом контейнере: сверка обязана
+// доставать и его, иначе чип переживал бы ответ сотрудника.
+test("сверка: снимает и свёрнутый в чип отсчёт", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().emit("pre_sla", slaEvent(b.clock, { ticketId: "702", inSec: 180 }));
+  b.clock.advance(600);
+  closeToast(a, "702");
+  b.clock.advance(300);
+  assert.ok(chip(a, "702"), "чип есть");
+  a.es().emit("pre_sla_sync", { ticketIds: [] });
+  b.clock.advance(600);
+  assert.equal(chip(a, "702"), null);
+});
+
+// Сверка про отсчёты, и только про них: тост назначения живёт свои 11 секунд и не
+// обязан исчезать оттого, что у агента нет горящих SLA.
+test("сверка: тост назначения не трогает", () => {
+  const b = makeBrowser();
+  const a = b.open();
+  b.clock.advance(400);
+  a.es().onmessage(event({ ticketId: "703" }));
+  b.clock.advance(600);
+  a.es().emit("pre_sla_sync", { ticketIds: [] });
+  b.clock.advance(600);
+  assert.equal(a.toasts().length, 1, "назначение на месте");
 });
 
 test("чип: переживает смерть iframe и продолжает отсчёт", () => {

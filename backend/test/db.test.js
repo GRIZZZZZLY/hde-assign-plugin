@@ -11,6 +11,7 @@ import {
   operatorsList, migrateLabels, lastCallMap, viaCountsSince,
   slaAlertActive, slaAlertInsert, slaAlertClear, slaAlertsActiveForUser, slaCountsSince,
   slaPendingUpsert, slaPendingGet, slaPendingDelete, slaPendingList,
+  logAudit, recentAudit, knownUserName,
 } from "../src/db.js";
 
 
@@ -208,7 +209,7 @@ test("pruneOld: удаляет старое из обеих таблиц, све
 
   const removed = pruneOld(db, 900);
 
-  assert.deepEqual(removed, { assignments: 1, errors: 1, shifts: 0, slaAlerts: 0, slaPending: 0 });
+  assert.deepEqual(removed, { assignments: 1, errors: 1, shifts: 0, slaAlerts: 0, slaPending: 0, audit: 0 });
   const journal = recentResults(db, 10);
   assert.equal(journal.length, 1);
   assert.equal(journal[0].ticket_id, "fresh");
@@ -468,4 +469,36 @@ test("pruneOld: чистит и sla_alerts по fired_ts", () => {
   const removed = pruneOld(db, 900);
   assert.equal(removed.slaAlerts, 1);
   assert.equal(db.prepare("SELECT COUNT(*) c FROM sla_alerts").get().c, 1);
+});
+
+test("settings_audit: запись изменения и выдача свежими сверху", () => {
+  const db = openDb(":memory:");
+  logAudit(db, { actorId: "65", actorName: "Игорь", action: "settings", detail: "Раздача: вкл → выкл" }, 100);
+  logAudit(db, { actorId: "", actorName: "", action: "schedule_import_auto", detail: "2026-09: +3 ~0 −1" }, 200);
+  const rows = recentAudit(db, 10);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].action, "schedule_import_auto");
+  assert.deepEqual(
+    { ts: rows[1].ts, actor_id: rows[1].actor_id, actor_name: rows[1].actor_name, detail: rows[1].detail },
+    { ts: 100, actor_id: "65", actor_name: "Игорь", detail: "Раздача: вкл → выкл" },
+  );
+});
+
+test("pruneOld: журнал изменений чистится своим порогом, а не 7-дневным", () => {
+  const db = openDb(":memory:");
+  logAudit(db, { actorId: "1", action: "settings", detail: "старое" }, 100);
+  logAudit(db, { actorId: "1", action: "settings", detail: "свежее" }, 850);
+  // Журнал назначений режется по 900, а записи «кто что менял» — только старше 500.
+  assert.equal(pruneOld(db, 900, undefined, 500).audit, 1);
+  assert.deepEqual(recentAudit(db, 10).map((r) => r.detail), ["свежее"]);
+});
+
+test("knownUserName: имя из operators, затем из списков настроек, иначе пусто", () => {
+  const db = openDb(":memory:");
+  touchOperator(db, "37089", "Евгений Никитенко", 1);
+  setSetting(db, "exclude_users", JSON.stringify([{ id: "65", name: "Игорь Пискунов" }]));
+  assert.equal(knownUserName(db, "37089"), "Евгений Никитенко");
+  assert.equal(knownUserName(db, "65"), "Игорь Пискунов");
+  assert.equal(knownUserName(db, "999"), "");
+  assert.equal(knownUserName(db, ""), "");
 });

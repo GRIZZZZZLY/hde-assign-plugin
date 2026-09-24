@@ -205,8 +205,6 @@
   /* раскрытая секция «вне смены» не должна читаться продолжением основного списка */
   #asg-sum-extra tr:first-child td { border-top: 2px solid var(--asg-border-strong); }
   .asg-sum-soft { color: var(--asg-muted); font-size: 12px; }
-  /* расхождение табеля с реальностью — заметнее обычной пометки, но не алярм */
-  .asg-sum-warn { color: var(--asg-warn-text); font-size: 12px; font-weight: 600; }
   .asg-chan-cell { width: 1%; white-space: nowrap; }
   #asg-root select.asg-chan { width: 134px; min-height: 30px; padding: 4px 6px; border: 1px solid var(--asg-border-strong); border-radius: 6px; background: var(--asg-card); color: var(--asg-text); font: inherit; font-size: 12px; cursor: pointer; transition: border-color var(--asg-dur), background var(--asg-dur), box-shadow var(--asg-dur); }
   #asg-root select.asg-chan:hover { border-color: var(--asg-border-hover); }
@@ -396,6 +394,7 @@
   <div class="asg-tabbar" role="tablist" aria-label="Разделы панели">
     <button type="button" class="asg-tab active" role="tab" id="asg-tab-btn-dist" aria-selected="true" aria-controls="asg-tab-dist" data-tab="dist">Раздача тикетов</button>
     <button type="button" class="asg-tab" role="tab" id="asg-tab-btn-sched" aria-selected="false" aria-controls="asg-tab-sched" data-tab="sched">График смен</button>
+    <button type="button" class="asg-tab" role="tab" id="asg-tab-btn-logs" aria-selected="false" aria-controls="asg-tab-logs" data-tab="logs">Логи</button>
   </div>
 
   <div id="asg-tab-dist" role="tabpanel" aria-labelledby="asg-tab-btn-dist">
@@ -651,6 +650,31 @@
     </div>
   </div>
   </div><!-- /asg-tab-sched -->
+
+  <!-- Кто что менял: настройки раздачи, табель, импорт. Инцидент 2026-09-24: раздачу
+       выключили на ночь, автора не знал никто, и утром её «чинили» настройками HDE.
+       Грузится при каждом открытии вкладки — только локальный SQLite, 0 вызовов HDE. -->
+  <div id="asg-tab-logs" role="tabpanel" aria-labelledby="asg-tab-btn-logs" hidden>
+  <main class="asg-main">
+    <section class="asg-card asg-jcard">
+      <div class="asg-jhead" style="padding-bottom:12px;align-items:center;">
+        <span class="asg-card-title">Кто что менял</span>
+        <span id="asg-logs-count" class="asg-dim" style="font-size:12px;" role="status" aria-live="polite">загрузка…</span>
+        <span class="asg-spacer"></span>
+        <button type="button" class="asg-btn asg-btn-sm" id="asg-logs-refresh">Обновить</button>
+      </div>
+      <div class="asg-jscroll">
+        <table class="asg-jtable">
+          <thead><tr>
+            <th scope="col">Время</th><th scope="col">Кто</th><th scope="col">Что</th><th scope="col">Изменения</th>
+          </tr></thead>
+          <tbody id="asg-logs-body"></tbody>
+        </table>
+      </div>
+      <div id="asg-logs-empty" class="asg-empty" style="display:none">Изменений пока нет — записи появятся после первого сохранения настроек или табеля.</div>
+    </section>
+  </main>
+  </div><!-- /asg-tab-logs -->
 </div>
 <script>
 (function () {
@@ -694,6 +718,25 @@
     setTimeout(poll, 200);
   }, 300); // фора: если ready есть, он успевает первым и fallback не вмешивается
 
+  // Номер вошедшего сотрудника — из блока гидратации страницы HDE, тот же приём, что у
+  // notify.html (мост HDE личность не отдаёт, прокси HDE.request её не передаёт). Уходит
+  // заголовком X-Actor-Id с каждым запросом панели: по нему бекенд пишет, кто что менял
+  // (вкладка «Логи»). На window, а не в замыкании: запросы табеля живут во втором блоке.
+  var actorIdCache;
+  window.__asgActorId = function () {
+    if (actorIdCache !== undefined) return actorIdCache;
+    try {
+      var txt = "";
+      var scripts = window.top.document.scripts;
+      for (var i = 0; i < scripts.length; i++) txt += scripts[i].textContent || "";
+      var m = txt.match(/"currentUser"\s*:\s*\{[^}]*?"userId"\s*:\s*(\d+)/);
+      actorIdCache = m ? m[1] : "";
+    } catch (e) {
+      actorIdCache = "";
+    }
+    return actorIdCache;
+  };
+
   // Переключатель вкладок — вне boot()/main(): работает сразу, независимо от готовности
   // HDE и от того, поднялся ли второй (табельный) script-блок. Табель грузится лениво —
   // window.__shgInit вызывается один раз при первом клике на вкладку «График смен»;
@@ -701,7 +744,7 @@
   // переключается, показывая бейдж ошибки, а пульт распределения остаётся живым.
   (function setupTabs() {
     var tabs = document.querySelectorAll("#asg-root .asg-tab");
-    var panels = { dist: document.getElementById("asg-tab-dist"), sched: document.getElementById("asg-tab-sched") };
+    var panels = { dist: document.getElementById("asg-tab-dist"), sched: document.getElementById("asg-tab-sched"), logs: document.getElementById("asg-tab-logs") };
     for (var i = 0; i < tabs.length; i++) {
       (function (btn) {
         btn.addEventListener("click", function () {
@@ -725,6 +768,12 @@
               if (t) t.textContent = "график смен недоступен — ошибка скрипта";
             }
           }
+          // Логи перечитываются при каждом открытии: локальная база, 0 вызовов HDE.
+          // __asgLogsOpen появляется в main() — до готовности HDE вкладка честно ждёт.
+          if (name === "logs") {
+            if (typeof window.__asgLogsOpen === "function") window.__asgLogsOpen();
+            else document.getElementById("asg-logs-count").textContent = "подключение к HDE…";
+          }
         });
       })(tabs[i]);
     }
@@ -741,6 +790,8 @@
   function req(method, url, data) {
     var opts = { url: API + url, method: method, contentType: "application/json",
                  headers: { "X-Plugin-Secret": "{{PLUGIN_SECRET}}" } };
+    var actor = window.__asgActorId();
+    if (actor) opts.headers["X-Actor-Id"] = actor;
     if (AUTH) opts.auth = AUTH;
     if (data !== undefined) opts.data = data;
     return HDE.request(opts).then(unwrap);
@@ -794,6 +845,22 @@
   function setCfgSeen(n) {
     CFG_SEEN = n;
     try { window.localStorage.setItem("asgCfgErrSeen", String(n)); } catch (e) { /* хватит зеркала в памяти */ }
+  }
+
+  // То же для «Последняя ошибка HDE»: ts уже прочитанной ошибки. Строка показывает ТОЛЬКО
+  // последнюю ошибку и живёт в памяти бекенда, поэтому разовый сетевой сбой (fetch failed
+  // в 13:24, связь восстановилась через секунды, заявка ушла из очереди) висит там до
+  // следующей ошибки или до рестарта сервиса — то есть часами при полностью исправной
+  // раздаче. Это тот же случай, что у CFG_SEEN: негасимая красная карточка приучает
+  // игнорировать «Проблемы». Водораздел по ts, а не по id: у lastError нет id, а ts
+  // у него один на запись — соседей гасить нечем. Гасим не насовсем: ошибка с более
+  // поздним ts возвращает строку. Меньше запомненного = бекенд рестартовал или часы
+  // сдвинули назад, метку сбрасываем (как DROP_SEEN при упавшем счётчике).
+  var ERR_SEEN = 0;
+  try { ERR_SEEN = parseInt(window.localStorage.getItem("asgHdeErrSeen"), 10) || 0; } catch (e) { ERR_SEEN = 0; }
+  function setErrSeen(n) {
+    ERR_SEEN = n;
+    try { window.localStorage.setItem("asgHdeErrSeen", String(n)); } catch (e) { /* хватит зеркала в памяти */ }
   }
 
   // Тосты: один за раз, aria-live (успех — polite, ошибка — alert), авто-скрытие.
@@ -1087,11 +1154,10 @@
     tdName.title = nm;
     tdName.textContent = nm;
     if (shift === "no_schedule") tdName.innerHTML += ' <span class="asg-sum-soft">по online</span>';
-    if (shift === "off_shift") {
-      tdName.innerHTML += assigned > 0
-        ? ' <span class="asg-sum-warn">выходной, но раздача шла</span>'
-        : ' <span class="asg-sum-soft">выходной</span>';
-    }
+    // Пометка только тому, кто сегодня не работал вовсе. Были назначения — значит смена
+    // была и уже кончилась: это штатный вечер, а не аномалия (прежнее «выходной, но
+    // раздача шла» горело предупреждением каждый день после конца смены).
+    if (shift === "off_shift" && !assigned) tdName.innerHTML += ' <span class="asg-sum-soft">выходной</span>';
     if (absent) tdName.innerHTML += ' <span class="asg-sum-soft">нет в раздаче</span>';
 
     var tdA = document.createElement("td");
@@ -1260,11 +1326,57 @@
   // Вызов render(LAST) для этого не годится — он сбросил бы страницу журнала и сдвинул
   // метку «обновлено», соврав, что данные только что перечитаны из бекенда.
   var lastProblemsKey = null; // см. дедуп записи в узел ниже
+  // ——— Вкладка «Логи»: кто что менял. Имя — с бекенда (получавшие заявки и списки
+  // настроек), затем из справочника HDE, если он уже загружен; иначе голый номер.
+  var AUDIT_ACTIONS = { settings: "Настройки раздачи", schedule_save: "Табель: сохранение",
+    schedule_import: "Табель: импорт из Google", schedule_import_auto: "Табель: ночной импорт" };
+  function actorLabel(id, name, action) {
+    if (!id) return action === "schedule_import_auto" ? "автоматически" : "не из панели";
+    return name || HDENAMES[String(id)] || ("сотрудник id " + id);
+  }
+  function renderLogs(rows) {
+    $("asg-logs-body").innerHTML = rows.map(function (r) {
+      return "<tr><td>" + esc(fmt(r.ts)) + "</td><td>" + esc(actorLabel(r.actor_id, r.actor_name, r.action))
+        + "</td><td>" + esc(AUDIT_ACTIONS[r.action] || r.action) + "</td><td>" + esc(r.detail) + "</td></tr>";
+    }).join("");
+    $("asg-logs-empty").style.display = rows.length ? "none" : "block";
+    $("asg-logs-count").textContent = rows.length ? "последних записей: " + rows.length : "";
+  }
+  function loadLogs() {
+    $("asg-logs-count").textContent = "загрузка…";
+    return req("GET", "/panel/audit?limit=200").then(function (r) {
+      renderLogs((r && r.rows) || []);
+    }, function (e) {
+      $("asg-logs-count").textContent = "не удалось загрузить: " + ((e && e.message) || e);
+    });
+  }
+  window.__asgLogsOpen = loadLogs;
+  $("asg-logs-refresh").addEventListener("click", loadLogs);
+
   function renderProblems(st) {
     var p = st.problems;
     var parts = [];
+    // Выключенная раздача — первой строкой и с автором. Выключатель молчит по замыслу
+    // (вебхуки пропускаются без журнала), и 2026-09-24 это приняли за поломку плагина:
+    // утром раздачу «чинили» значением по умолчанию у поля «ИИ» в HDE, чем остановили её
+    // второй раз. Строка негасимая: пока раздача выключена, это и есть главное.
+    if (!st.settings.enabled) {
+      var ec = p.enabledChange;
+      var who = ec && ec.on === false
+        ? " " + esc(fmt(ec.ts)) + ", выключил(а): " + esc(actorLabel(ec.actorId, ec.actorName, "settings"))
+        : " (кто выключил — неизвестно: это было до появления журнала изменений)";
+      var skipped = p.skippedWhileDisabled
+        ? " · с тех пор пропущено заявок с сигналом на раздачу: " + esc(p.skippedWhileDisabled) : "";
+      parts.push("<b>Раздача выключена</b>" + who + skipped + " — назначений не будет, пока её не включить");
+    }
     if (p.failed.length) parts.push("<b>Отказы:</b> " + p.failed.map(function (f) { return "#" + esc(f.ticket_id) + " — " + esc(f.reason); }).join("; "));
-    if (p.lastError) parts.push("<b>Последняя ошибка HDE:</b> " + esc(p.lastError.message) + " (" + fmt(p.lastError.ts) + ")");
+    if (p.lastError && p.lastError.ts < ERR_SEEN) setErrSeen(0);
+    if (p.lastError && p.lastError.ts > ERR_SEEN) {
+      parts.push("<b>Последняя ошибка HDE:</b> " + esc(p.lastError.message) + " (" + fmt(p.lastError.ts) + ")"
+        + '<button type="button" class="asg-dismiss" id="asg-err-x"'
+        + ' title="Скрыть — вернётся при следующей ошибке HDE"'
+        + ' aria-label="Скрыть сообщение о последней ошибке HDE">×</button>');
+    }
     // «Cooldown после 429» — внутренний жаргон: 429 знает разработчик, админ читает
     // строку, чтобы понять, почему встала раздача, и до какого времени это нормально.
     if (p.cooldownUntil * 1000 > Date.now()) parts.push("<b>HDE ограничил запросы:</b> пауза до " + fmt(p.cooldownUntil) + ", до этого времени назначений не будет");
@@ -1379,6 +1491,11 @@
     var cfgX = $("asg-cfg-x");
     if (cfgX) cfgX.addEventListener("click", function () {
       setCfgSeen(cfgSeenTo);
+      renderProblems(st);
+    });
+    var errX = $("asg-err-x");
+    if (errX) errX.addEventListener("click", function () {
+      setErrSeen(p.lastError.ts);
       renderProblems(st);
     });
     if (parts.length) { // «Скопировать» — чтобы админ мог переслать ошибку разработчику текстом
@@ -1757,6 +1874,10 @@
   function req(method, url, data) {
     var opts = { url: API + url, method: method, contentType: "application/json",
                  headers: { "X-Plugin-Secret": "{{PLUGIN_SECRET}}" } };
+    // Автор правки табеля для вкладки «Логи»; функция живёт в первом блоке. Если он упал
+    // на parse, табель всё равно сохраняется — просто без автора.
+    var actor = typeof window.__asgActorId === "function" ? window.__asgActorId() : "";
+    if (actor) opts.headers["X-Actor-Id"] = actor;
     if (AUTH) opts.auth = AUTH;
     if (data !== undefined) opts.data = data;
     return HDE.request(opts).then(unwrap);

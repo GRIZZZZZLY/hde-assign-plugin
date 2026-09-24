@@ -4,6 +4,7 @@ import request from "supertest";
 import {
   openDb, getSetting, setSetting, queuePush, logResult, pendingTasks, recentErrors,
   getShiftsMonth, replaceShiftsMonth, slaAlertInsert, slaAlertClear,
+  touchOperator, logAudit, recentAudit,
 } from "../src/db.js";
 import { createApp } from "../src/app.js";
 
@@ -14,7 +15,7 @@ function stubNotifier({ currentId = () => 0, oldestId = () => 0, size = () => 0 
   const subs = [];
   return {
     subs,
-    subscribe: (res, userId) => { subs.push({ res, userId }); return () => {}; },
+    subscribe: (res, userId, lastEventId, minTs, tabId) => { subs.push({ res, userId, tabId }); return () => {}; },
     publish: () => {},
     currentId, oldestId, size,
   };
@@ -760,6 +761,54 @@ test("events: просроченный алярм в догон идёт, пог
   assert.ok(!body.includes('"ticketId":"2"'), "погашенный не возвращается");
 });
 
+// Идентификатор вкладки решает, чей поток вытеснять: без него вытеснение шло по агенту
+// и при четвёртой вкладке превращалось в карусель (19.09.2026, 310 подключений за 5 мин).
+test("events: идентификатор вкладки доезжает до подписки", async () => {
+  const db = openDb(":memory:");
+  const notifier = stubNotifier();
+  await readSseBody(makeAppN(db, { notifier }), `/events?key=${NOTIFY_SECRET}&user=7&tab=abc-123`);
+  assert.equal(notifier.subs[0].tabId, "abc-123");
+});
+
+test("events: идентификатор вкладки чистится от лишних символов и длины", async () => {
+  const db = openDb(":memory:");
+  const notifier = stubNotifier();
+  const dirty = encodeURIComponent("<x>&'\"" + "y".repeat(80));
+  await readSseBody(makeAppN(db, { notifier }), `/events?key=${NOTIFY_SECRET}&user=7&tab=${dirty}`);
+  assert.equal(notifier.subs[0].tabId, "x" + "y".repeat(63));
+});
+
+// Список горящих — единственный ответ на вопрос «что уже снято». Без него снятие висело
+// на доставке одного pre_sla_clear, а тост отсчёта по времени не гаснет: потерянный
+// фрейм оставлял на экране вечное «SLA истёк» (заявка 204803, 19.09.2026).
+test("events: при подключении отдаётся список горящих отсчётов", async () => {
+  const db = openDb(":memory:");
+  slaAlertInsert(db, { ticketId: "1", userId: "7", title: "", firedTs: 950, deadlineTs: 1130 });
+  slaAlertInsert(db, { ticketId: "2", userId: "7", title: "", firedTs: 950, deadlineTs: 1130 });
+  slaAlertClear(db, "2", 990);
+  const body = await readSseBody(makeAppN(db), `/events?key=${NOTIFY_SECRET}&user=7`);
+  assert.ok(body.includes("event: pre_sla_sync"), "именованное событие сверки");
+  assert.ok(body.includes('"ticketIds":["1"]'), "в списке только непогашенный");
+});
+
+// Пустой список — самый частый случай: гасить нечего, значит на экране не должно остаться
+// ничего. Молчание тут читалось бы клиентом как «сверки не было», и узел остался бы висеть.
+test("events: список горящих отдаётся и когда он пуст", async () => {
+  const db = openDb(":memory:");
+  const body = await readSseBody(makeAppN(db), `/events?key=${NOTIFY_SECRET}&user=7`);
+  assert.ok(body.includes('event: pre_sla_sync\ndata: {"ticketIds":[]}'), "пустая сверка уходит");
+});
+
+// Сверка идёт ПОСЛЕ replay буфера, и это существенно: буфер отдаёт pre_sla, не зная,
+// погашен ли алярм, — то есть сам же воскрешает снятый отсчёт.
+test("events: сверка идёт после replay буфера", async () => {
+  const db = openDb(":memory:");
+  const notifier = stubNotifier();
+  notifier.subscribe = (res) => { res.write("event: pre_sla\ndata: {\"ticketId\":\"9\"}\n\n"); return () => {}; };
+  const body = await readSseBody(makeAppN(db, { notifier }), `/events?key=${NOTIFY_SECRET}&user=7`);
+  assert.ok(body.indexOf('"ticketId":"9"') < body.indexOf("pre_sla_sync"), "сначала replay, потом сверка");
+});
+
 // Граница считается от ДЕДЛАЙНА, а не от момента срабатывания: именно дедлайн отвечает
 // на вопрос «это ещё предупреждение или уже мусор».
 test("events: воскрешение считается от дедлайна, а не от fired_ts", async () => {
@@ -1305,4 +1354,114 @@ test("state: пустой текущий месяц в табеле виден �
   // Пустой месяц не авария, но табель молча выключается: все становятся «мягкими»,
   // окно раздачи раскрывается в 24/7. Признак локальный, 0 запросов куда-либо.
   assert.equal(st.body.problems.scheduleEmptyMonth, true);
+});
+
+// ——— Кто что менял (settings_audit). Инцидент 2026-09-24: раздачу выключили на ночь,
+// автора не знал никто, утром её «чинили» настройками HDE и сломали второй раз.
+
+function engineSkips(skips = 0) {
+  const calls = { reset: 0 };
+  return { calls, engine: { ...stubEngine(), disabledSkips: () => skips, resetDisabledSkips: () => { calls.reset++; } } };
+}
+
+test("audit: выключение раздачи пишется с автором из заголовка и именем из базы", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "exclude_users", JSON.stringify([{ id: "65", name: "Игорь Пискунов" }]));
+  await request(makeApp(db)).patch("/panel/settings")
+    .set("X-Plugin-Secret", SECRET).set("X-Actor-Id", "65").send({ enabled: "false" }).expect(200);
+  const rows = recentAudit(db, 10);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(
+    { ts: rows[0].ts, actor_id: rows[0].actor_id, actor_name: rows[0].actor_name, action: rows[0].action, detail: rows[0].detail },
+    { ts: 1000, actor_id: "65", actor_name: "Игорь Пискунов", action: "settings", detail: "Раздача: вкл → выкл" },
+  );
+});
+
+test("audit: без заголовка или с мусором в нём — автор пустой (не из панели)", async () => {
+  const db = openDb(":memory:");
+  await request(makeApp(db)).patch("/panel/settings").set("X-Plugin-Secret", SECRET).send({ algorithm: "fair_daily" }).expect(200);
+  await request(makeApp(db)).patch("/panel/settings")
+    .set("X-Plugin-Secret", SECRET).set("X-Actor-Id", "65; DROP").send({ algorithm: "least_loaded" }).expect(200);
+  assert.deepEqual(recentAudit(db, 10).map((r) => [r.actor_id, r.detail]), [
+    ["", "Алгоритм: поровну за день → кому меньше в работе"],
+    ["", "Алгоритм: поровну со смены → поровну за день"],
+  ]);
+});
+
+test("audit: сохранение без фактических изменений запись не плодит", async () => {
+  const db = openDb(":memory:");
+  await request(makeApp(db)).patch("/panel/settings")
+    .set("X-Plugin-Secret", SECRET).set("X-Actor-Id", "65").send({ enabled: "true", max_in_work: "0" }).expect(200);
+  assert.equal(recentAudit(db, 10).length, 0);
+});
+
+test("audit: списки показываются именами — кого добавили и кого убрали", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "exclude_users", JSON.stringify([{ id: "1", name: "Анна" }]));
+  await request(makeApp(db)).patch("/panel/settings").set("X-Plugin-Secret", SECRET).set("X-Actor-Id", "65")
+    .send({ exclude_users: [{ id: "2", name: "Борис" }] }).expect(200);
+  assert.equal(recentAudit(db, 1)[0].detail, "Не в раздаче: +Борис, −Анна");
+});
+
+test("audit: смена enabled видна в /panel/state вместе с числом пропущенных заявок", async () => {
+  const db = openDb(":memory:");
+  touchOperator(db, "37089", "Евгений Никитенко", 1);
+  const { calls, engine } = engineSkips(12);
+  const app = makeApp(db, engine);
+  await request(app).patch("/panel/settings")
+    .set("X-Plugin-Secret", SECRET).set("X-Actor-Id", "37089").send({ enabled: false }).expect(200);
+  assert.equal(calls.reset, 1); // счёт пропущенных начинается с момента выключения
+  const r = await request(app).get("/panel/state").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(r.body.problems.enabledChange, { ts: 1000, actorId: "37089", actorName: "Евгений Никитенко", on: false });
+  assert.equal(r.body.problems.skippedWhileDisabled, 12);
+});
+
+test("audit: смена другой настройки счёт пропущенных не сбрасывает", async () => {
+  const db = openDb(":memory:");
+  const { calls, engine } = engineSkips(3);
+  await request(makeApp(db, engine)).patch("/panel/settings").set("X-Plugin-Secret", SECRET).send({ algorithm: "fair_daily" }).expect(200);
+  assert.equal(calls.reset, 0);
+});
+
+test("audit: сохранение табеля пишет месяц и разницу, пустое сохранение — нет", async () => {
+  const db = openDb(":memory:");
+  const app = makeApp(db);
+  const shifts = [{ userId: "65", date: "2026-09-01", type: "shift", start: "09:00", end: "18:00" }];
+  await request(app).post("/panel/schedule").set("X-Plugin-Secret", SECRET).set("X-Actor-Id", "65")
+    .send({ month: "2026-09", shifts }).expect(200);
+  await request(app).post("/panel/schedule").set("X-Plugin-Secret", SECRET).set("X-Actor-Id", "65")
+    .send({ month: "2026-09", shifts }).expect(200);
+  assert.deepEqual(recentAudit(db, 10).map((r) => [r.action, r.detail]), [["schedule_save", "2026-09: +1 ~0 −0"]]);
+});
+
+test("audit: применение импорта и ночной импорт пишутся разными действиями", async () => {
+  const db = openDb(":memory:");
+  configure(db);
+  const shifts = [{ userId: "65", date: "2026-07-01", type: "shift", start: "09:00", end: "18:00" }];
+  await request(makeAppS(db, stubSheets())).post("/panel/schedule/import/apply")
+    .set("X-Plugin-Secret", SECRET).set("X-Actor-Id", "65").send({ month: "2026-07", shifts }).expect(200);
+  await request(makeAppTs(db, stubSheets(), TS_JULY_10)).post("/panel/schedule/import/run")
+    .set("X-Plugin-Secret", SECRET).send({}).expect(200);
+  assert.deepEqual(recentAudit(db, 10).map((r) => [r.action, r.actor_id, r.detail]), [
+    ["schedule_import_auto", "", "2026-07: +2 ~1 −0"],
+    ["schedule_import", "65", "2026-07: +1 ~0 −0"],
+  ]);
+});
+
+test("audit: GET /panel/audit отдаёт записи свежими сверху и требует секрет", async () => {
+  const db = openDb(":memory:");
+  logAudit(db, { actorId: "1", action: "settings", detail: "первая" }, 10);
+  logAudit(db, { actorId: "2", action: "settings", detail: "вторая" }, 20);
+  const app = makeApp(db);
+  await request(app).get("/panel/audit").expect(401);
+  const r = await request(app).get("/panel/audit").set("X-Plugin-Secret", SECRET).expect(200);
+  assert.deepEqual(r.body.rows.map((x) => x.detail), ["вторая", "первая"]);
+});
+
+test("audit: каждое изменение уходит строкой в stdout", async () => {
+  const db = openDb(":memory:");
+  const lines = [];
+  const app = createApp({ db, engine: stubEngine(), hde: stubHde(), secret: SECRET, hdeOrigin: "https://acc.example", now: () => 1000, logLine: (m) => lines.push(m) });
+  await request(app).patch("/panel/settings").set("X-Plugin-Secret", SECRET).set("X-Actor-Id", "65").send({ enabled: "0" }).expect(200);
+  assert.deepEqual(lines, ["audit settings от 65: Раздача: вкл → выкл"]);
 });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openDb, setSetting, getSetting, queueList, queuePush, queueRemove, recentResults, recentErrors, pendingTasks, addTask, lastAssignedMap, inQueue, logResult, logError, touchOperator, replaceShiftsMonth, getShiftsMonth } from "../src/db.js";
+import { openDb, setSetting, getSetting, queueList, queuePush, queueRemove, recentResults, recentErrors, pendingTasks, addTask, lastAssignedMap, inQueue, logResult, logError, touchOperator, replaceShiftsMonth, getShiftsMonth, logAudit, recentAudit } from "../src/db.js";
 import { createEngine } from "../src/engine.js";
 import { createNotifier } from "../src/notify.js";
 
@@ -1437,4 +1437,29 @@ test("fair_shift: в проходе очереди второй тикет ви�
   // q1 → Борис (1 < 2). Дальше у обоих по 2, тай-брейк по давности → Анна.
   // Со СТАРЫМ снимком счётчика Борис остался бы с единицей и забрал бы оба.
   assert.deepEqual(hde.calls.assignTicket, [["q1", "2"], ["q2", "1"]]);
+});
+
+test("раздача выключена: пропущенные заявки считаются по тикетам, сброс обнуляет", async () => {
+  const db = openDb(":memory:");
+  setSetting(db, "enabled", "0");
+  const hde = mockHde({ staff: ONLINE });
+  const e = makeEngine(db, hde);
+  // Правило диспетчера срабатывает на каждое изменение заявки — один тикет приходит
+  // несколько раз (живьём 2026-09-24: 7 вебхуков по #206206 за две минуты).
+  e.submit("42"); e.submit("42"); e.submit("43");
+  await e.idle();
+  assert.equal(e.disabledSkips(), 2);
+  assert.equal(hde.calls.getTicket, 0); // счёт не стоит ни одного вызова HDE
+  e.resetDisabledSkips();
+  assert.equal(e.disabledSkips(), 0);
+});
+
+test("уборка: журнал изменений живёт 90 суток, а не 7", () => {
+  const db = openDb(":memory:");
+  const t = 200 * 86400;
+  logAudit(db, { actorId: "1", action: "settings", detail: "100 суток назад" }, t - 100 * 86400);
+  logAudit(db, { actorId: "1", action: "settings", detail: "30 суток назад" }, t - 30 * 86400);
+  const e = makeEngine(db, mockHde({ staff: ONLINE }), { now: () => t });
+  e.recover();
+  assert.deepEqual(recentAudit(db, 10).map((r) => r.detail), ["30 суток назад"]);
 });

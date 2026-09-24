@@ -116,6 +116,19 @@ export function openDb(path) {
     );
     -- Восстановление после рестарта идёт по fire_at (ближайшие первыми).
     CREATE INDEX IF NOT EXISTS idx_sla_pending_fire ON sla_pending(fire_at);
+    -- Кто что менял в панели. Инцидент 2026-09-24: раздачу выключили в 22:34 и включили
+    -- в 10:38, а автора не знал никто — утром коллеги сочли плагин сломанным и
+    -- «чинили» его значением по умолчанию у поля «ИИ», чем остановили раздачу второй
+    -- раз. actor_id '' = изменение пришло не из панели (curl, ночной cron).
+    CREATE TABLE IF NOT EXISTS settings_audit (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts         INTEGER NOT NULL,
+      actor_id   TEXT    NOT NULL DEFAULT '',
+      actor_name TEXT    NOT NULL DEFAULT '',
+      action     TEXT    NOT NULL,
+      detail     TEXT    NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_settings_audit_ts ON settings_audit(ts);
   `);
   migrateLabels(db);
   // Частичный индекс под кулдаун звонков: создаётся ПОСЛЕ миграции, иначе колонки
@@ -443,7 +456,32 @@ export function logErrorThrottled(db, kind, message, ts, windowSec = 3600) {
 // Ретенция: чистим журнал и ошибки старше окна. Локальный DELETE, HDE не трогаем.
 // Дедуп (handledRecently, окно dedupSec=600с) смотрит записи максимум за 10 мин —
 // 7 дней >> 10 мин, поэтому чистка никогда не удаляет записи, релевантные дедупу.
-export function pruneOld(db, olderThanTs, shiftsBeforeDate) {
+export function logAudit(db, { actorId = "", actorName = "", action, detail = "" }, ts) {
+  db.prepare("INSERT INTO settings_audit(ts, actor_id, actor_name, action, detail) VALUES(?, ?, ?, ?, ?)")
+    .run(ts, String(actorId), actorName || "", action, detail);
+}
+export function recentAudit(db, limit = 200) {
+  return db.prepare("SELECT * FROM settings_audit ORDER BY id DESC LIMIT ?").all(limit);
+}
+
+// Имя сотрудника из того, что уже лежит в базе: получавшие заявки (operators) и
+// сохранённые списки настроек. 0 вызовов HDE — журнал изменений не должен тратить
+// общий лимит инсталляции. Не нашли → '' (панель подставит имя из справочника).
+export function knownUserName(db, userId) {
+  const id = String(userId || "");
+  if (!id) return "";
+  const op = db.prepare("SELECT name FROM operators WHERE user_id = ?").get(id);
+  if (op && op.name) return op.name;
+  for (const key of ["exclude_users", "pilot_users", "channel_tg_only", "channel_other_only"]) {
+    const u = getListSetting(db, key).find((x) => String(x.id) === id && x.name);
+    if (u) return u.name;
+  }
+  return "";
+}
+
+// auditBeforeTs — свой порог (90 суток у движка): 7-дневная ретенция журнала стёрла бы
+// ответ на «кто выключил раздачу» раньше, чем про это вообще спросят.
+export function pruneOld(db, olderThanTs, shiftsBeforeDate, auditBeforeTs = 0) {
   const assignments = db.prepare("DELETE FROM assignments WHERE ts < ?").run(olderThanTs).changes;
   const errors = db.prepare("DELETE FROM errors WHERE ts < ?").run(olderThanTs).changes;
   // Смены чистим по границе месяца, НЕ по retentionSec: 7-дневная ретенция стёрла бы
@@ -458,5 +496,6 @@ export function pruneOld(db, olderThanTs, shiftsBeforeDate) {
   // Брошенные ожидания: заявку удалили или закрыли, а стоп-сигнал не пришёл. Чистим по
   // event_ts той же ретенцией — таймер у них давно отработал, строка только занимает место.
   const slaPending = db.prepare("DELETE FROM sla_pending WHERE event_ts < ?").run(olderThanTs).changes;
-  return { assignments, errors, shifts, slaAlerts, slaPending };
+  const audit = auditBeforeTs ? db.prepare("DELETE FROM settings_audit WHERE ts < ?").run(auditBeforeTs).changes : 0;
+  return { assignments, errors, shifts, slaAlerts, slaPending, audit };
 }

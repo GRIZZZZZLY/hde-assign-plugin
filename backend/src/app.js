@@ -3,7 +3,7 @@ import cors from "cors";
 import {
   getSetting, setSetting, getListSetting, queueList, recentResults, recentErrors,
   getShiftsMonth, replaceShiftsMonth, assignedForUserSince, logError, logErrorThrottled, viaCountsSince,
-  slaAlertsActiveForUser, slaCountsSince,
+  slaAlertsActiveForUser, slaCountsSince, logAudit, recentAudit, knownUserName,
 } from "./db.js";
 import { createStats, classifyRequest, renderStatsHtml } from "./stats.js";
 import { SHEET_ID_RE, parseCsv, parseTimesheet, mapToShifts, tabForMonth } from "./sheets.js";
@@ -117,12 +117,12 @@ function normalizeNameMap(v) {
   return out;
 }
 
-export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, notifier, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats() }) {
+export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, notifier, hdeOrigin, now = () => Math.floor(Date.now() / 1000), stats = createStats(), logLine = () => {} }) {
   const app = express();
 
   app.use(cors({
     origin: hdeOrigin,
-    allowedHeaders: ["Content-Type", "X-Plugin-Secret"],
+    allowedHeaders: ["Content-Type", "X-Plugin-Secret", "X-Actor-Id"],
     methods: ["GET", "POST", "PATCH", "PUT", "OPTIONS"],
   }));
 
@@ -283,6 +283,7 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
     // хранится). Истёкший дедлайн восстановлению не мешает: SLA после нуля горит сильнее,
     // чем до. Дубли с replay буфера гасит клиент (узел тоста один на тикет). Локальный
     // SELECT, 0 вызовов HDE.
+    const activeSla = [];
     for (const a of slaAlertsActiveForUser(db, userId, now() - SLA_STALE_SEC - SLA_FIRED_SLACK_SEC)) {
       // Единственная причина НЕ восстанавливать отсчёт — он давно перестал быть
       // предупреждением. Заявку могли удалить: события удаления среди 23 событий
@@ -292,6 +293,7 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
       // без этой проверки первый же реконнект — а их десятки в час, HDE пересоздаёт
       // iframe при навигации SPA — возвращал бы их обратно.
       if (now() - a.deadline_ts > SLA_STALE_SEC) continue;
+      activeSla.push(String(a.ticket_id));
       res.write(`event: pre_sla\ndata: ${JSON.stringify({
         ticketId: a.ticket_id, userId, title: a.title || "", deadlineTs: a.deadline_ts, ts: a.fired_ts, catchup: true,
       })}\n\n`);
@@ -299,7 +301,12 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
     // catchupFrom уезжает и в replay буфера: у него потолка возраста не было вовсе,
     // и после долгого обрыва он отдавал события старше окна догона — те приходили
     // клиенту как свежие. Теперь обе дороги к агенту ограничены одной границей.
-    const unsubscribe = notifier.subscribe(res, userId, lastEventId, catchupFrom);
+    // tab — идентификатор вкладки браузера (sessionStorage на клиенте). По нему
+    // вытесняется ПРЕЖНИЙ поток этой же вкладки, а не старейший поток агента: см.
+    // subscribe в notify.js. Формат не наш — режем длину и небезопасные символы, как
+    // у любого значения из query.
+    const tabId = String(req.query.tab || "").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 64);
+    const unsubscribe = notifier.subscribe(res, userId, lastEventId, catchupFrom, tabId);
     if (!unsubscribe) {
       // Отказ был молчаливым, и это скрыло двухсуточный инцидент: агенту уведомления не
       // приходят вовсе (EventSource получает 13 байт retry и бьётся в реконнект каждые
@@ -309,6 +316,20 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
       res.end();
       return;
     }
+    // Сверка отсчётов — ПОСЛЕ replay буфера, и порядок тут существенный: буфер отдаёт
+    // pre_sla, не зная, погашен ли алярм, поэтому снятый отсчёт он же и воскрешает.
+    // Снятие висит на доставке ОДНОГО pre_sla_clear, а тост отсчёта по времени не гаснет
+    // (требование заказчика 2026-09-11) — значит потерянный фрейм оставляет на экране
+    // вечное «SLA истёк» по заявке, на которую агент уже ответил. Живой случай
+    // 19.09.2026, заявка 204803: бекенд опубликовал clear в 10:32:17, тост доработал до
+    // «истёк». Потерять фрейм есть где: поток агента рвётся каждые ~20 сек (nginx
+    // закрывает раньше heartbeat), а событие выпадает из окна догона и из буфера.
+    // Список горящих — это ответ на вопрос «что снято», которого у клиента не было
+    // вовсе. Отдаётся ВСЕГДА, в том числе пустым: пустой список и есть самый частый
+    // случай («всё погашено, сними всё»). Подключений десятки в час, поэтому осиротевший
+    // узел живёт до ближайшего реконнекта, а не до конца смены. Локальный SELECT (уже
+    // сделан выше), 0 вызовов HDE.
+    res.write(`event: pre_sla_sync\ndata: ${JSON.stringify({ ticketIds: activeSla })}\n\n`);
     req.on("close", unsubscribe);
   });
 
@@ -354,6 +375,72 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
     if (changed) setSetting(db, key, JSON.stringify(list));
   }
 
+  // ——— Кто что менял. Панель прикладывает X-Actor-Id: номер вошедшего сотрудника из
+  // страницы HDE (тот же приём, что у notify.html). Прокси HDE личность не передаёт, а
+  // наши заголовки пропускает (docs/spike-results.md). Номер сообщает браузер, поэтому
+  // это ответ на «кто нажал», а не доказательство: подделать его может только тот, у
+  // кого и так есть доступ к панели. Нет заголовка → '' = изменение не из панели.
+  function actorOf(req) {
+    const id = String(req.get("X-Actor-Id") || "").trim();
+    return /^\d{1,20}$/.test(id) ? { id, name: knownUserName(db, id) } : { id: "", name: "" };
+  }
+  function audit(actor, action, detail) {
+    try {
+      logAudit(db, { actorId: actor.id, actorName: actor.name, action, detail }, now());
+      logLine(`audit ${action} от ${actor.id || "—"}${actor.name ? " (" + actor.name + ")" : ""}: ${detail}`);
+    } catch { /* журнал изменений не важнее самого изменения — оно уже записано */ }
+  }
+  const onOff = (v) => (v ? "вкл" : "выкл");
+  const ALG_NAMES = { fair_shift: "поровну со смены", least_loaded: "кому меньше в работе", fair_daily: "поровну за день" };
+  const TRIGGER_NAMES = { not_ok_all: "Не ОК", tg_button: "Telegram по кнопке" };
+  // Порядок — порядок строк в записи. Ключ, которого здесь нет, в журнал не попадёт.
+  const SETTING_LABELS = [
+    ["enabled", "Раздача", onOff],
+    ["algorithm", "Алгоритм", (v) => ALG_NAMES[v] || v],
+    ["trigger_mode", "Повод", (v) => TRIGGER_NAMES[v] || v],
+    ["max_in_work", "Лимит в работе"],
+    ["fair_max_in_work", "Лимит в работе (поровну за день)"],
+    ["fair_cooldown_sec", "Пауза после выдачи, сек"],
+    ["fair_window_sec", "Окно счёта, сек"],
+    ["call_cooldown_sec", "Пауза между звонками, сек"],
+    ["exclude_users", "Не в раздаче"],
+    ["pilot_users", "Пилот"],
+    ["department_ids", "Департаменты"],
+    ["channel_tg_only", "Только Telegram"],
+    ["channel_other_only", "Только прочие каналы"],
+    ["sheet_id", "Google-таблица"],
+    ["sheet_tab_pattern", "Шаблон листа"],
+    ["sheet_internship_hours", "Часы стажёра"],
+    ["sheet_name_map", "Сопоставление имён"],
+    ["sheet_sync_enabled", "Ночная синхронизация", onOff],
+  ];
+  function listDiff(before, after) {
+    const ids = (l) => new Set(l.map((u) => String(u.id)));
+    const b = ids(before), a = ids(after);
+    const who = (u) => u.name || `id ${u.id}`;
+    return [
+      ...after.filter((u) => !b.has(String(u.id))).map((u) => "+" + who(u)),
+      ...before.filter((u) => !a.has(String(u.id))).map((u) => "−" + who(u)),
+    ].join(", ");
+  }
+  function describeSettingsChange(before, after) {
+    const parts = [];
+    for (const [key, label, fmt = (v) => (v === "" ? "пусто" : String(v))] of SETTING_LABELS) {
+      if (JSON.stringify(before[key]) === JSON.stringify(after[key])) continue;
+      if (Array.isArray(after[key])) {
+        const d = listDiff(before[key] || [], after[key]);
+        if (d) parts.push(`${label}: ${d}`); // тот же состав с новыми именами — не изменение
+      } else if (key === "sheet_name_map") {
+        parts.push(`${label}: изменено (было ${Object.keys(before[key] || {}).length}, стало ${Object.keys(after[key]).length})`);
+      } else {
+        parts.push(`${label}: ${fmt(before[key])} → ${fmt(after[key])}`);
+      }
+    }
+    return parts.join("; ");
+  }
+  const shiftsDiffText = (month, d) => `${month}: +${d.added} ~${d.changed} −${d.removed}`;
+  const hasShiftsDiff = (d) => d.added + d.changed + d.removed > 0;
+
   app.get("/panel/state", (req, res) => {
     const hdeSnap = hde.snapshot();
     const queue = queueList(db);
@@ -379,6 +466,13 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
         oldestQueuedTs: queue.length ? queue[0].enqueued_ts : null,
         queueIntervalMs: engine.queueIntervalMs(),
         droppedButtonHooks: engine.droppedButtonHooks(),
+        // Кто и когда последним включал или выключал раздачу + сколько заявок с тех пор
+        // пропущено. Панель рисует строку «Раздача выключена · кем · когда», пока она
+        // выключена: без неё 2026-09-24 выключение выглядело как поломка плагина.
+        enabledChange: (() => {
+          try { return JSON.parse(getSetting(db, "enabled_changed", "null")); } catch { return null; }
+        })(),
+        skippedWhileDisabled: typeof engine.disabledSkips === "function" ? engine.disabledSkips() : 0,
         // Живые SSE-подписчики (агенты с открытым плагином-уведомителем). Локальный
         // размер Set, 0 вызовов HDE. Инцидент 2026-09-08: уведомления не доставлялись
         // НИ ОДНОМУ агенту (0 подключений), и в панели это выглядело здоровой системой —
@@ -424,6 +518,13 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
       queue,
       journal,
     });
+  });
+
+  // Вкладка «Логи»: кто что менял. Локальный SQLite, 0 вызовов HDE.
+  app.get("/panel/audit", (req, res) => {
+    const n = Number(req.query.limit);
+    const limit = Number.isInteger(n) && n > 0 ? Math.min(n, 500) : 200;
+    res.json({ now: now(), rows: recentAudit(db, limit) });
   });
 
   // Диагностика: отражает запрос, как его видит бекенд (заголовки, тело, query).
@@ -548,6 +649,7 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
       const v = req.body.sheet_sync_enabled;
       sheetSync = (v === true || v === "1" || v === "true") ? "1" : "0";
     }
+    const before = settingsPayload();
     if (algorithm !== undefined) setSetting(db, "algorithm", algorithm);
     // Прокси HDE.request может доставить тело form-urlencoded → enabled приходит строкой,
     // а "false"/"0" в JS truthy — без нормализации выключение молча включало бы обратно.
@@ -561,7 +663,17 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
     if (triggerMode !== undefined) setSetting(db, "trigger_mode", triggerMode);
     for (const [key, value] of Object.entries(sheetStrings)) setSetting(db, key, value);
     if (sheetSync !== undefined) setSetting(db, "sheet_sync_enabled", sheetSync);
-    res.json({ now: now(), ok: true, settings: settingsPayload() });
+    const after = settingsPayload();
+    const detail = describeSettingsChange(before, after);
+    if (detail) {
+      const actor = actorOf(req);
+      audit(actor, "settings", detail);
+      if (before.enabled !== after.enabled) {
+        setSetting(db, "enabled_changed", JSON.stringify({ ts: now(), actorId: actor.id, actorName: actor.name, on: after.enabled }));
+        engine.resetDisabledSkips?.(); // счёт пропущенных — с момента выключения
+      }
+    }
+    res.json({ now: now(), ok: true, settings: after });
   });
 
   // Табель смен. Только локальный SQLite — HDE не участвует.
@@ -583,7 +695,9 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
     if (!MONTH_RE.test(month)) return res.status(400).json({ error: "invalid month" });
     const shifts = normalizeShifts(b.shifts, month);
     if (shifts === null) return res.status(400).json({ error: "invalid shifts" });
+    const diff = diffShifts(getShiftsMonth(db, month), shifts);
     replaceShiftsMonth(db, month, shifts);
+    if (hasShiftsDiff(diff)) audit(actorOf(req), "schedule_save", shiftsDiffText(month, diff));
     res.json({ now: now(), ok: true, month, count: shifts.length });
   };
   app.put("/panel/schedule", saveSchedule);
@@ -714,7 +828,9 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
     // Пустой импорт не применяем: обнулять месяц — осознанное действие через
     // POST /panel/schedule, а не побочный эффект импорта.
     if (!shifts.length) return res.status(400).json({ error: "empty import" });
+    const diff = diffShifts(getShiftsMonth(db, month), shifts);
     replaceShiftsMonth(db, month, shifts);
+    if (hasShiftsDiff(diff)) audit(actorOf(req), "schedule_import", shiftsDiffText(month, diff));
     res.json({ now: now(), ok: true, month, count: shifts.length });
   });
 
@@ -753,6 +869,8 @@ export function createApp({ db, engine, hde, sheets, sla, secret, notifySecret, 
             continue;
           }
           replaceShiftsMonth(db, month, p.shifts);
+          // Автор ночного прогона — cron, а не человек: actor пустой, действие своё.
+          if (hasShiftsDiff(p.diff)) audit({ id: "", name: "" }, "schedule_import_auto", shiftsDiffText(month, p.diff));
           out.push({ month, applied: true, count: p.count, reason: "", unmapped: p.unmapped.length, skippedCells: p.unrecognized.length + p.ambiguous.length, diff: p.diff });
         } catch (e) {
           const msg = String((e && e.message) || e);

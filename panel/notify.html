@@ -137,6 +137,25 @@
     return false;
   }
 
+  // ——— Идентификатор вкладки. Сервер вытесняет по нему ПРЕЖНИЙ поток этой же вкладки:
+  // пока он вытеснял старейший поток агента, четвёртая вкладка запускала карусель —
+  // каждая подписка выбивала чужую, выбитая возвращалась через retry 3 сек и выбивала
+  // следующую (живьём 19.09.2026: 310 подключений одного агента за пять минут).
+  // Носитель — свойство window.top, а НЕ sessionStorage: окно страницы переживает
+  // пересоздание iframe плагина на каждой навигации SPA и у каждой вкладки своё, а
+  // sessionStorage Chrome копирует в дубликат вкладки (и в окно window.open). С копией
+  // два живых окна несли одну метку и выбивали друг друга весь день: 23.09.2026 у двух
+  // агентов 1450–2100 подключений в час на одном tabId. Цена — F5 даёт новую метку,
+  // прежний поток браузер закрывает сам, а не закрытый уберёт потолок maxPerUser.
+  // window.top недоступен — пустая строка, сервер откатывается к вытеснению по агенту.
+  function tabId() {
+    try {
+      var top = window.top;
+      if (!top.__asgnTabId) top.__asgnTabId = String(Date.now()) + "-" + Math.random().toString(36).slice(2, 10);
+      return top.__asgnTabId;
+    } catch (e) { return ""; }
+  }
+
   // ——— Метка «последнее событие, которое человек уже видел». Носитель — localStorage,
   // то есть на браузер: если тикет показался в одной вкладке, во второй он при
   // подключении уже не нужен. Уезжает на бекенд параметром since и отсекает догон,
@@ -553,19 +572,45 @@
   // Поэтому дедлайн едет на узле, а каждый новый экземпляр плагина при старте снимает
   // просроченное и перевзводит таймер у выживших. window.top.setTimeout вместо этого
   // не годится: колбэк принадлежит нашему realm и после смерти iframe не выполнится.
-  function sweepStaleToasts() {
+  // Узлы уведомлений на странице: колонка тостов и ряд свёрнутых отсчётов. Чип
+  // переживает свой iframe ровно так же, как тост, и его секундный тик умирает вместе
+  // с realm'ом. Вынесено из sweepStaleToasts: тот же обход нужен сверке pre_sla_sync.
+  function topToastNodes() {
+    var kids = [];
     try {
       var doc = window.top.document;
-      var kids = [];
-      // Оба контейнера: колонка тостов и ряд свёрнутых отсчётов. Чип переживает свой
-      // iframe ровно так же, как тост, и его секундный тик умирает вместе с realm'ом.
       var boxes = [doc.getElementById(TOASTS_ID), doc.getElementById(SLA_CHIPS_ID)];
       for (var b = 0; b < boxes.length; b++) {
         if (!boxes[b]) continue;
         for (var i = 0; i < boxes[b].children.length; i++) kids.push(boxes[b].children[i]);
       }
-      for (var j = 0; j < kids.length; j++) rearmToast(kids[j]);
     } catch (e) { /* top недоступен — узлов там и не было */ }
+    return kids;
+  }
+
+  function sweepStaleToasts() {
+    var kids = topToastNodes();
+    for (var j = 0; j < kids.length; j++) rearmToast(kids[j]);
+  }
+
+  // Сверка отсчётов со списком горящих, который сервер шлёт при КАЖДОМ подключении.
+  // До неё снятие отсчёта висело на доставке одного pre_sla_clear, а отсчёт по времени
+  // не гаснет — потерянный фрейм оставлял на экране вечное «SLA истёк» по заявке, на
+  // которую агент уже ответил (живой случай 19.09.2026, заявка 204803: сервер погасил
+  // алярм через 19 секунд после показа, тост доработал до нуля). Потерять фрейм есть
+  // где: поток рвётся каждые ~20 сек, событие выпадает из окна догона и из буфера, а
+  // рестарт бекенда обнуляет буфер целиком. Узел, которого нет в списке сервера, снят
+  // там — снимаем и здесь. Обычные тосты назначений не трогаем: у них свой срок.
+  function syncSla(ids) {
+    var live = {};
+    for (var i = 0; i < ids.length; i++) live[String(ids[i])] = 1;
+    var kids = topToastNodes();
+    for (var j = 0; j < kids.length; j++) {
+      var t = kids[j];
+      if (!t.getAttribute || !t.getAttribute(SLA_DEADLINE_ATTR)) continue;
+      var tid = String(t.id).replace(SLA_NODE_PREFIX, "").replace("-chip", "");
+      if (!live[tid]) dismissToast(t);
+    }
   }
 
   function rearmToast(t) {
@@ -1039,6 +1084,8 @@
     var url = API + "/events?key=" + encodeURIComponent(SECRET) + "&user=" + encodeURIComponent(userId);
     var sinceTs = getLastSeenTs();
     if (sinceTs) url += "&since=" + encodeURIComponent(String(sinceTs));
+    var tid = tabId();
+    if (tid) url += "&tab=" + encodeURIComponent(tid);
     var es;
     try {
       es = new EventSource(url);
@@ -1079,6 +1126,16 @@
       try { data = JSON.parse(ev.data); } catch (e) { return; }
       if (!data || !data.ticketId) return;
       dropSla(data.ticketId);
+    });
+    // Сверка при подключении: сервер называет ВСЕ горящие сейчас отсчёты, остальные
+    // узлы на странице сняты. Единственный механизм, который лечит потерянный
+    // pre_sla_clear — без него отсчёт снимался ровно один раз и только в тот сокет,
+    // что был жив в ту секунду.
+    es.addEventListener("pre_sla_sync", function (ev) {
+      var data;
+      try { data = JSON.parse(ev.data); } catch (e) { return; }
+      if (!data || !data.ticketIds || typeof data.ticketIds.length !== "number") return;
+      syncSla(data.ticketIds);
     });
     // Обрыв потока больше не молчит. Раньше onerror был пустым — «уведомления не
     // приходят» выглядело для агента ровно как «назначений не было», и отличить одно
